@@ -8,11 +8,13 @@ import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from kglite import KnowledgeGraph
 
-from backend.api.dependencies import get_kg, get_settings
+from backend.api.dependencies import get_face_embedder, get_kg, get_settings
 from backend.api.v1._helpers import cypher_dicts, get_or_404, new_id, save_pack
 from backend.config import Settings
 from backend.graph.schema import HAS_PHOTO
+from backend.logging import logger
 from backend.models.graph import Photo
+from backend.vision import FaceEmbedder
 
 router = APIRouter(prefix="/photos", tags=["photos"])
 
@@ -28,6 +30,7 @@ async def upload_photo(
     age_era: str | None = None,
     kg: KnowledgeGraph = Depends(get_kg),
     settings: Settings = Depends(get_settings),
+    embedder: FaceEmbedder = Depends(get_face_embedder),
 ) -> Photo:
     """Upload a photo. Optionally link to a person (or let face clustering assign later)."""
     if file.content_type not in ALLOWED_IMAGE_TYPES:
@@ -64,6 +67,14 @@ async def upload_photo(
         conn_df = pd.DataFrame([{"source": person_id, "target": photo_id}])
         kg.add_connections(conn_df, HAS_PHOTO.name, "Person", "source", "Photo", "target")
 
+    # Embed face and store in KG vector index
+    embedding = embedder.embed(str(file_path))
+    if embedding is not None:
+        kg.set_embeddings("Photo", "face", {photo_id: embedding})
+        logger.info("Face embedding stored for photo %s", photo_id)
+    else:
+        logger.warning("No face detected in uploaded photo %s", photo_id)
+
     save_pack(kg, settings)
     return photo
 
@@ -94,7 +105,9 @@ def delete_photo(
     settings: Settings = Depends(get_settings),
 ) -> None:
     get_or_404(kg, "Photo", photo_id)
-    rows = cypher_dicts(kg, "MATCH (ph:Photo {id: $id}) RETURN ph.file_path", params={"id": photo_id})
+    rows = cypher_dicts(
+        kg, "MATCH (ph:Photo {id: $id}) RETURN ph.file_path", params={"id": photo_id}
+    )
     if rows and rows[0].get("file_path"):
         (settings.data_dir.parent / rows[0]["file_path"]).unlink(missing_ok=True)
     kg.cypher("MATCH (ph:Photo {id: $id}) DELETE ph", params={"id": photo_id})

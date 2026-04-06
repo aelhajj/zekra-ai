@@ -11,6 +11,7 @@ from backend.config import Settings, settings
 from backend.llm.client import LLMClient
 from backend.llm.embeddings import EmbeddingClient
 from backend.logging import logger
+from backend.vision import FaceEmbedder
 
 
 @lru_cache
@@ -46,3 +47,9 @@ def get_llm_client() -> LLMClient:
 def get_embedding_client() -> EmbeddingClient:
     """Create and cache the embedding client."""
     return EmbeddingClient()
+
+
+@lru_cache
+def get_face_embedder() -> FaceEmbedder:
+    """Create and cache the face embedder. Model loads on first use."""
+    return FaceEmbedder()

@@ -58,7 +58,9 @@ def update_person(
     if not updates:
         raise HTTPException(400, "No fields to update")
     set_clauses = ", ".join(f"p.{k} = ${k}" for k in updates)
-    kg.cypher(f"MATCH (p:Person {{id: $id}}) SET {set_clauses}", params={"id": person_id, **updates})
+    kg.cypher(
+        f"MATCH (p:Person {{id: $id}}) SET {set_clauses}", params={"id": person_id, **updates}
+    )
     save_pack(kg, settings)
     rows = cypher_dicts(
         kg,
