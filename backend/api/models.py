@@ -58,3 +58,33 @@ class PersonUpdate(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
     # Memories as free-text — caregiver adds context about shared experiences
     memories: str | None = Field(default=None, max_length=5000)
+
+
+# --- Medication ---
+
+
+class MedScheduleCreate(BaseModel):
+    """Caregiver creates a medication schedule."""
+
+    medication: str = Field(min_length=1, max_length=200)
+    dosage: str = Field(min_length=1, max_length=100)
+    times: list[str] = Field(min_length=1, description="Times per day, e.g. ['08:00', '20:00']")
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class MedConfirm(BaseModel):
+    """Patient or caregiver confirms a dose was taken."""
+
+    med_schedule_id: str
+    confirmed_by: str = Field(pattern="^(patient|caregiver)$")
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class PendingDose(BaseModel):
+    """A medication dose that hasn't been confirmed today."""
+
+    schedule_id: str
+    medication: str
+    dosage: str
+    times: list[str]
+    notes: str | None = None

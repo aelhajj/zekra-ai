@@ -31,3 +31,13 @@ KGLite (0.6.18) is under active development. Tracking issues we encounter to rep
 **Problem:** When `add_nodes(df, "Photo", "id", node_title_field="label")` is called, the `label` column is consumed and stored as the internal `title` field. It no longer exists as a regular property — so `set_embeddings("Photo", "label", ...)` fails.
 
 **Expected:** The original column name should still be accessible as a property, or this behavior should be documented.
+
+## 5. Double-save loses node fields (columnar_total_rows not updated)
+
+**Problem:** After `save()`, adding new nodes with `add_nodes()` then calling `save()` again causes the new nodes to lose all non-id/non-title fields on reload. The save appears to succeed but the .kgl file is corrupt.
+
+**Root cause:** `save()` enables columnar storage internally. When new nodes are added after save, `columnar_total_rows` is not updated to reflect the new rows. The second save serializes offset tables using the stale row count, producing truncated string column blobs. On reload: `OSError: column 'X' (string): blob too small for offsets`.
+
+**Workaround:** Call `kg.disable_columnar()` before every `save()`. This forces a full re-serialization that correctly counts all rows. Applied in `backend/graph/queries.py:save_pack()`.
+
+**Impact:** Slightly slower saves (re-serializes from scratch), but correctness is non-negotiable for a medical care app.

@@ -2,6 +2,33 @@
 
 Decisions made during development, with reasoning. Used as source material for the Kaggle writeup.
 
+## 2026-04-06: Phase 3 — Topic-based memory with occurrence tracking
+
+### Decision
+Memory entries are individual observation nodes grouped by `topic` slug (e.g. `keys_location`). Each observation is its own KGLite node — no updates, only appends. Recall aggregates by content, counts occurrences, and ranks by `score = count * recency_factor`.
+
+### Why topic-based with occurrence tracking
+- Patients repeat routines: "keys on the counter" 12x, "keys on the table" 2x. When the current location fails, the system suggests **frequency-ranked alternatives**, not just "last known"
+- One-off anomalies (e.g. "keys in the fridge") naturally sort to the bottom — low count, old timestamp
+- Append-only is simpler than update-in-place and provides audit trail
+
+### Memory decay — passive, not destructive
+- Categories: `volatile` (<24h), `slow_decay` (<7d), `permanent`, `event` (expires after date)
+- Freshness tiers (`fresh`/`hedge`/`stale`) evaluated at query time — **nothing is ever deleted**
+- Matches clinical safety philosophy: never silently lose patient information
+
+### Medication tracking — standalone nodes
+- `MedSchedule` (prescription) and `MedLog` (confirmation) are standalone nodes, not linked to Person
+- Single-patient app — all meds belong to the patient by definition
+- `MED_LOG_FOR` relationship links each confirmation to its schedule
+- `check_meds` tool diffs today's schedule vs confirmed logs
+
+### Agent tools — `note` and `lookup`, not `remember` and `recall`
+- Short names reduce tokens per tool call
+- Avoids "memory" metaphor that could confuse the LLM in a clinical memory-care context
+- `note` stores silently (agent never announces it), `lookup` retrieves with frequency ranking
+- `today_summary` aggregates pending meds + events + reminders — used for proactive greeting
+
 ## 2026-04-06: Flutter replaces PWA for patient runtime
 
 ### Decision

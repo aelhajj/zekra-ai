@@ -44,16 +44,31 @@
 - [x] `tests/test_vision.py` — 14 tests: embedder (path, bytes, batch, determinism), search_by_vector, get_candidate_context
 
 ## Phase 3: Memory Layer & Reminders
-- [ ] Memory entry models (MemoryEntry, MedSchedule, MedLog) — stored in KGLite, no separate DB
-- [ ] Decay config per category: volatile (<24h), slow_decay (<7d), permanent, event (expires after date)
-- [ ] Agent `remember` tool — auto-extracts from conversation ("keys on counter"), stores silently
-- [ ] Agent `recall` tool — searches entries, returns with freshness tier (fresh/hedge/stale)
-- [ ] Medication schedule — caregiver sets meds + times, system tracks
-- [ ] Med confirmation flow — "did you take your meds?" via chat or UI button → `med_log` entry
-- [ ] Agent `check_meds` tool — "did I take my meds today?" checks today's logs
-- [ ] `GET /api/v1/reminders/pending` — pending med reminders + unconfirmed doses (frontend polls)
-- [ ] Update system prompt — agent proactively calls `remember`, responds warmly not robotically
-- [ ] Caregiver portal — add people, upload photos at various ages, record memories
+
+### Memory entries — topic-based with occurrence tracking
+- [x] `MemoryEntry` model — topic (slug), content, category, observed_at
+- [x] Categories with passive decay: `volatile` (<24h), `slow_decay` (<7d), `permanent`, `event` (expires after date)
+- [x] Each observation is its own node, grouped by topic — e.g. multiple `keys_location` entries
+- [x] Freshness tiers at query time: fresh / hedge / stale (based on age + category)
+- [x] Frequency-weighted recency ranking: `score = count * recency_factor` for alternative suggestions
+
+### Medication tracking
+- [x] `MedSchedule` model — medication name, dosage, times per day (caregiver sets)
+- [x] `MedLog` model — confirmation that a dose was taken (timestamp, confirmed_by)
+- [x] Relationship: `MED_LOG_FOR` (MedLog → MedSchedule) — standalone, no Person link (single-patient app)
+
+### Agent tools
+- [x] `note` — silently store observations from conversation ("keys on counter") as MemoryEntry
+- [x] `lookup` — search by topic, return current + frequency-ranked alternatives
+- [x] `check_meds` — compare today's MedSchedule vs MedLog, return pending doses
+- [x] `today_summary` — aggregate tool: pending meds + today's events + active reminders
+
+### API & system prompt
+- [x] `POST /api/v1/meds/schedules` — caregiver creates med schedule
+- [x] `POST /api/v1/meds/confirm` — patient/caregiver confirms a dose
+- [x] `GET /api/v1/meds/pending` — pending doses for today (frontend polls)
+- [x] Update system prompt — agent proactively calls `note`, uses `today_summary` for greetings
+- [ ] Caregiver portal routes — add people, upload photos, record memories, set med schedules
 
 ## Phase 4: Caregiver Dashboard (React frontend)
 - [ ] Caregiver UI — KG management (add people, photos, memories, reminders)

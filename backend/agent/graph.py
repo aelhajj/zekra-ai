@@ -47,10 +47,8 @@ def create_agent(kg: KnowledgeGraph) -> CompiledStateGraph:
     client = LLMClient()
     llm = client.bind_tools(tools)
 
-    # System prompt with graph schema injected
-    system_message = load_system_prompt(
-        graph_schema=kg.describe(),
-    )
+    # System prompt (tools already describe what the model can query)
+    system_message = load_system_prompt()
 
     # Agent node: trim context, prepend system message, invoke model
     def call_model(state: AgentState) -> dict:

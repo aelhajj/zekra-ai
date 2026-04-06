@@ -27,8 +27,14 @@ def cypher_dicts(kg: KnowledgeGraph, query: str, params: dict | None = None) -> 
 
 
 def save_pack(kg: KnowledgeGraph, settings: Settings) -> None:
-    """Persist the graph to disk after a mutation."""
+    """Persist the graph to disk after a mutation.
+
+    Disables columnar storage before saving to work around a KGLite bug
+    where add_nodes() after save() doesn't update columnar_total_rows,
+    causing field loss on reload. See docs/kglite-issues.md.
+    """
     pack_path = settings.packs_dir / "zekra.kgl"
     settings.packs_dir.mkdir(parents=True, exist_ok=True)
+    kg.disable_columnar()
     kg.save(str(pack_path))
     logger.info("Saved graph pack: %s", pack_path)

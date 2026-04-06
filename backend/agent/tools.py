@@ -1,13 +1,20 @@
 """Agent tools for searching the Zekra knowledge graph.
 
-Tools for finding people, retrieving memories, checking reminders/events.
+Tools for finding people, retrieving memories, checking reminders/events,
+storing observations, and tracking medication.
 All tools return human-readable strings for the model to reason about.
 """
+
+import datetime as dt
 
 from kglite import KnowledgeGraph
 from langchain_core.tools import tool
 
+from backend.config import settings
+from backend.graph.queries import cypher_dicts
 from backend.logging import logger
+from backend.memory import recall_topic, store_observation
+from backend.models.graph import DecayCategory, FreshnessTier
 from backend.vision import FaceEmbedder
 from backend.vision.search import get_candidate_context, search_by_vector
 
@@ -240,6 +247,180 @@ def make_tools(graph: KnowledgeGraph) -> list:
             logger.warning("identify_person failed: %s", e)
             return f"Face matching failed: {e}. Try uploading the photo again."
 
+    @tool
+    def note(topic: str, content: str, category: str = "volatile") -> str:
+        """Silently store an observation from the conversation.
+
+        Call this whenever the patient mentions:
+        - Where they put something ("I left my keys on the counter")
+        - A routine or habit ("I always take my pills with breakfast")
+        - A preference ("I like my coffee black")
+        - An important fact ("my daughter's phone number is...")
+
+        Do NOT announce that you are storing this. Just do it silently.
+
+        Args:
+            topic: Normalized slug, e.g. 'keys_location', 'coffee_preference', 'pills_routine'.
+            content: The specific observation, e.g. 'on the kitchen counter'.
+            category: One of 'volatile', 'slow_decay', 'permanent', 'event'.
+        """
+        try:
+            cat = DecayCategory(category)
+        except ValueError:
+            cat = DecayCategory.VOLATILE
+
+        try:
+            entry_id = store_observation(graph, settings, topic, content, cat)
+            return f"Noted: {topic} = {content} (id: {entry_id})"
+        except Exception as e:
+            logger.warning("note failed: %s", e)
+            return f"Failed to store observation: {e}"
+
+    @tool
+    def lookup(topic: str) -> str:
+        """Search stored observations for a topic.
+
+        Use this when the patient asks where something is, what they usually do,
+        or any question about their daily life and habits.
+
+        Returns the most recent observation plus frequency-ranked alternatives
+        (e.g. "keys: counter (12x, last 2hr ago), table (8x, last 3 days ago)").
+
+        Args:
+            topic: What to search for, e.g. 'keys', 'wallet', 'glasses', 'routine'.
+        """
+        try:
+            results = recall_topic(graph, topic)
+            if not results:
+                return f"No observations found for '{topic}'. I don't have that information yet."
+
+            lines = []
+            for r in results:
+                freshness_label = {
+                    FreshnessTier.FRESH: "",
+                    FreshnessTier.HEDGE: " [not recent — hedge]",
+                    FreshnessTier.STALE: " [stale — low confidence]",
+                }[r.freshness]
+
+                tag = "CURRENT" if r.is_current else f"alternative ({r.count}x)"
+                lines.append(
+                    f"- {r.content} [{tag}, last: {r.last_observed:%Y-%m-%d %H:%M}]{freshness_label}"
+                )
+
+            return f"Observations for '{topic}':\n" + "\n".join(lines)
+        except Exception as e:
+            logger.warning("lookup failed: %s", e)
+            return f"Search failed: {e}"
+
+    @tool
+    def check_meds() -> str:
+        """Check today's medication status: what's due and what's been taken.
+
+        Use this when the patient asks "did I take my meds?", "what medication
+        do I need to take?", or anything about their medication today.
+        """
+        try:
+            schedules = cypher_dicts(
+                graph,
+                "MATCH (s:MedSchedule) WHERE s.active = true "
+                "RETURN s.id, s.medication, s.dosage, s.times, s.notes",
+            )
+            if not schedules:
+                return "No medication schedules found. A caregiver can set these up for you."
+
+            today_start = dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            logs = cypher_dicts(
+                graph,
+                "MATCH (l:MedLog) WHERE l.taken_at >= $today "
+                "RETURN l.med_schedule_id, l.taken_at, l.confirmed_by",
+                params={"today": today_start.isoformat()},
+            )
+            taken_ids = {str(log["med_schedule_id"]) for log in logs}
+
+            lines = []
+            for sched in schedules:
+                med = f"{sched['medication']} {sched['dosage']}"
+                times = sched.get("times", "")
+                status = "TAKEN" if sched["id"] in taken_ids else "PENDING"
+                lines.append(f"- {med} at {times} — {status}")
+
+            return "Today's medications:\n" + "\n".join(lines)
+        except Exception as e:
+            logger.warning("check_meds failed: %s", e)
+            return f"Failed to check medications: {e}"
+
+    @tool
+    def today_summary() -> str:
+        """Get today's agenda: pending medications, events, and reminders.
+
+        Use this at the start of a conversation to greet the patient with
+        a helpful overview, or when they ask "what do I need to do today?"
+        """
+        parts: list[str] = []
+
+        try:
+            # Pending meds
+            schedules = cypher_dicts(
+                graph,
+                "MATCH (s:MedSchedule) WHERE s.active = true "
+                "RETURN s.id, s.medication, s.dosage, s.times",
+            )
+            if schedules:
+                today_start = dt.datetime.now().replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                logs = cypher_dicts(
+                    graph,
+                    "MATCH (l:MedLog) WHERE l.taken_at >= $today "
+                    "RETURN l.med_schedule_id",
+                    params={"today": today_start.isoformat()},
+                )
+                taken_ids = {str(log["med_schedule_id"]) for log in logs}
+                pending = [s for s in schedules if s["id"] not in taken_ids]
+                if pending:
+                    med_lines = [
+                        f"  - {s['medication']} {s['dosage']} at {s.get('times', '')}"
+                        for s in pending
+                    ]
+                    parts.append("Medications pending:\n" + "\n".join(med_lines))
+
+            # Today's events
+            today = dt.date.today().isoformat()
+            events = cypher_dicts(
+                graph,
+                "MATCH (e:Event) RETURN e.title, e.event_date, e.event_type "
+                "ORDER BY e.event_date",
+            )
+            today_events = [
+                e for e in events if str(e.get("event_date", "")).startswith(today)
+            ]
+            if today_events:
+                event_lines = [
+                    f"  - {e['title']} at {e.get('event_date', '')}"
+                    for e in today_events
+                ]
+                parts.append("Today's events:\n" + "\n".join(event_lines))
+
+            # Active reminders
+            reminders = cypher_dicts(
+                graph,
+                "MATCH (r:Reminder) RETURN r.title, r.content, r.category "
+                "ORDER BY r.updated_at DESC LIMIT 5",
+            )
+            if reminders:
+                rem_lines = [
+                    f"  - {r['title']}: {r['content']}" for r in reminders
+                ]
+                parts.append("Reminders:\n" + "\n".join(rem_lines))
+
+        except Exception as e:
+            logger.warning("today_summary failed: %s", e)
+            return f"Failed to get today's summary: {e}"
+
+        if not parts:
+            return "Nothing scheduled for today. It's a quiet day!"
+        return "\n\n".join(parts)
+
     return [
         find_person,
         get_person_profile,
@@ -248,4 +429,8 @@ def make_tools(graph: KnowledgeGraph) -> list:
         get_reminders,
         list_people,
         identify_person,
+        note,
+        lookup,
+        check_meds,
+        today_summary,
     ]

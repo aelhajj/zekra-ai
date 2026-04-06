@@ -19,6 +19,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "insightface>=0.7.3",
     "onnxruntime>=1.24.4",
+    "kuzu>=0.11.3",
 ]
 
 [dependency-groups]
