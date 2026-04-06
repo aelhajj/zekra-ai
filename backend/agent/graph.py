@@ -9,33 +9,36 @@ Three safety layers:
     3. Output validation (catch banned phrases in final response)
 """
 
-import kglite
-from langchain_core.messages import AIMessage, ToolMessage, trim_messages
+from kglite import KnowledgeGraph
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
+from backend.agent.event_log import (
+    log_output_flagged,
+    log_output_validated,
+    log_tool_call,
+    log_tool_result,
+    log_tool_sanitized,
+)
 from backend.agent.prompts import load_system_prompt
 from backend.agent.state import AgentState
 from backend.agent.tools import make_tools
 from backend.agent.validation import sanitize_tool_result, validate_response
-from backend.config import settings
 from backend.llm.client import LLMClient
-from backend.logging import logger
+from backend.llm.context import prepare_messages
 
 
-def create_agent() -> CompiledStateGraph:
-    """Create the LangGraph agent.
+def create_agent(kg: KnowledgeGraph) -> CompiledStateGraph:
+    """Create the LangGraph agent bound to a knowledge graph.
+
+    Args:
+        kg: Loaded KGLite knowledge graph instance.
 
     Returns:
         Compiled LangGraph StateGraph.
     """
-    # Load the knowledge graph
-    pack_path = settings.packs_dir / "zekra.kgl"
-    if not pack_path.exists():
-        raise FileNotFoundError(f"No pack at {pack_path}. Run: make setup-kg")
-    kg = kglite.load(str(pack_path))
-    logger.info("Loaded graph pack: %s", pack_path)
 
     # Build tools that operate on this graph
     tools = make_tools(kg)
@@ -51,19 +54,17 @@ def create_agent() -> CompiledStateGraph:
 
     # Agent node: trim context, prepend system message, invoke model
     def call_model(state: AgentState) -> dict:
-        trimmed = trim_messages(
-            state["messages"],
-            max_tokens=8000,
-            token_counter="approximate",
-            strategy="last",
-            include_system=False,
-            start_on="human",
-        )
-        messages = [system_message, *trimmed]
+        # Log tool calls the model is about to make (from previous response)
+        last = state["messages"][-1] if state["messages"] else None
+        if isinstance(last, AIMessage) and last.tool_calls:
+            for tc in last.tool_calls:
+                log_tool_call(tc["name"], tc.get("args", {}))
+
+        messages = prepare_messages(state["messages"], system_message)
         response = llm.invoke(messages)
         return {"messages": [response]}
 
-    # Validation node: check the final response for banned phrases
+    # Layer 3: validate the final response for banned phrases
     def validate_output(state: AgentState) -> dict:
         last_message = state["messages"][-1]
         # Only validate text responses (not tool calls)
@@ -74,10 +75,11 @@ def create_agent() -> CompiledStateGraph:
 
         result = validate_response(str(last_message.content))
         if result.is_safe:
+            log_output_validated()
             return {"messages": []}
 
         # Replace the unsafe message with the sanitized version
-        logger.warning("Sanitized agent output — flagged: %s", result.flagged_phrases)
+        log_output_flagged(result.flagged_phrases)
         return {"messages": [AIMessage(content=result.sanitized_text)]}
 
     # Layer 2: sanitize tool results before the agent sees them
@@ -86,8 +88,10 @@ def create_agent() -> CompiledStateGraph:
         for msg in reversed(state["messages"]):
             if not isinstance(msg, ToolMessage):
                 break
+            log_tool_result(msg.name or "unknown", len(str(msg.content)))
             clean_content = sanitize_tool_result(str(msg.content))
             if clean_content != str(msg.content):
+                log_tool_sanitized(msg.name or "unknown", [])
                 sanitized.append(
                     ToolMessage(
                         content=clean_content,

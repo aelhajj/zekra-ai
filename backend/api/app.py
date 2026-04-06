@@ -1,9 +1,11 @@
 """FastAPI application factory."""
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from backend.api.routes import router
+from backend.api.v1 import router as v1_router
+from backend.logging import logger
 
 
 def create_app() -> FastAPI:
@@ -20,7 +22,25 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    app.include_router(router)
+    # --- Global error handling ---
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error"},
+        )
+
+    # --- Health (unversioned) ---
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok"}
+
+    # --- v1 routes ---
+
+    app.include_router(v1_router)
 
     return app
 

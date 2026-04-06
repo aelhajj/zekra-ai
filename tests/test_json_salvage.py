@@ -12,7 +12,7 @@ class TestDirectParse:
         assert salvage_json('{"a": 1}') == {"a": 1}
 
     def test_clean_array(self):
-        assert salvage_json('[1, 2, 3]') == [1, 2, 3]
+        assert salvage_json("[1, 2, 3]") == [1, 2, 3]
 
     def test_nested(self):
         assert salvage_json('{"a": {"b": [1, 2]}}') == {"a": {"b": [1, 2]}}

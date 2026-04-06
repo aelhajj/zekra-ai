@@ -18,10 +18,13 @@
 - [x] Rewrite domain models (Pydantic)
 - [x] Build graph builder for person profiles (JSONL → KGLite)
 - [x] Create system prompt for Zekra agent ("warm sharing" tone, never "do you remember?")
-- [ ] Implement output validation layer (banned phrase detection, confidence tier enforcement)
-- [ ] Event logging — structured logs for agent interactions (useful for dev, could enable usage analytics later)
+- [x] Implement output validation layer (banned phrase detection, confidence tier enforcement)
+- [x] Tool result sanitization (scrub KG data before agent sees it — inspired by Claude Code layered guardrails)
+- [x] Event logging — structured JSON logs for agent interactions (turn timing, tool calls, validation flags)
 - [x] Rewrite agent tools (find person, get memories, manage reminders)
-- [ ] Update API routes (photo upload, person CRUD, memory CRUD)
+- [x] Context trimming as shared LLM utility (`backend/llm/context.py`)
+- [x] Update API routes — v1 versioned: photo upload, people CRUD, chat + streaming
+- [x] Global error handling (FastAPI exception handler)
 
 ## Phase 2: Face Matching Pipeline
 - [ ] Vision module — face detection + alignment (MediaPipe)
@@ -32,9 +35,15 @@
 - [ ] Confidence handling — graceful fallback when no match or low confidence
 
 ## Phase 3: Memory Layer & Reminders
-- [ ] Implement daily notes (keys, medication, etc.)
-- [ ] Implement appointment reminders tied to person profiles
-- [ ] Implement memory timeline (shared activities, events across time)
+- [ ] Memory entry models (MemoryEntry, MedSchedule, MedLog) — stored in KGLite, no separate DB
+- [ ] Decay config per category: volatile (<24h), slow_decay (<7d), permanent, event (expires after date)
+- [ ] Agent `remember` tool — auto-extracts from conversation ("keys on counter"), stores silently
+- [ ] Agent `recall` tool — searches entries, returns with freshness tier (fresh/hedge/stale)
+- [ ] Medication schedule — caregiver sets meds + times, system tracks
+- [ ] Med confirmation flow — "did you take your meds?" via chat or UI button → `med_log` entry
+- [ ] Agent `check_meds` tool — "did I take my meds today?" checks today's logs
+- [ ] `GET /api/v1/reminders/pending` — pending med reminders + unconfirmed doses (frontend polls)
+- [ ] Update system prompt — agent proactively calls `remember`, responds warmly not robotically
 - [ ] Caregiver portal — add people, upload photos at various ages, record memories
 
 ## Phase 4: Frontend

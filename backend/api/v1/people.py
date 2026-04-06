@@ -1,0 +1,57 @@
+"""People endpoints — list, annotate, manual create."""
+
+import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException
+from kglite import KnowledgeGraph
+
+from backend.api.dependencies import get_kg, get_settings
+from backend.api.models import PersonCreate, PersonUpdate
+from backend.api.v1._helpers import cypher_dicts, get_or_404, new_id, save_pack
+from backend.config import Settings
+from backend.models.graph import Person
+
+router = APIRouter(prefix="/people", tags=["people"])
+
+
+@router.get("")
+def list_people(kg: KnowledgeGraph = Depends(get_kg)) -> list[dict]:
+    return cypher_dicts(
+        kg, "MATCH (p:Person) RETURN p.id, p.name, p.relationship, p.description ORDER BY p.name"
+    )
+
+
+@router.get("/{person_id}")
+def get_person(person_id: str, kg: KnowledgeGraph = Depends(get_kg)) -> dict:
+    return get_or_404(kg, "Person", person_id)
+
+
+@router.post("", status_code=201)
+def create_person(
+    body: PersonCreate,
+    kg: KnowledgeGraph = Depends(get_kg),
+    settings: Settings = Depends(get_settings),
+) -> Person:
+    """Manual person creation — fallback until face clustering auto-creates people."""
+    person = Person(id=new_id("p"), **body.model_dump())
+    df = pd.DataFrame([person.model_dump()])
+    kg.add_nodes(df, "Person", "id", node_title_field="name", conflict_handling="skip")
+    save_pack(kg, settings)
+    return person
+
+
+@router.patch("/{person_id}")
+def update_person(
+    person_id: str,
+    body: PersonUpdate,
+    kg: KnowledgeGraph = Depends(get_kg),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Caregiver annotates a person — fills in name, relationship, memories."""
+    get_or_404(kg, "Person", person_id)
+    updates = body.model_dump(exclude_none=True)
+    if not updates:
+        raise HTTPException(400, "No fields to update")
+    set_clauses = ", ".join(f'p.{k} = "{v}"' for k, v in updates.items())
+    kg.cypher(f'MATCH (p:Person {{id: "{person_id}"}}) SET {set_clauses}')
+    save_pack(kg, settings)
+    return get_or_404(kg, "Person", person_id)

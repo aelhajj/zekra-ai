@@ -1,0 +1,12 @@
+"""API v1 — versioned router."""
+
+from fastapi import APIRouter
+
+from backend.api.v1.chat import router as chat_router
+from backend.api.v1.people import router as people_router
+from backend.api.v1.photos import router as photos_router
+
+router = APIRouter(prefix="/api/v1")
+router.include_router(chat_router)
+router.include_router(people_router)
+router.include_router(photos_router)

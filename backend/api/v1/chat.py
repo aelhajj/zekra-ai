@@ -1,6 +1,7 @@
-"""API routes."""
+"""Chat endpoints — agent conversation."""
 
 import json
+import time
 from collections.abc import AsyncGenerator
 
 from fastapi import APIRouter, Depends
@@ -8,15 +9,11 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 
+from backend.agent.event_log import log_turn_end, log_turn_start
 from backend.api.dependencies import get_agent
 from backend.api.models import ChatRequest, ChatResponse
 
-router = APIRouter()
-
-
-@router.get("/health")
-def health() -> dict:
-    return {"status": "ok"}
+router = APIRouter(tags=["chat"])
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -24,6 +21,9 @@ async def chat(
     request: ChatRequest,
     agent: CompiledStateGraph = Depends(get_agent),
 ) -> ChatResponse:
+    log_turn_start(request.message)
+    start = time.perf_counter()
+
     result = await agent.ainvoke({"messages": [HumanMessage(content=request.message)]})
 
     last_message = result["messages"][-1]
@@ -33,6 +33,9 @@ async def chat(
         for msg in result["messages"]
         if hasattr(msg, "name") and msg.name
     ]
+
+    duration_ms = (time.perf_counter() - start) * 1000
+    log_turn_end(len(str(last_message.content)), len(tool_calls), duration_ms)
 
     return ChatResponse(
         response=last_message.content,

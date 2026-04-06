@@ -1,0 +1,101 @@
+"""Photo endpoints — upload, list, delete.
+
+Photos are the primary entry point: caregiver uploads photos, face matching
+clusters them into people, caregiver annotates the people.
+"""
+
+import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from kglite import KnowledgeGraph
+
+from backend.api.dependencies import get_kg, get_settings
+from backend.api.v1._helpers import cypher_dicts, get_or_404, new_id, save_pack
+from backend.config import Settings
+from backend.graph.schema import HAS_PHOTO
+from backend.models.graph import Photo
+
+router = APIRouter(prefix="/photos", tags=["photos"])
+
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
+
+
+@router.post("", status_code=201)
+async def upload_photo(
+    file: UploadFile,
+    label: str = "Uploaded photo",
+    person_id: str | None = None,
+    age_era: str | None = None,
+    kg: KnowledgeGraph = Depends(get_kg),
+    settings: Settings = Depends(get_settings),
+) -> Photo:
+    """Upload a photo. Optionally link to a person (or let face clustering assign later)."""
+    if file.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(400, f"Unsupported image type: {file.content_type}")
+
+    contents = await file.read()
+    if len(contents) > MAX_UPLOAD_SIZE:
+        raise HTTPException(400, f"File too large (max {MAX_UPLOAD_SIZE // 1024 // 1024} MB)")
+
+    # Save file to disk
+    photo_id = new_id("ph")
+    sub_dir = person_id or "unassigned"
+    photo_dir = settings.photos_dir / sub_dir
+    photo_dir.mkdir(parents=True, exist_ok=True)
+    ext = file.filename.rsplit(".", 1)[-1] if file.filename and "." in file.filename else "jpg"
+    file_path = photo_dir / f"{photo_id}.{ext}"
+    with open(file_path, "wb") as f:
+        f.write(contents)
+
+    # Add to KG
+    photo = Photo(
+        id=photo_id,
+        person_id=person_id or "",
+        file_path=str(file_path.relative_to(settings.data_dir.parent)),
+        label=label,
+        age_era=age_era,
+    )
+    df = pd.DataFrame([photo.model_dump(exclude={"person_id"})])
+    kg.add_nodes(df, "Photo", "id", node_title_field="label", conflict_handling="skip")
+
+    # Link to person if provided
+    if person_id:
+        get_or_404(kg, "Person", person_id)
+        conn_df = pd.DataFrame([{"source": person_id, "target": photo_id}])
+        kg.add_connections(conn_df, HAS_PHOTO.name, "Person", "source", "Photo", "target")
+
+    save_pack(kg, settings)
+    return photo
+
+
+@router.get("")
+def list_photos(
+    person_id: str | None = None,
+    kg: KnowledgeGraph = Depends(get_kg),
+) -> list[dict]:
+    """List photos, optionally filtered by person."""
+    if person_id:
+        return cypher_dicts(
+            kg,
+            f'MATCH (p:Person {{id: "{person_id}"}})-[:HAS_PHOTO]->(ph:Photo) '
+            "RETURN ph.id, ph.label, ph.file_path, ph.age_era, ph.date_taken "
+            "ORDER BY ph.date_taken",
+        )
+    return cypher_dicts(
+        kg, "MATCH (ph:Photo) RETURN ph.id, ph.label, ph.file_path, ph.age_era ORDER BY ph.label"
+    )
+
+
+@router.delete("/{photo_id}", status_code=204)
+def delete_photo(
+    photo_id: str,
+    kg: KnowledgeGraph = Depends(get_kg),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    node = get_or_404(kg, "Photo", photo_id)
+    file_path_str = node.get("n.file_path") or node.get("file_path")
+    if file_path_str:
+        file_path = settings.data_dir.parent / file_path_str
+        file_path.unlink(missing_ok=True)
+    kg.cypher(f'MATCH (ph:Photo {{id: "{photo_id}"}}) DELETE ph')
+    save_pack(kg, settings)

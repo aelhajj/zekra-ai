@@ -1,6 +1,5 @@
 """Tests for shared utilities."""
 
-import json
 from pathlib import Path
 
 from pydantic import BaseModel

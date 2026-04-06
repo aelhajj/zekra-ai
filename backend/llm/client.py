@@ -20,7 +20,6 @@ from pydantic import BaseModel
 from backend.config import settings
 from backend.llm.factory import make_chat_model
 from backend.llm.json_salvage import salvage_json
-from backend.llm.models import Backend, ModelConfig
 from backend.llm.retry import llm_retry
 from backend.logging import logger
 

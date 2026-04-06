@@ -13,7 +13,9 @@ class TestPerson:
 
     def test_all_fields(self):
         p = Person(
-            id="ahmad", name="Ahmad", relationship="grandson",
+            id="ahmad",
+            name="Ahmad",
+            relationship="grandson",
             date_of_birth=dt.date(1995, 3, 15),
             description="Tall, brown eyes",
             notes="Visits every Friday",
@@ -33,8 +35,12 @@ class TestPhoto:
 
     def test_with_age_era(self):
         ph = Photo(
-            id="ph1", person_id="ahmad", file_path="photos/ahmad/1.jpg",
-            label="Ahmad age 5", age_era="child", date_taken=dt.date(2000, 6, 1),
+            id="ph1",
+            person_id="ahmad",
+            file_path="photos/ahmad/1.jpg",
+            label="Ahmad age 5",
+            age_era="child",
+            date_taken=dt.date(2000, 6, 1),
         )
         assert ph.age_era == "child"
 
@@ -52,14 +58,19 @@ class TestMemory:
 class TestEvent:
     def test_valid(self):
         e = Event(
-            id="e1", title="Doctor checkup", event_date=dt.datetime(2026, 4, 10, 15, 0),
-            person_id="dr_sarah", event_type="appointment",
+            id="e1",
+            title="Doctor checkup",
+            event_date=dt.datetime(2026, 4, 10, 15, 0),
+            person_id="dr_sarah",
+            event_type="appointment",
         )
         assert e.event_type == "appointment"
 
 
 class TestReminder:
     def test_valid(self):
-        r = Reminder(id="r1", title="Keys", content="Keys are on the kitchen counter", category="keys")
+        r = Reminder(
+            id="r1", title="Keys", content="Keys are on the kitchen counter", category="keys"
+        )
         assert r.person_id is None
         assert r.created_at is not None

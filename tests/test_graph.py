@@ -36,7 +36,12 @@ class TestLoader:
     def test_add_connections(self):
         g = kglite.KnowledgeGraph()
         loader.add_nodes(g, [Person(id="p1", name="Ahmad", relationship="grandson")], schema.PERSON)
-        loader.add_nodes(g, [Photo(id="ph1", person_id="p1", file_path="photos/p1/1.jpg", label="Young Ahmad")], schema.PHOTO, drop_fields=["person_id"])
+        loader.add_nodes(
+            g,
+            [Photo(id="ph1", person_id="p1", file_path="photos/p1/1.jpg", label="Young Ahmad")],
+            schema.PHOTO,
+            drop_fields=["person_id"],
+        )
         result = loader.add_connections(g, [("p1", "ph1")], schema.HAS_PHOTO)
         assert result["connections_created"] == 1
 
@@ -53,20 +58,39 @@ class TestGraphQueries:
         g = kglite.KnowledgeGraph()
 
         people = [
-            Person(id="ahmad", name="Ahmad", relationship="grandson", description="Tall, brown eyes"),
+            Person(
+                id="ahmad", name="Ahmad", relationship="grandson", description="Tall, brown eyes"
+            ),
             Person(id="dr_sarah", name="Dr. Sarah", relationship="doctor"),
         ]
         loader.add_nodes(g, people, schema.PERSON)
 
         photos = [
-            Photo(id="ph1", person_id="ahmad", file_path="photos/ahmad/child.jpg", label="Ahmad age 5", age_era="child"),
-            Photo(id="ph2", person_id="ahmad", file_path="photos/ahmad/adult.jpg", label="Ahmad age 30", age_era="adult"),
+            Photo(
+                id="ph1",
+                person_id="ahmad",
+                file_path="photos/ahmad/child.jpg",
+                label="Ahmad age 5",
+                age_era="child",
+            ),
+            Photo(
+                id="ph2",
+                person_id="ahmad",
+                file_path="photos/ahmad/adult.jpg",
+                label="Ahmad age 30",
+                age_era="adult",
+            ),
         ]
         loader.add_nodes(g, photos, schema.PHOTO, drop_fields=["person_id"])
         loader.add_connections(g, [("ahmad", "ph1"), ("ahmad", "ph2")], schema.HAS_PHOTO)
 
         memories = [
-            Memory(id="m1", title="Park visits", description="Every Friday at the park", people_ids=["ahmad"]),
+            Memory(
+                id="m1",
+                title="Park visits",
+                description="Every Friday at the park",
+                people_ids=["ahmad"],
+            ),
         ]
         loader.add_nodes(g, memories, schema.MEMORY, drop_fields=["people_ids"])
         loader.add_connections(g, [("ahmad", "m1")], schema.HAS_MEMORY)
