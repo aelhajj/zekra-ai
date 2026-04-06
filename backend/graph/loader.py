@@ -16,6 +16,7 @@ def add_nodes(
     nodes: list[BaseModel],
     node_type: NodeType,
     drop_fields: list[str] | None = None,
+    extra_columns: dict[str, str] | None = None,
 ) -> dict:
     """Load a list of Pydantic models as graph nodes.
 
@@ -25,6 +26,8 @@ def add_nodes(
         node_type: schema NodeType defining the type name and title field.
         drop_fields: fields to exclude from node properties (e.g. foreign keys
                      that become relationships instead).
+        extra_columns: constant columns to add (e.g. {"face": "face"} as an
+                       embedding anchor for KGLite vector search).
     """
     if not nodes:
         return {}
@@ -34,6 +37,10 @@ def add_nodes(
 
     if drop_fields:
         df = df.drop(columns=drop_fields, errors="ignore")
+
+    if extra_columns:
+        for col, val in extra_columns.items():
+            df[col] = val
 
     result = graph.add_nodes(
         df,

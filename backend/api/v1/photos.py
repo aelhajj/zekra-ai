@@ -58,7 +58,7 @@ async def upload_photo(
         label=label,
         age_era=age_era,
     )
-    df = pd.DataFrame([photo.model_dump(exclude={"person_id"})])
+    df = pd.DataFrame([{**photo.model_dump(exclude={"person_id"}), "face": "face"}])
     kg.add_nodes(df, "Photo", "id", node_title_field="label", conflict_handling="skip")
 
     # Link to person if provided

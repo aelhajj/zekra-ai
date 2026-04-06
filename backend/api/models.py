@@ -29,6 +29,25 @@ class PersonCreate(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
 
 
+# --- Identify ---
+
+
+class IdentifyCandidate(BaseModel):
+    person_id: str
+    person_name: str
+    photo_id: str
+    score: float
+    confidence: str = Field(description="high (>0.7), low (0.4-0.7), or none (<0.4)")
+
+
+class IdentifyResponse(BaseModel):
+    candidates: list[IdentifyCandidate]
+    face_detected: bool
+
+
+# --- Person ---
+
+
 class PersonUpdate(BaseModel):
     """Caregiver annotates a person: name, relationship, memories, etc."""
 
