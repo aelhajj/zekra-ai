@@ -21,8 +21,14 @@ def list_people(kg: KnowledgeGraph = Depends(get_kg)) -> list[dict]:
 
 
 @router.get("/{person_id}")
-def get_person(person_id: str, kg: KnowledgeGraph = Depends(get_kg)) -> dict:
-    return get_or_404(kg, "Person", person_id)
+def get_person(person_id: str, kg: KnowledgeGraph = Depends(get_kg)) -> Person:
+    get_or_404(kg, "Person", person_id)
+    rows = cypher_dicts(
+        kg,
+        "MATCH (n:Person {id: $id}) RETURN n.id, n.name, n.relationship, n.description, n.date_of_birth, n.notes",
+        params={"id": person_id},
+    )
+    return Person(**rows[0])
 
 
 @router.post("", status_code=201)
@@ -45,7 +51,7 @@ def update_person(
     body: PersonUpdate,
     kg: KnowledgeGraph = Depends(get_kg),
     settings: Settings = Depends(get_settings),
-) -> dict:
+) -> Person:
     """Annotate a person with name, relationship, and memories."""
     get_or_404(kg, "Person", person_id)
     updates = body.model_dump(exclude_none=True)
@@ -54,4 +60,9 @@ def update_person(
     set_clauses = ", ".join(f"p.{k} = ${k}" for k in updates)
     kg.cypher(f"MATCH (p:Person {{id: $id}}) SET {set_clauses}", params={"id": person_id, **updates})
     save_pack(kg, settings)
-    return get_or_404(kg, "Person", person_id)
+    rows = cypher_dicts(
+        kg,
+        "MATCH (n:Person {id: $id}) RETURN n.id, n.name, n.relationship, n.description, n.date_of_birth, n.notes",
+        params={"id": person_id},
+    )
+    return Person(**rows[0])

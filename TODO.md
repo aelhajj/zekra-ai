@@ -27,12 +27,18 @@
 - [x] Global error handling (FastAPI exception handler)
 
 ## Phase 2: Face Matching Pipeline
-- [ ] Vision module — face detection + alignment (MediaPipe)
-- [ ] Face embedding — InsightFace ArcFace MobileFaceNet (Python: `insightface`, Browser: `onnxruntime-web`)
+- [ ] Vision module — face detection + alignment (InsightFace SCRFD, bundled with `insightface`)
+- [ ] Face embedding — InsightFace ArcFace MobileFaceNet (Python: `insightface`, Flutter: `onnxruntime` package)
 - [ ] Store face embeddings in KGLite vector search
 - [ ] Photo upload → embed → vector search → top candidates
 - [ ] Gemma 4 reasoning — takes photo + candidates + KG context → warm narrative
 - [ ] Confidence handling — graceful fallback when no match or low confidence
+- [ ] Seed test KG — small synthetic family (3-5 people, photos at multiple ages) for pipeline testing
+- [ ] Evaluation: top-1 and top-3 retrieval accuracy on same-person pairs
+- [ ] Evaluation: false positive rate on different-person pairs
+- [ ] Evaluation: cross-age accuracy (child → adult, adult → elderly) — expect degradation, document it
+- [ ] Threshold calibration — validate 0.4 / 0.7 cosine similarity cutoffs against test data
+- [ ] `tests/test_vision.py` — unit tests for detect/align/embed pipeline with fixture images
 
 ## Phase 3: Memory Layer & Reminders
 - [ ] Memory entry models (MemoryEntry, MedSchedule, MedLog) — stored in KGLite, no separate DB
@@ -67,7 +73,7 @@
 - [ ] Transfer flow — QR code / AirDrop / USB to load pack onto patient device
 - [ ] Service Worker / app-level offline caching (model + pack downloaded once on WiFi)
 
-## Phase 6: Fine-tuning & Polish
+## Phase 7: Fine-tuning & Polish
 - [ ] Download + prepare training data:
   - [ ] Empathetic Dialogues 25K (Kaggle) — base warmth/empathy tone
   - [ ] Therapist-Patient Conversation Dataset (Kaggle) — patient, non-judgmental style
@@ -81,12 +87,12 @@
 - [ ] Test cross-age face matching accuracy, document limitations
 - [ ] Seed demo data — example family with photos across ages, memories, reminders
 
-## Phase 7: Stretch — Wearable (if time permits)
+## Phase 8: Stretch — Wearable (if time permits)
 - [ ] Flutter wearable target — Android-based smart glasses or BLE companion device
 - [ ] Bluetooth camera → phone inference flow
 - [ ] Note: LiteRT track and Cactus track are mutually exclusive — pick one at submission
 
-## Phase 8: Submission (deadline: May 18, 2026)
+## Phase 9: Submission (deadline: May 18, 2026)
 - [ ] Record 3-min demo video (YouTube)
 - [ ] Write Kaggle writeup (max 1,500 words)
 - [ ] Deploy live demo (publicly accessible, no login)

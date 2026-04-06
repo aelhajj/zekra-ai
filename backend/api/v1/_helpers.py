@@ -22,16 +22,20 @@ def save_pack(kg: KnowledgeGraph, settings: Settings) -> None:
 
 
 def cypher_dicts(kg: KnowledgeGraph, query: str, params: dict | None = None) -> list[dict]:
-    """Run a Cypher query and return results as a list of dicts."""
+    """Run a Cypher query and return results as a list of dicts.
+
+    Column names like 'p.id' are normalized to 'id' by stripping the alias prefix.
+    """
     result = kg.cypher(query, params=params)
     if len(result) == 0:
         return []
-    return result.to_df().to_dicts()  # type: ignore[union-attr]
+    df = result.to_df()
+    df.columns = [c.rsplit(".", 1)[-1] if "." in c else c for c in df.columns]
+    return df.to_dict(orient="records")
 
 
-def get_or_404(kg: KnowledgeGraph, node_type: str, node_id: str) -> dict:
-    """Fetch a single node by ID or raise 404."""
-    rows = cypher_dicts(kg, f"MATCH (n:{node_type} {{id: $id}}) RETURN n", params={"id": node_id})
+def get_or_404(kg: KnowledgeGraph, node_type: str, node_id: str) -> None:
+    """Raise 404 if a node doesn't exist."""
+    rows = cypher_dicts(kg, f"MATCH (n:{node_type} {{id: $id}}) RETURN n.id", params={"id": node_id})
     if not rows:
         raise HTTPException(404, f"{node_type} '{node_id}' not found")
-    return rows[0]
