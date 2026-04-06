@@ -10,9 +10,13 @@ class Person(BaseModel):
 
     id: str
     name: str
-    relationship: str = Field(description="Relationship to the patient, e.g. 'grandson', 'doctor', 'neighbor'")
+    relationship: str = Field(
+        description="Relationship to the patient, e.g. 'grandson', 'doctor', 'neighbor'"
+    )
     date_of_birth: dt.date | None = None
-    description: str | None = Field(default=None, description="Physical description, personality, key traits")
+    description: str | None = Field(
+        default=None, description="Physical description, personality, key traits"
+    )
     notes: str | None = None
 
 
@@ -24,7 +28,10 @@ class Photo(BaseModel):
     file_path: str = Field(description="Relative path to the image file")
     label: str = Field(description="Short description, e.g. 'Ahmad age 5 at the park'")
     date_taken: dt.date | None = None
-    age_era: str | None = Field(default=None, description="Life stage: child, teen, young_adult, adult, middle_aged, elderly")
+    age_era: str | None = Field(
+        default=None,
+        description="Life stage: child, teen, young_adult, adult, middle_aged, elderly",
+    )
 
 
 class Memory(BaseModel):

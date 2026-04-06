@@ -24,9 +24,7 @@ async def chat(
     request: ChatRequest,
     agent: CompiledStateGraph = Depends(get_agent),
 ) -> ChatResponse:
-    result = await agent.ainvoke(
-        {"messages": [HumanMessage(content=request.message)]}
-    )
+    result = await agent.ainvoke({"messages": [HumanMessage(content=request.message)]})
 
     last_message = result["messages"][-1]
 
@@ -42,9 +40,7 @@ async def chat(
     )
 
 
-async def _stream_agent(
-    agent: CompiledStateGraph, message: str
-) -> AsyncGenerator[str]:
+async def _stream_agent(agent: CompiledStateGraph, message: str) -> AsyncGenerator[str]:
     """Stream agent events in Vercel AI SDK compatible format."""
     async for event in agent.astream_events(
         {"messages": [HumanMessage(content=message)]},

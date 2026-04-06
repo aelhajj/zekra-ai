@@ -14,13 +14,13 @@
 - [x] Research fine-tuning datasets — cross-age face (CACD, LAG, FG-NET), therapist-patient dialogue, empathetic dialogue
 
 ## Phase 1: Core Infrastructure
-- [ ] Rewrite graph schema for Zekra domain (Person, Photo, Memory, Event, Reminder)
-- [ ] Rewrite domain models (Pydantic)
-- [ ] Build graph builder for person profiles (JSONL → KGLite)
+- [x] Rewrite graph schema for Zekra domain (Person, Photo, Memory, Event, Reminder)
+- [x] Rewrite domain models (Pydantic)
+- [x] Build graph builder for person profiles (JSONL → KGLite)
 - [x] Create system prompt for Zekra agent ("warm sharing" tone, never "do you remember?")
 - [ ] Implement output validation layer (banned phrase detection, confidence tier enforcement)
 - [ ] Event logging — structured logs for agent interactions (useful for dev, could enable usage analytics later)
-- [ ] Rewrite agent tools (find person, get memories, manage reminders)
+- [x] Rewrite agent tools (find person, get memories, manage reminders)
 - [ ] Update API routes (photo upload, person CRUD, memory CRUD)
 
 ## Phase 2: Face Matching Pipeline
