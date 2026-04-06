@@ -1,0 +1,56 @@
+"""LLM model configuration registry.
+
+One model name, backend chosen separately via LLM_BACKEND env var.
+
+To switch in .env:
+  LLM_CONFIG=gemma4-e2b
+  LLM_BACKEND=ollama       (local, for demo/production)
+  LLM_BACKEND=huggingface  (remote, for dev when GPU is busy)
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class Backend(StrEnum):
+    OLLAMA = "ollama"
+    HF = "huggingface"
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """A model definition — backend-agnostic."""
+
+    ollama_tag: str
+    hf_repo: str
+    supports_vision: bool = False
+    provider: str | None = None  # HF inference provider
+    max_tokens: int = 4096
+
+
+GEMMA4_E2B = ModelConfig(
+    ollama_tag="gemma4:e2b",
+    hf_repo="google/gemma-4-E2B-it",
+    supports_vision=True,
+)
+
+GEMMA4_E4B = ModelConfig(
+    ollama_tag="gemma4:e4b",
+    hf_repo="google/gemma-4-E4B-it",
+    supports_vision=True,
+)
+
+
+class ModelName(StrEnum):
+    GEMMA4_E2B = "gemma4-e2b"
+    GEMMA4_E4B = "gemma4-e4b"
+
+
+CONFIGS: dict[ModelName, ModelConfig] = {
+    ModelName.GEMMA4_E2B: GEMMA4_E2B,
+    ModelName.GEMMA4_E4B: GEMMA4_E4B,
+}
+
+
+def get_model(name: ModelName) -> ModelConfig:
+    return CONFIGS[name]

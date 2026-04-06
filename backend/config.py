@@ -1,0 +1,33 @@
+"""Application settings — loaded from environment variables."""
+
+from pathlib import Path
+
+from pydantic import computed_field
+from pydantic_settings import BaseSettings
+
+from backend.llm.models import Backend, ModelConfig, ModelName, get_model
+
+
+class Settings(BaseSettings):
+    # LLM — switch via env
+    llm_config: ModelName = ModelName.GEMMA4_E2B
+    llm_backend: Backend = Backend.OLLAMA
+
+    # Embeddings
+    embedding_model: str = "embeddinggemma"
+
+    # API keys (only needed for HF backend)
+    huggingface_api_key: str = ""
+
+    # Paths
+    packs_dir: Path = Path("packs")
+    data_dir: Path = Path("data")
+    photos_dir: Path = Path("data/photos")
+
+    @computed_field
+    @property
+    def llm_model_config(self) -> ModelConfig:
+        return get_model(self.llm_config)
+
+
+settings = Settings()

@@ -205,3 +205,19 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# --- Zekra project-specific ---
+
+# Data (photos, profiles, packs)
+data/
+packs/
+
+# Frontend build + deps
+frontend/node_modules/
+frontend/dist/
+
+# Runtime deps
+runtime/node_modules/
+
+# Lock files (keep uv.lock, ignore npm)
+package-lock.json
