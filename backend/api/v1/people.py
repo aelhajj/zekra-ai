@@ -5,10 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from kglite import KnowledgeGraph
 
 from backend.api.dependencies import get_kg, get_settings
+from backend.api.errors import get_or_404
 from backend.api.models import PersonCreate, PersonUpdate
-from backend.api.v1._helpers import cypher_dicts, get_or_404, new_id, save_pack
 from backend.config import Settings
+from backend.graph.queries import cypher_dicts, save_pack
 from backend.models.graph import Person
+from backend.utils import new_id
 
 router = APIRouter(prefix="/people", tags=["people"])
 

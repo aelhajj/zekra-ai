@@ -3,6 +3,8 @@
 Thin bridge between our typed models and KGLite's DataFrame API.
 """
 
+from collections.abc import Sequence
+
 import pandas as pd
 from kglite import KnowledgeGraph
 from pydantic import BaseModel
@@ -13,11 +15,11 @@ from backend.logging import logger
 
 def add_nodes(
     graph: KnowledgeGraph,
-    nodes: list[BaseModel],
+    nodes: Sequence[BaseModel],
     node_type: NodeType,
     drop_fields: list[str] | None = None,
     extra_columns: dict[str, str] | None = None,
-) -> dict:
+) -> dict[str, int]:
     """Load a list of Pydantic models as graph nodes.
 
     Args:
@@ -57,7 +59,7 @@ def add_connections(
     graph: KnowledgeGraph,
     pairs: list[tuple[str, str]],
     rel_type: RelationType,
-) -> dict:
+) -> dict[str, int]:
     """Create relationships from (source_id, target_id) pairs.
 
     Args:

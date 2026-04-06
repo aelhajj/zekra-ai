@@ -19,7 +19,7 @@ import kglite
 
 from backend.config import settings
 from backend.vision import FaceEmbedder
-from backend.vision.search import CONFIDENCE_HIGH, CONFIDENCE_LOW, search_faces
+from backend.vision.search import CONFIDENCE_HIGH, CONFIDENCE_LOW, search_by_vector
 
 FGNET_DIR = Path("data/datasets/fgnet/FGNET/images")
 
@@ -60,7 +60,13 @@ def main() -> None:
     print("KNOWN SUBJECTS — younger photos → should identify correctly")
     print("=" * 60)
 
-    known_results = {"top1_correct": 0, "top3_correct": 0, "no_candidates": 0, "wrong": 0, "skipped": 0}
+    known_results = {
+        "top1_correct": 0,
+        "top3_correct": 0,
+        "no_candidates": 0,
+        "wrong": 0,
+        "skipped": 0,
+    }
     known_by_gap = {}  # age_gap → list of (correct, score)
 
     for subject, person_id in KNOWN.items():
@@ -72,15 +78,15 @@ def main() -> None:
             if age == profile_age and path.stem.endswith(str(age)):
                 continue  # skip the profile photo itself
 
-            candidates = search_faces(kg, embedder, str(path))
+            vec = embedder.embed(str(path))
             age_gap = abs(profile_age - age)
 
+            if vec is None:
+                known_results["skipped"] += 1
+                continue
+
+            candidates = search_by_vector(kg, vec)
             if not candidates:
-                # Check if face was even detected
-                vec = embedder.embed(str(path))
-                if vec is None:
-                    known_results["skipped"] += 1
-                    continue
                 known_results["no_candidates"] += 1
                 known_by_gap.setdefault(age_gap, []).append((False, 0.0))
                 print(f"  MISS  {path.name} (age {age}, gap {age_gap}yr) → no candidates")
@@ -95,13 +101,17 @@ def main() -> None:
                 if any_correct:
                     known_results["top3_correct"] += 1
                 known_by_gap.setdefault(age_gap, []).append((True, top1_score))
-                print(f"  OK    {path.name} (age {age}, gap {age_gap}yr) → {candidates[0].person_name} ({top1_score:.3f})")
+                print(
+                    f"  OK    {path.name} (age {age}, gap {age_gap}yr) → {candidates[0].person_name} ({top1_score:.3f})"
+                )
             else:
                 if any_correct:
                     known_results["top3_correct"] += 1
                 known_results["wrong"] += 1
                 known_by_gap.setdefault(age_gap, []).append((False, top1_score))
-                print(f"  WRONG {path.name} (age {age}, gap {age_gap}yr) → {candidates[0].person_name} ({top1_score:.3f}), expected {person_id}")
+                print(
+                    f"  WRONG {path.name} (age {age}, gap {age_gap}yr) → {candidates[0].person_name} ({top1_score:.3f}), expected {person_id}"
+                )
 
     # --- Test distractor subjects (unknown people) ---
     print()
@@ -109,18 +119,23 @@ def main() -> None:
     print("UNKNOWN SUBJECTS — should return no high-confidence match")
     print("=" * 60)
 
-    distractor_results = {"correct_reject": 0, "false_positive_high": 0, "false_positive_low": 0, "skipped": 0}
+    distractor_results = {
+        "correct_reject": 0,
+        "false_positive_high": 0,
+        "false_positive_low": 0,
+        "skipped": 0,
+    }
 
     for subject in DISTRACTORS:
         paths = sorted(FGNET_DIR.glob(f"{subject}A*.JPG"))
         for path in paths:
-            candidates = search_faces(kg, embedder, str(path))
+            vec = embedder.embed(str(path))
+            if vec is None:
+                distractor_results["skipped"] += 1
+                continue
 
+            candidates = search_by_vector(kg, vec)
             if not candidates:
-                vec = embedder.embed(str(path))
-                if vec is None:
-                    distractor_results["skipped"] += 1
-                    continue
                 distractor_results["correct_reject"] += 1
                 continue
 
@@ -140,11 +155,19 @@ def main() -> None:
     print("SUMMARY")
     print("=" * 60)
 
-    total_known = known_results["top1_correct"] + known_results["wrong"] + known_results["no_candidates"]
+    total_known = (
+        known_results["top1_correct"] + known_results["wrong"] + known_results["no_candidates"]
+    )
     if total_known:
-        print(f"\nKnown subjects ({total_known} queries, {known_results['skipped']} skipped — no face detected):")
-        print(f"  Top-1 accuracy:  {known_results['top1_correct']}/{total_known} ({known_results['top1_correct']/total_known*100:.0f}%)")
-        print(f"  Top-3 accuracy:  {known_results['top3_correct']}/{total_known} ({known_results['top3_correct']/total_known*100:.0f}%)")
+        print(
+            f"\nKnown subjects ({total_known} queries, {known_results['skipped']} skipped — no face detected):"
+        )
+        print(
+            f"  Top-1 accuracy:  {known_results['top1_correct']}/{total_known} ({known_results['top1_correct'] / total_known * 100:.0f}%)"
+        )
+        print(
+            f"  Top-3 accuracy:  {known_results['top3_correct']}/{total_known} ({known_results['top3_correct'] / total_known * 100:.0f}%)"
+        )
         print(f"  No candidates:   {known_results['no_candidates']}")
         print(f"  Wrong top-1:     {known_results['wrong']}")
 
@@ -155,14 +178,26 @@ def main() -> None:
             results = known_by_gap[gap]
             correct = sum(1 for ok, _ in results if ok)
             avg_score = sum(s for _, s in results) / len(results)
-            print(f"    {gap:2d}yr gap: {correct}/{len(results)} ({correct/len(results)*100:.0f}%) avg_score={avg_score:.3f}")
+            print(
+                f"    {gap:2d}yr gap: {correct}/{len(results)} ({correct / len(results) * 100:.0f}%) avg_score={avg_score:.3f}"
+            )
 
-    total_distractor = distractor_results["correct_reject"] + distractor_results["false_positive_high"] + distractor_results["false_positive_low"]
+    total_distractor = (
+        distractor_results["correct_reject"]
+        + distractor_results["false_positive_high"]
+        + distractor_results["false_positive_low"]
+    )
     if total_distractor:
-        print(f"\nUnknown subjects ({total_distractor} queries, {distractor_results['skipped']} skipped):")
+        print(
+            f"\nUnknown subjects ({total_distractor} queries, {distractor_results['skipped']} skipped):"
+        )
         print(f"  Correct rejects:     {distractor_results['correct_reject']}/{total_distractor}")
-        print(f"  False positive HIGH: {distractor_results['false_positive_high']}/{total_distractor}")
-        print(f"  False positive LOW:  {distractor_results['false_positive_low']}/{total_distractor}")
+        print(
+            f"  False positive HIGH: {distractor_results['false_positive_high']}/{total_distractor}"
+        )
+        print(
+            f"  False positive LOW:  {distractor_results['false_positive_low']}/{total_distractor}"
+        )
 
     # Threshold recommendation
     print(f"\nCurrent thresholds: HIGH={CONFIDENCE_HIGH}, LOW={CONFIDENCE_LOW}")

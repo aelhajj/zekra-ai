@@ -9,11 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from kglite import KnowledgeGraph
 
 from backend.api.dependencies import get_face_embedder, get_kg, get_settings
-from backend.api.v1._helpers import cypher_dicts, get_or_404, new_id, save_pack
+from backend.api.errors import get_or_404
 from backend.config import Settings
+from backend.graph.queries import cypher_dicts, save_pack
 from backend.graph.schema import HAS_PHOTO
 from backend.logging import logger
 from backend.models.graph import Photo
+from backend.utils import new_id
 from backend.vision import FaceEmbedder
 
 router = APIRouter(prefix="/photos", tags=["photos"])

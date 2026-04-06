@@ -31,9 +31,10 @@
 - [x] Face embedding — InsightFace ArcFace MobileFaceNet (Python: `insightface`, Flutter: `onnxruntime` package)
 - [x] Store face embeddings in KGLite vector search (workaround: dummy `face` anchor column, see `docs/kglite-issues.md`)
 - [x] Photo upload → embed → vector search → top candidates (`POST /api/v1/identify`)
-- [ ] Gemma 4 reasoning — two LangGraph graphs:
-  - [ ] Ingest pipeline (`backend/pipelines/ingest.py`) — batch photo upload → embed → auto-assign or Gemma verify
-  - [ ] Agent identify tool — face match → KG context → warm narrative (wired into existing agent)
+- [x] Gemma 4 reasoning — two LangGraph graphs:
+  - [x] Ingest pipeline (`backend/pipelines/ingest.py`) — batch photo upload → embed → auto-assign or Gemma verify, human-in-the-loop via `interrupt_before`
+  - [x] Agent identify tool (`identify_person` in `agent/tools.py`) — face match → KG context → warm narrative
+  - [x] Shared logic in `vision/search.py`: `search_by_vector()`, `get_candidate_context()`
 - [x] Confidence handling — graceful fallback when no match or low confidence (thresholds in `vision/search.py`)
 - [x] Seed test KG — 5 FG-NET subjects, 1 profile photo each (most recent), younger photos held out (`scripts/seed_demo.py`)
 - [x] Evaluation: top-1 70% (31/44), top-3 70%, zero wrong identifications (`scripts/eval_faces.py`)

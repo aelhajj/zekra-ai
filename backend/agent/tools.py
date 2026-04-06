@@ -8,6 +8,8 @@ from kglite import KnowledgeGraph
 from langchain_core.tools import tool
 
 from backend.logging import logger
+from backend.vision import FaceEmbedder
+from backend.vision.search import get_candidate_context, search_by_vector
 
 
 def _safe_str(result) -> str:  # type: ignore[no-untyped-def]
@@ -211,4 +213,39 @@ def make_tools(graph: KnowledgeGraph) -> list:
             logger.warning("list_people failed: %s", e)
             return f"Failed to list people: {e}"
 
-    return [find_person, get_person_profile, get_memories, get_events, get_reminders, list_people]
+    @tool
+    def identify_person(image_path: str) -> str:
+        """Identify a person from a photo using face matching.
+
+        Use this when the patient uploads or takes a photo of someone they don't
+        recognize. Returns the top candidates with confidence scores and their
+        shared memories with the patient.
+
+        Args:
+            image_path: Path to the uploaded photo file.
+        """
+        try:
+            embedder = FaceEmbedder()
+            vec = embedder.embed(image_path)
+            if vec is None:
+                return "I couldn't detect a face in the photo. Could you try taking another photo with the person's face clearly visible?"
+
+            candidates = search_by_vector(graph, vec)
+            if not candidates:
+                return "I don't recognize this person yet. Would you like to take a photo so your family can help me learn who they are?"
+
+            contexts = get_candidate_context(graph, candidates)
+            return "\n---\n".join(ctx.to_prompt_str() for ctx in contexts)
+        except Exception as e:
+            logger.warning("identify_person failed: %s", e)
+            return f"Face matching failed: {e}. Try uploading the photo again."
+
+    return [
+        find_person,
+        get_person_profile,
+        get_memories,
+        get_events,
+        get_reminders,
+        list_people,
+        identify_person,
+    ]

@@ -1,9 +1,8 @@
 """Identify endpoint: upload a photo → face match → return candidates.
 
 Core patient flow: "who is this person?"
+Photo is embedded in memory and discarded — never stored to disk (privacy).
 """
-
-import tempfile
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from kglite import KnowledgeGraph
@@ -11,7 +10,7 @@ from kglite import KnowledgeGraph
 from backend.api.dependencies import get_face_embedder, get_kg
 from backend.api.models import IdentifyCandidate, IdentifyResponse
 from backend.vision import FaceEmbedder
-from backend.vision.search import search_faces
+from backend.vision.search import search_by_vector
 
 router = APIRouter(tags=["identify"])
 
@@ -37,16 +36,12 @@ async def identify(
     if len(contents) > MAX_UPLOAD_SIZE:
         raise HTTPException(400, f"File too large (max {MAX_UPLOAD_SIZE // 1024 // 1024} MB)")
 
-    # Write to temp file for face embedding (InsightFace needs a file path)
-    suffix = ".jpg" if file.content_type == "image/jpeg" else ".png"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(contents)
-        tmp_path = tmp.name
-
-    candidates = search_faces(kg, embedder, tmp_path)
+    vec = embedder.embed_bytes(contents)
+    face_detected = vec is not None
+    candidates = search_by_vector(kg, vec) if vec else []
 
     return IdentifyResponse(
-        face_detected=len(candidates) > 0 or embedder.embed(tmp_path) is not None,
+        face_detected=face_detected,
         candidates=[
             IdentifyCandidate(
                 person_id=c.person_id,

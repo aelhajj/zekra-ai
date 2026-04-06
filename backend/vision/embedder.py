@@ -12,23 +12,12 @@ Usage::
     vecs = embedder.embed_batch(["path1.jpg", "path2.jpg"]) # {path: vec}
 """
 
+from io import BytesIO
+
 import numpy as np
 from PIL import Image
 
 from backend.logging import logger
-
-_app = None
-
-
-def _get_app():
-    global _app
-    if _app is None:
-        from insightface.app import FaceAnalysis
-
-        _app = FaceAnalysis(name="buffalo_sc", providers=["CPUExecutionProvider"])
-        _app.prepare(ctx_id=0, det_size=(640, 640))
-        logger.info("InsightFace buffalo_sc loaded")
-    return _app
 
 
 def _load_bgr(image_path: str) -> "np.ndarray | None":
@@ -51,7 +40,22 @@ def _bbox_area(bbox: "np.ndarray") -> float:
 
 
 class FaceEmbedder:
-    """Face embedding client. Lazy-loads InsightFace on first call."""
+    """Face embedding client. Lazy-loads InsightFace on first call.
+
+    Singleton behavior handled by @lru_cache on get_face_embedder() in dependencies.py.
+    """
+
+    def __init__(self) -> None:
+        self._app = None
+
+    def _get_app(self):  # noqa: ANN202 — returns insightface.app.FaceAnalysis (lazy import)
+        if self._app is None:
+            from insightface.app import FaceAnalysis
+
+            self._app = FaceAnalysis(name="buffalo_sc", providers=["CPUExecutionProvider"])
+            self._app.prepare(ctx_id=0, det_size=(640, 640))
+            logger.info("InsightFace buffalo_sc loaded")
+        return self._app
 
     def embed(self, image_path: str) -> list[float] | None:
         """Detect the largest face and return its 512-dim ArcFace embedding.
@@ -61,10 +65,23 @@ class FaceEmbedder:
         img = _load_bgr(image_path)
         if img is None:
             return None
+        return self._embed_bgr(img, source=image_path)
 
-        faces = _get_app().get(img)
+    def embed_bytes(self, data: bytes) -> list[float] | None:
+        """Embed a face from raw image bytes (JPEG/PNG). No temp file needed."""
+        try:
+            pil = Image.open(BytesIO(data)).convert("RGB")
+            img = np.array(pil)[:, :, ::-1]  # RGB → BGR
+            return self._embed_bgr(img, source="<bytes>")
+        except Exception as e:
+            logger.error("Failed to load image from bytes: %s", e)
+            return None
+
+    def _embed_bgr(self, img: "np.ndarray", source: str = "") -> list[float] | None:
+        """Core embedding logic on a BGR numpy array."""
+        faces = self._get_app().get(img)
         if not faces:
-            logger.warning("No face detected in %s", image_path)
+            logger.warning("No face detected in %s", source)
             return None
 
         face = max(faces, key=lambda f: _bbox_area(f.bbox))

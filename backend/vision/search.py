@@ -7,8 +7,9 @@ from dataclasses import dataclass
 
 from kglite import KnowledgeGraph
 
+from backend.graph.queries import cypher_dicts
 from backend.logging import logger
-from backend.vision import FaceEmbedder
+from backend.models.graph import Person
 
 # Cosine similarity thresholds (from docs/decisions.md guardrail 2)
 CONFIDENCE_HIGH = 0.7  # present match warmly
@@ -31,21 +32,16 @@ class FaceCandidate:
         return "none"
 
 
-def search_faces(
+def search_by_vector(
     kg: KnowledgeGraph,
-    embedder: FaceEmbedder,
-    image_path: str,
+    query_vec: list[float],
     top_k: int = 3,
 ) -> list[FaceCandidate]:
-    """Detect face in image, embed it, and return top matching candidates from the KG.
+    """Search KG for face matches given a precomputed embedding vector.
 
-    Returns an empty list if no face is detected or no embeddings are stored yet.
+    Caller embeds the image first via FaceEmbedder.embed(), then passes the vector here.
+    Returns an empty list if no matches are above the confidence threshold.
     """
-    query_vec = embedder.embed(image_path)
-    if query_vec is None:
-        logger.warning("No face detected in query image: %s", image_path)
-        return []
-
     results = kg.select("Photo").vector_search("face", query_vec, top_k=top_k)
     if not results:
         return []
@@ -59,21 +55,22 @@ def search_faces(
             continue
 
         # Resolve photo → person via HAS_PHOTO edge
-        rows = kg.cypher(
+        rows = cypher_dicts(
+            kg,
             "MATCH (p:Person)-[:HAS_PHOTO]->(ph:Photo {id: $id}) RETURN p.id, p.name",
             params={"id": photo_id},
         )
-        df = rows.to_df()
-        if df.empty:
+        if not rows:
             continue
 
-        df.columns = [c.rsplit(".", 1)[-1] if "." in c else c for c in df.columns]
-        row = df.to_dict(orient="records")[0]
+        if photo_id is None:
+            logger.warning("Photo ID is None for hit: %s", hit)
+            continue
 
         candidates.append(
             FaceCandidate(
-                person_id=row["id"],
-                person_name=row["name"],
+                person_id=rows[0]["id"],
+                person_name=rows[0]["name"],
                 photo_id=photo_id,
                 score=score,
             )
@@ -81,3 +78,67 @@ def search_faces(
 
     logger.info("Face search: %d candidates above threshold", len(candidates))
     return candidates
+
+
+@dataclass
+class CandidateContext:
+    """A face candidate enriched with KG context (profile + memories)."""
+
+    candidate: FaceCandidate
+    relationship: str
+    description: str
+    memories: list[dict]  # [{title, description}]
+
+    def to_prompt_str(self) -> str:
+        """Format for LLM consumption."""
+        lines = [
+            f"Match: {self.candidate.person_name} ({self.relationship})",
+            f"Confidence: {self.candidate.confidence_tier} (score: {self.candidate.score:.2f})",
+        ]
+        if self.description:
+            lines.append(f"Description: {self.description}")
+        if self.memories:
+            lines.append("Shared memories:")
+            for mem in self.memories:
+                lines.append(f"  - {mem['title']}: {mem['description']}")
+        return "\n".join(lines)
+
+
+def get_candidate_context(
+    kg: KnowledgeGraph,
+    candidates: list[FaceCandidate],
+) -> list[CandidateContext]:
+    """Fetch KG context (profile + memories) for each candidate.
+
+    Used by both the agent identify tool and the ingest pipeline.
+    """
+    results = []
+    for c in candidates:
+        # Profile
+        rows = cypher_dicts(
+            kg,
+            "MATCH (p:Person {id: $id}) RETURN p.id, p.name, p.relationship, p.description, p.date_of_birth, p.notes",
+            params={"id": c.person_id},
+        )
+        if not rows:
+            continue
+        person = Person(**rows[0])
+
+        # Memories
+        memories = cypher_dicts(
+            kg,
+            "MATCH (p:Person {id: $id})-[:HAS_MEMORY]->(m:Memory) "
+            "RETURN m.title, m.description LIMIT 5",
+            params={"id": c.person_id},
+        )
+
+        results.append(
+            CandidateContext(
+                candidate=c,
+                relationship=person.relationship,
+                description=person.description or "",
+                memories=memories,
+            )
+        )
+
+    return results

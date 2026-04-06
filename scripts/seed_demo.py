@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.config import settings
 from backend.graph import loader, schema
-from backend.logging import logger
 from backend.models.graph import Memory, Person, Photo
 from backend.vision import FaceEmbedder
 
@@ -90,7 +89,9 @@ def main() -> None:
 
     if not FGNET_DIR.exists():
         print(f"FG-NET not found at {FGNET_DIR}")
-        print("Run: KAGGLE_API_TOKEN=$(cat ~/.kaggle/tokens/default.token) kaggle datasets download -d aiolapo/fgnet-dataset -p data/datasets/fgnet --unzip")
+        print(
+            "Run: KAGGLE_API_TOKEN=$(cat ~/.kaggle/tokens/default.token) kaggle datasets download -d aiolapo/fgnet-dataset -p data/datasets/fgnet --unzip"
+        )
         return
 
     kg = KnowledgeGraph()
@@ -98,34 +99,47 @@ def main() -> None:
 
     # --- People ---
     people = [
-        Person(id=pid, name=info["name"], relationship=info["relationship"], description=info["description"])
+        Person(
+            id=pid,
+            name=info["name"],
+            relationship=info["relationship"],
+            description=info["description"],
+        )
         for pid, info in FAMILY.items()
     ]
-    people.append(Person(
-        id="p_grandma", name="Fatima", relationship="patient",
-        description="The patient. Retired schoolteacher, loves gardening and cooking.",
-    ))
+    people.append(
+        Person(
+            id="p_grandma",
+            name="Fatima",
+            relationship="patient",
+            description="The patient. Retired schoolteacher, loves gardening and cooking.",
+        )
+    )
     loader.add_nodes(kg, people, schema.PERSON)
 
     # --- Memories ---
     memories = [
         Memory(
-            id="m_park", title="Friday park visits with Ahmad",
+            id="m_park",
+            title="Friday park visits with Ahmad",
             description="Every Friday after school, Fatima would take Ahmad to the park. He would play football while she sat under the olive tree.",
             people_ids=["p_grandma", "p_ahmad"],
         ),
         Memory(
-            id="m_cooking", title="Teaching Sarah to cook maqlouba",
+            id="m_cooking",
+            title="Teaching Sarah to cook maqlouba",
             description="Fatima taught Sarah her famous maqlouba recipe when Sarah was 15. They still cook it together on Eid.",
             people_ids=["p_grandma", "p_sarah"],
         ),
         Memory(
-            id="m_wedding", title="Fatima and Omar's wedding",
+            id="m_wedding",
+            title="Fatima and Omar's wedding",
             description="Married in 1975 in the village. Omar built their house with his own hands.",
             people_ids=["p_grandma", "p_omar"],
         ),
         Memory(
-            id="m_graduation", title="Ahmad's high school graduation",
+            id="m_graduation",
+            title="Ahmad's high school graduation",
             description="Ahmad graduated top of his class. Fatima cried with pride and gave him Omar's watch.",
             people_ids=["p_grandma", "p_ahmad"],
         ),
@@ -151,10 +165,19 @@ def main() -> None:
             if vec is not None:
                 photo_id = f"ph_{subject}_{age:02d}"
                 photo = Photo(
-                    id=photo_id, person_id=person_id, file_path=str(path),
-                    label=f"{info['name']} at age {age}", age_era=_age_to_era(age),
+                    id=photo_id,
+                    person_id=person_id,
+                    file_path=str(path),
+                    label=f"{info['name']} at age {age}",
+                    age_era=_age_to_era(age),
                 )
-                loader.add_nodes(kg, [photo], schema.PHOTO, drop_fields=["person_id"], extra_columns={"face": "face"})
+                loader.add_nodes(
+                    kg,
+                    [photo],
+                    schema.PHOTO,
+                    drop_fields=["person_id"],
+                    extra_columns={"face": "face"},
+                )
                 loader.add_connections(kg, [(person_id, photo_id)], schema.HAS_PHOTO)
                 all_embeddings[photo_id] = vec
                 print(f"  Profile: {info['name']} → {path.name} (age {age})")
@@ -172,7 +195,7 @@ def main() -> None:
 
     print(f"\nSeed KG saved to {pack_path}")
     print(f"People: {len(people)}, Profile photos: {len(all_embeddings)}")
-    print(f"Remaining FG-NET photos are held out for evaluation.")
+    print("Remaining FG-NET photos are held out for evaluation.")
 
 
 if __name__ == "__main__":

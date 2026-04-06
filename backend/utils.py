@@ -2,6 +2,7 @@
 
 import json
 import re
+import uuid
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -29,3 +30,8 @@ def load_json(filepath: Path, default: dict | list | None = None):
 def slugify(text: str) -> str:
     """Convert text to a URL-safe slug."""
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def new_id(prefix: str) -> str:
+    """Generate a short unique ID with a prefix (e.g. 'p_a1b2c3d4')."""
+    return f"{prefix}_{uuid.uuid4().hex[:8]}"
