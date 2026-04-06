@@ -41,7 +41,7 @@
 - [x] Evaluation: false positive rate 0/42 on unknown subjects — thresholds hold
 - [x] Evaluation: cross-age accuracy — 100% at <15yr gap, degrades to ~50% at 25yr+, fails at 30yr+
 - [x] Threshold calibration — 0.4/0.7 validated: 0.4 catches all true matches, 0.7 rarely triggers (most cross-age scores land 0.4–0.65)
-- [ ] `tests/test_vision.py` — unit tests for detect/align/embed pipeline with fixture images
+- [x] `tests/test_vision.py` — 14 tests: embedder (path, bytes, batch, determinism), search_by_vector, get_candidate_context
 
 ## Phase 3: Memory Layer & Reminders
 - [ ] Memory entry models (MemoryEntry, MedSchedule, MedLog) — stored in KGLite, no separate DB
