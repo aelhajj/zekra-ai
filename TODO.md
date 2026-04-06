@@ -27,17 +27,19 @@
 - [x] Global error handling (FastAPI exception handler)
 
 ## Phase 2: Face Matching Pipeline
-- [ ] Vision module — face detection + alignment (InsightFace SCRFD, bundled with `insightface`)
-- [ ] Face embedding — InsightFace ArcFace MobileFaceNet (Python: `insightface`, Flutter: `onnxruntime` package)
-- [ ] Store face embeddings in KGLite vector search
-- [ ] Photo upload → embed → vector search → top candidates
-- [ ] Gemma 4 reasoning — takes photo + candidates + KG context → warm narrative
-- [ ] Confidence handling — graceful fallback when no match or low confidence
-- [ ] Seed test KG — small synthetic family (3-5 people, photos at multiple ages) for pipeline testing
-- [ ] Evaluation: top-1 and top-3 retrieval accuracy on same-person pairs
-- [ ] Evaluation: false positive rate on different-person pairs
-- [ ] Evaluation: cross-age accuracy (child → adult, adult → elderly) — expect degradation, document it
-- [ ] Threshold calibration — validate 0.4 / 0.7 cosine similarity cutoffs against test data
+- [x] Vision module — face detection + alignment (InsightFace SCRFD, bundled with `insightface`)
+- [x] Face embedding — InsightFace ArcFace MobileFaceNet (Python: `insightface`, Flutter: `onnxruntime` package)
+- [x] Store face embeddings in KGLite vector search (workaround: dummy `face` anchor column, see `docs/kglite-issues.md`)
+- [x] Photo upload → embed → vector search → top candidates (`POST /api/v1/identify`)
+- [ ] Gemma 4 reasoning — two LangGraph graphs:
+  - [ ] Ingest pipeline (`backend/pipelines/ingest.py`) — batch photo upload → embed → auto-assign or Gemma verify
+  - [ ] Agent identify tool — face match → KG context → warm narrative (wired into existing agent)
+- [x] Confidence handling — graceful fallback when no match or low confidence (thresholds in `vision/search.py`)
+- [x] Seed test KG — 5 FG-NET subjects, 1 profile photo each (most recent), younger photos held out (`scripts/seed_demo.py`)
+- [x] Evaluation: top-1 70% (31/44), top-3 70%, zero wrong identifications (`scripts/eval_faces.py`)
+- [x] Evaluation: false positive rate 0/42 on unknown subjects — thresholds hold
+- [x] Evaluation: cross-age accuracy — 100% at <15yr gap, degrades to ~50% at 25yr+, fails at 30yr+
+- [x] Threshold calibration — 0.4/0.7 validated: 0.4 catches all true matches, 0.7 rarely triggers (most cross-age scores land 0.4–0.65)
 - [ ] `tests/test_vision.py` — unit tests for detect/align/embed pipeline with fixture images
 
 ## Phase 3: Memory Layer & Reminders
