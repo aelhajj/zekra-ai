@@ -1,67 +1,56 @@
 /**
- * Domain models for graph nodes — Zod schemas with inferred types.
+ * Domain models for the Zekra knowledge graph — Zod schemas with inferred types.
  *
  * Same models as backend/models/graph.py (Pydantic BaseModel → Zod).
  */
 
 import { z } from "zod"
 
-// --- Graph node models ---
-
-export const countrySchema = z.object({
+export const personSchema = z.object({
   id: z.string(),
   name: z.string(),
-  code: z.string(),
+  relationship: z.string(),
+  dateOfBirth: z.string().nullable().default(null),
+  description: z.string().nullable().default(null),
+  notes: z.string().nullable().default(null),
 })
-export type Country = z.infer<typeof countrySchema>
+export type Person = z.infer<typeof personSchema>
 
-export const topicSchema = z.object({
+export const photoSchema = z.object({
   id: z.string(),
-  name: z.string(),
-  countryId: z.string(),
+  personId: z.string(),
+  filePath: z.string(),
+  label: z.string().default("Photo"),
+  dateTaken: z.string().nullable().default(null),
+  ageEra: z.string().nullable().default(null),
 })
-export type Topic = z.infer<typeof topicSchema>
+export type Photo = z.infer<typeof photoSchema>
 
-export const infoPageSchema = z.object({
+export const memorySchema = z.object({
   id: z.string(),
   title: z.string(),
-  category: z.string(),
+  description: z.string(),
+  date: z.string().nullable().default(null),
+  peopleIds: z.array(z.string()).default([]),
+})
+export type Memory = z.infer<typeof memorySchema>
+
+export const eventSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  description: z.string().nullable().default(null),
+  eventDate: z.string(),
+  personId: z.string().nullable().default(null),
+  eventType: z.string().default("other"),
+})
+export type Event = z.infer<typeof eventSchema>
+
+export const reminderSchema = z.object({
+  id: z.string(),
+  title: z.string(),
   content: z.string(),
-  url: z.string(),
-  source: z.string(),
-  language: z.string().default("en"),
-  topicId: z.string().nullable().default(null),
-  parentId: z.string().nullable().default(null),
+  category: z.string().default("other"),
+  personId: z.string().nullable().default(null),
+  updatedAt: z.string().nullable().default(null),
 })
-export type InfoPage = z.infer<typeof infoPageSchema>
-
-export const organizationSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  type: z.string(),
-  countryId: z.string(),
-  description: z.string().nullable().default(null),
-  website: z.string().nullable().default(null),
-  phone: z.string().nullable().default(null),
-  email: z.string().nullable().default(null),
-  address: z.string().nullable().default(null),
-})
-export type Organization = z.infer<typeof organizationSchema>
-
-export const contactPointSchema = z.object({
-  id: z.string(),
-  type: z.string(),
-  value: z.string(),
-  orgId: z.string(),
-})
-export type ContactPoint = z.infer<typeof contactPointSchema>
-
-export const serviceSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  type: z.string(),
-  orgId: z.string(),
-  description: z.string().nullable().default(null),
-  eligibility: z.string().nullable().default(null),
-})
-export type Service = z.infer<typeof serviceSchema>
+export type Reminder = z.infer<typeof reminderSchema>
