@@ -93,10 +93,9 @@ def delete_photo(
     kg: KnowledgeGraph = Depends(get_kg),
     settings: Settings = Depends(get_settings),
 ) -> None:
-    node = get_or_404(kg, "Photo", photo_id)
-    file_path_str = node.get("n.file_path") or node.get("file_path")
-    if file_path_str:
-        file_path = settings.data_dir.parent / file_path_str
-        file_path.unlink(missing_ok=True)
+    get_or_404(kg, "Photo", photo_id)
+    rows = cypher_dicts(kg, "MATCH (ph:Photo {id: $id}) RETURN ph.file_path", params={"id": photo_id})
+    if rows and rows[0].get("file_path"):
+        (settings.data_dir.parent / rows[0]["file_path"]).unlink(missing_ok=True)
     kg.cypher("MATCH (ph:Photo {id: $id}) DELETE ph", params={"id": photo_id})
     save_pack(kg, settings)
