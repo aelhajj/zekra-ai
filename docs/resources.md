@@ -214,6 +214,31 @@ Full literature review: see `docs/research-literature-review.md`
   - Hippocampus-inspired architecture — good reference for Zekra's memory design
   - https://hf.co/papers/2508.01415
 
+## Face Recognition & Embedding Models
+
+- **InsightFace / ArcFace**: https://github.com/deepinsight/insightface — SOTA open-source face recognition, ONNX models, MobileFaceNet (~12.5 MB)
+- **ArcFace paper** (Deng et al., 2019): https://arxiv.org/abs/1801.07698 — additive angular margin loss
+- **MobileFaceNet paper** (Chen et al., 2018): https://arxiv.org/abs/1804.07573 — lightweight face recognition for mobile
+- **SCRFD face detection** (InsightFace): included in insightface model zoo, ONNX, ~3-10 MB variants
+- **FaceNet paper** (Google, Schroff et al., 2015): https://arxiv.org/abs/1503.03832 — foundational triplet-loss face embeddings (weights never released by Google)
+- **deepface** (Python): https://github.com/serengil/deepface — wrapper for multiple face recognition backends
+- **@vladmandic/face-api** (JS, maintained fork): https://github.com/vladmandic/face-api — TF.js face detection + 128-d embeddings in browser
+- **onnxruntime-web**: https://github.com/microsoft/onnxruntime/tree/main/js/web — runs ONNX models in browser via WASM/WebGL/WebGPU
+- **MediaPipe Face Detector** (Google): https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector — browser-native face detection
+
+## Previous Gemma Hackathons (Precedent Research)
+
+- **Gemma 3n Impact Challenge winners** (2025, $150K): https://blog.google/innovation-and-ai/technology/developers-tools/developers-changing-lives-with-gemma-3n/
+  - "Sixth Sense": YOLO-NAS + Gemma 3n (security cameras)
+  - "Vite Vere": offline autonomy for cognitively disabled
+  - Multiple winners combined Gemma with specialized non-Gemma models
+- **MedGemma Impact Challenge winners** (2026, $100K): https://blog.google/innovation-and-ai/technology/health/med-gemma-impact-challenge/
+  - EpiCast (1st): MedSigLIP + HeAR + MedGemma (three models combined)
+  - UniRad3s: MedSAM2 + MedGemma
+  - Validated: judges expect specialized models alongside Gemma
+- **Unlock Global Communication with Gemma** (2024-2025, $150K): https://developers.googleblog.com/unlock-global-communication-gemma-projects/
+  - Language fine-tuning focused, mostly pure Gemma projects
+
 ## HuggingFace Datasets (for fine-tuning)
 
 (TODO: search for Alzheimer's/dementia care datasets, face recognition across ages)

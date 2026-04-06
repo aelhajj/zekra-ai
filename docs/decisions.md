@@ -20,6 +20,142 @@ Competition rules require Gemma 4 as the core model. Gemma 4 E2B has multimodal 
 ### Memory layer
 Practical daily memory: where did I put my keys, when is my doctor appointment, what medication do I take. Stored as simple notes in the KG, retrievable by the agent. Reminders can be tied to person profiles ("appointment with Dr. Sarah at 3pm" shows Dr. Sarah's photo).
 
+## 2026-04-05: Agent Guardrails — Clinical Safety by Design
+
+### Why guardrails are non-negotiable
+This isn't a chatbot for fun — a wrong response can cause real distress to a vulnerable person. Misidentifying someone, highlighting memory failure, or surfacing traumatic memories can trigger bewilderment, guilt, fear, and agitation. The guardrails aren't a feature — they're a clinical requirement.
+
+### Guardrail 1: Never test recognition
+The agent must NEVER ask "Do you know who this is?" or "Do you remember?" — this turns interaction into a test (Kitwood's "Malignant Social Psychology"). Always proactively share identity and memories. Frame everything as warm storytelling: "This is Ahmad, your grandson. He loves playing football with you."
+
+Sources:
+- Kitwood's person-centred care / Malignant Social Psychology: https://pubmed.ncbi.nlm.nih.gov/26463810/
+- DAWN Method on not recognizing family: https://thedawnmethod.com/dementia-and-not-recognizing-spouse-or-family/
+- Alzheimer's Association communication guidelines: https://www.alz.org/help-support/caregiving/daily-care/communications
+- NIA do's and don'ts: https://www.nia.nih.gov/health/alzheimers-changes-behavior-and-communication/dos-and-donts-communicating-person-who-has
+
+Enforced in: system prompt (hard constraint on language patterns) + output validation.
+
+### Guardrail 2: Face match confidence thresholds
+- **High confidence (>0.7)**: Present match warmly — "This is Ahmad, your grandson"
+- **Low confidence (0.4–0.7)**: Hedge gently — "This might be someone from your family. Let me ask [caregiver] to help"
+- **No match (<0.4)**: Honest — "I don't have this person in my memory yet. Would you like to take a photo so your family can help me learn who they are?"
+- **NEVER present an uncertain match as definitive** — misidentification is worse than no identification
+
+Enforced in: vision module confidence scores → tool output → system prompt instructs Gemma on how to frame each tier.
+
+### Guardrail 3: Emotional safety & dignifying language
+Banned phrases: "you forgot", "you don't remember", "you have Alzheimer's", "you should know this", "try to remember", "I already told you".
+
+The agent must never highlight memory failure. If the patient asks the same question repeatedly, answer warmly each time as if it's the first time. This is standard dementia care practice (validated by Alzheimer's Association, NIA, DAWN Method).
+
+Sources:
+- Alzheimer's Association communication tips: https://www.alz.org/help-support/caregiving/daily-care/communications
+- NIA communication guidelines: https://www.nia.nih.gov/health/alzheimers-changes-behavior-and-communication/dos-and-donts-communicating-person-who-has
+- Therapeutic fibbing / meeting them where they are: https://dailycaring.com/why-experts-recommend-lying-to-someone-with-dementia/
+- On truth-telling in dementia care: https://pmc.ncbi.nlm.nih.gov/articles/PMC1071151/
+- Using photos in person-centered care: https://guidestareldercare.com/blog/using-photos-in-person-centered-dementia-care
+
+Enforced in: system prompt (banned phrase list + tone instructions) + output validation.
+
+### Guardrail 4: Medical scope boundary
+Zekra is NOT a medical device. The agent must:
+- Never give medical advice, diagnosis, or prognosis
+- Never recommend medication changes or dosages
+- Redirect medical questions to the patient's actual doctor: "That's a great question for Dr. [name] — your appointment is on [date]"
+- Include a disclaimer in the app: "Zekra is a memory aid, not a medical tool"
+
+Enforced in: system prompt (scope constraint) + UI disclaimer.
+
+### Guardrail 5: Memory content filtering (caregiver-controlled)
+Not all memories should be surfaced to the patient. Deaths, traumatic events, family conflicts — caregivers must control what's visible. Memories have a `patient_visible` flag set by the caregiver. The agent only retrieves memories where `patient_visible=true`.
+
+Sources:
+- Ethical considerations for AI in dementia care: https://pmc.ncbi.nlm.nih.gov/articles/PMC9289969/
+- Ethics of AI surveillance in elder care: https://www.frontiersin.org/journals/digital-health/articles/10.3389/fdgth.2025.1643238/full
+- Informed consent in dementia research: https://www.frontiersin.org/journals/dementia/articles/10.3389/frdem.2025.1536762/full
+- Digital privacy in dementia care: https://hanhdbrown.com/digital-privacy-dementia-memory-preservation/
+
+Enforced in: KG schema (flag on Memory nodes) + tool queries filter by flag.
+
+### Guardrail 6: No hallucination — KG-only facts
+The agent must ONLY state facts retrieved from the KG. Never invent memories, relationships, or events. If the KG doesn't have information, say so: "I don't have that information right now, but your family can add it for me."
+
+Enforced in: system prompt (strict grounding instruction) + agent tools return structured data from KG, not free-text.
+
+### Implementation: multi-layered, not prompt-only
+Guardrails are enforced at multiple layers — the system prompt alone is not reliable enough for clinical safety:
+
+1. **System prompt**: tone, banned phrases, scope, grounding rules — first line of defense
+2. **Output validation**: post-generation check for banned phrases / patterns before delivering to patient — catches prompt failures
+3. **Tool logic**: confidence thresholds in face matching, `patient_visible` filtering on KG queries
+4. **UI layer**: disclaimer ("Zekra is a memory aid, not a medical tool"), caregiver-controlled settings
+
+The prompt sets intent; the code enforces guarantees.
+
+## 2026-04-05: Face Matching — Hybrid Embedding + VLM Approach
+
+### The problem
+Patients upload a photo of someone they don't recognize. We need to match it against the KG to identify the person. Two sub-problems: (1) find candidate matches, (2) reason about which match is correct and generate a warm narrative.
+
+### Why not Gemma 4 alone for face matching?
+Gemma 4 E2B is a generative model — it produces tokens, not fixed-size vectors. Face recognition requires geometric embeddings (distance in vector space) to efficiently compare faces. Asking a 2.3B VLM to reliably determine "same person, 40 years apart" is an architecture mismatch. Fine-tuning doesn't fix this — it's the wrong tool for geometric similarity.
+
+There is no Gemma 4 embedding variant. Google's embedding models (Gemma Embedding, Gecko) are text-only. Google has never released an open-source face embedding model (FaceNet paper was Google, but weights were never released).
+
+### Why a hybrid approach?
+Use purpose-built face embeddings for **retrieval**, Gemma 4 for **reasoning**:
+
+```
+Photo → Face detect + align → ArcFace embedding → KGLite vector search → Top candidates
+  → Gemma 4 receives: photo + candidate profiles + memories → Reasons + generates warm narrative
+```
+
+This mirrors how production systems (Google Photos, Apple Photos) handle recognition: embedding model for geometric matching, higher-level model for hard cases. It's also exactly what previous hackathon winners did.
+
+### Previous hackathon winners validated this pattern
+Winners routinely combine Gemma with specialized models:
+- **Sixth Sense** (Gemma 3n challenge): YOLO-NAS for motion detection + Gemma 3n for reasoning
+- **EpiCast** (1st place MedGemma): MedSigLIP + HeAR + MedGemma (three models)
+- **UniRad3s** (MedGemma): MedSAM2 for medical segmentation + MedGemma for reasoning
+
+Rule: Gemma must be the core model (reasoning, language, agent). Specialized perception models are expected.
+
+### Why InsightFace ArcFace (MobileFaceNet)?
+- **ArcFace** is current open-source SOTA for face recognition (>99.5% on LFW benchmark)
+- **MobileFaceNet** variant: ~12.5 MB ONNX model, 512-dim embeddings — lightweight enough for mobile/browser
+- Models are natively ONNX — no conversion needed
+- Same model works in both runtimes:
+  - Hub mode (Python): `insightface` package (uses ONNX under the hood)
+  - PWA mode (browser): `onnxruntime-web` loads the same `.onnx` file via WebAssembly/WebGPU
+
+### Why not other face models?
+- **FaceNet**: Google paper (2015) but weights never released. Third-party reimplementations exist but 128-dim embeddings are less discriminative than ArcFace's 512-dim
+- **SigLIP**: Google's vision encoder, but trained for image-text matching, not face identity. Can't distinguish Person A from Person B across ages
+- **deepface** (Python): convenient wrapper API but adds dependency layers. Better to use InsightFace directly
+- **face-api.js**: unmaintained (2020), use @vladmandic/face-api fork if needed as fallback
+
+### Full pipeline
+```
+Detection:  MediaPipe Face Detector (Google, ~190 KB, works in browser natively)
+Alignment:  Affine transform to 112x112 (standard for ArcFace)
+Embedding:  InsightFace MobileFaceNet w600k_mbf.onnx (~12.5 MB, 512-dim)
+Retrieval:  KGLite vector search (hub) / Kuzu-WASM (PWA) — cosine similarity, top 3
+Detection:  SCRFD ONNX (~3 MB) — fallback detector for PWA if MediaPipe unavailable
+Reasoning:  Gemma 4 E2B — takes photo + candidates + KG context → warm narrative
+```
+
+Total face pipeline: ~15 MB, cacheable in Service Worker for offline PWA.
+
+### Cross-age face recognition caveat
+Matching faces across decades (child → elderly) is hard even for ArcFace. Known issues:
+- Elderly faces underrepresented in training data
+- Large age gaps drop accuracy significantly
+- This is exactly why Gemma 4 adds value — it can reason about age-appropriate features, relationship context, and KG data to improve matching beyond raw embedding distance
+
+### How Google Photos / Apple Photos work (for reference)
+Same pipeline pattern: detect → align → embed (CNN → 128-512 dim vector) → cluster by similarity. They benefit from hundreds of intermediate photos bridging age gaps. Zekra has fewer photos per person, making the Gemma 4 reasoning step more important.
+
 ## 2026-04-03: Original Technology Choices
 
 ### Why Graph RAG over pure RAG?
