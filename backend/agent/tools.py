@@ -1,4 +1,4 @@
-"""Agent tools — search operations over the Zekra knowledge graph.
+"""Agent tools for searching the Zekra knowledge graph.
 
 Tools for finding people, retrieving memories, checking reminders/events.
 All tools return human-readable strings for the model to reason about.
@@ -170,7 +170,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
         or any daily life questions.
 
         Args:
-            category: Optional filter — 'keys', 'medication', 'routine', 'important', 'other'.
+            category: Optional filter, one of 'keys', 'medication', 'routine', 'important', 'other'.
         """
         try:
             if category:

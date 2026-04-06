@@ -1,4 +1,4 @@
-"""FastAPI dependencies — shared resources injected via Depends()."""
+"""FastAPI dependencies, shared resources injected via Depends()."""
 
 from functools import lru_cache
 

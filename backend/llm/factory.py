@@ -1,4 +1,4 @@
-"""LLM factory — creates the right LangChain chat model from config + backend.
+"""LLM factory, creates the right LangChain chat model from config and backend.
 
 Usage::
 
@@ -14,7 +14,7 @@ from backend.llm.models import Backend, ModelConfig
 
 
 def make_chat_model(config: ModelConfig, backend: Backend) -> BaseChatModel:
-    """Factory — returns a provider-agnostic LangChain chat model."""
+    """Return a provider-agnostic LangChain chat model."""
     match backend:
         case Backend.OLLAMA:
             from langchain_ollama import ChatOllama

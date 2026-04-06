@@ -1,4 +1,4 @@
-"""Embedding client — generates embeddings via Ollama or HuggingFace.
+"""Embedding client, generates embeddings via Ollama or HuggingFace.
 
 Same structure as LLMClient: factory picks backend from settings, retries on failure.
 
@@ -17,7 +17,7 @@ from backend.llm.retry import llm_retry
 
 
 def _make_embeddings(model: str, backend: Backend) -> Embeddings:
-    """Factory — returns the right embedding model for the backend."""
+    """Return the right embedding model for the given backend."""
     match backend:
         case Backend.OLLAMA:
             from langchain_ollama import OllamaEmbeddings

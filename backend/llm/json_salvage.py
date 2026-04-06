@@ -1,4 +1,4 @@
-"""JSON salvage — extract JSON from malformed LLM output.
+"""Extract JSON from malformed LLM output.
 
 Same approach as alert_system_leb. Handles:
 - Clean JSON
@@ -17,7 +17,7 @@ _JSON_BLOCK_OPEN_RE = re.compile(r"```(?:json)?\s*([\s\S]*)")
 
 
 def _salvage(raw: str) -> dict | list:
-    """Inner salvage — called when direct json.loads fails."""
+    """Try to extract JSON when direct json.loads fails."""
     # Closed fence
     if match := _JSON_BLOCK_RE.search(raw):
         return json.loads(match.group(1).strip())

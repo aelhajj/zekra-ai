@@ -1,4 +1,4 @@
-"""People endpoints — list, annotate, manual create."""
+"""People endpoints: list, annotate, manual create."""
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
@@ -31,7 +31,7 @@ def create_person(
     kg: KnowledgeGraph = Depends(get_kg),
     settings: Settings = Depends(get_settings),
 ) -> Person:
-    """Manual person creation — fallback until face clustering auto-creates people."""
+    """Create a person manually (fallback until face clustering auto-creates people)."""
     person = Person(id=new_id("p"), **body.model_dump())
     df = pd.DataFrame([person.model_dump()])
     kg.add_nodes(df, "Person", "id", node_title_field="name", conflict_handling="skip")
@@ -46,7 +46,7 @@ def update_person(
     kg: KnowledgeGraph = Depends(get_kg),
     settings: Settings = Depends(get_settings),
 ) -> dict:
-    """Caregiver annotates a person — fills in name, relationship, memories."""
+    """Annotate a person with name, relationship, and memories."""
     get_or_404(kg, "Person", person_id)
     updates = body.model_dump(exclude_none=True)
     if not updates:

@@ -1,4 +1,4 @@
-"""Photo endpoints — upload, list, delete.
+"""Photo endpoints: upload, list, delete.
 
 Photos are the primary entry point: caregiver uploads photos, face matching
 clusters them into people, caregiver annotates the people.

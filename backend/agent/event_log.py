@@ -4,7 +4,7 @@ Emits JSON-structured log records for every meaningful agent event:
 tool calls, responses, validation flags, and errors. Useful for dev
 debugging now and usage analytics later.
 
-All events go through the standard Python logger — no separate storage.
+All events go through the standard Python logger, no separate storage.
 A structured log aggregator (Loki, CloudWatch, etc.) can parse these later.
 """
 

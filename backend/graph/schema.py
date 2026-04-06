@@ -1,4 +1,4 @@
-"""Graph schema definition — declarative node types and relationships.
+"""Declarative graph schema: node types and relationships.
 
 Defines the Zekra knowledge graph structure: people through time,
 their photos, shared memories, events, and reminders.

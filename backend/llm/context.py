@@ -1,4 +1,4 @@
-"""Context window management — trimming and message preparation.
+"""Context window management, trimming and message preparation.
 
 Centralizes the logic for fitting conversation history into the model's
 context budget so it's shared across sync/async/streaming agent paths.

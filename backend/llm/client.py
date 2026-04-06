@@ -1,4 +1,4 @@
-"""LLM client — unified interface over Ollama and HuggingFace backends.
+"""Unified LLM client over Ollama and HuggingFace backends.
 
 Same pattern as alert_system_leb generators: one interface, backend dispatch
 handled internally. Consumers only see LLMClient.

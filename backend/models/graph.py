@@ -45,7 +45,7 @@ class Memory(BaseModel):
 
 
 class Event(BaseModel):
-    """A scheduled event — appointment, birthday, gathering."""
+    """A scheduled event like an appointment, birthday, or gathering."""
 
     id: str
     title: str
@@ -56,7 +56,7 @@ class Event(BaseModel):
 
 
 class Reminder(BaseModel):
-    """A daily life note — where are my keys, what medication do I take."""
+    """A daily life note (where are my keys, what medication do I take)."""
 
     id: str
     title: str

@@ -1,8 +1,8 @@
-"""Safety validation — multi-layer guardrails for clinically safe output.
+"""Multi-layer safety validation for clinically safe output.
 
-Layer 1: System prompt (baked-in rules — see prompts/system.jinja2)
-Layer 2: Tool result sanitization — scrub KG data before the agent sees it
-Layer 3: Output validation — catch banned phrases in the final response
+Layer 1: System prompt (baked-in rules, see prompts/system.jinja2)
+Layer 2: Tool result sanitization (scrub KG data before the agent sees it)
+Layer 3: Output validation (catch banned phrases in the final response)
 
 Inspired by Claude Code's layered approach: every check runs, no short-circuits.
 """
@@ -136,7 +136,7 @@ def sanitize_tool_result(text: str) -> str:
     """Scrub KG data for phrases that would be harmful if the agent echoed them.
 
     Runs on every tool result before it enters the agent context window.
-    All patterns are checked — no early exit.
+    All patterns are checked, no early exit.
 
     Args:
         text: Raw tool result string from a KG query.

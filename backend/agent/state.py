@@ -1,4 +1,4 @@
-"""Agent state — extends LangGraph's built-in MessagesState."""
+"""Agent state, extends LangGraph's MessagesState."""
 
 from langgraph.graph import MessagesState
 

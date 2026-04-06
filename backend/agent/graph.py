@@ -1,7 +1,7 @@
-"""LangGraph agent — ReAct pattern with person/memory search tools.
+"""LangGraph agent with ReAct pattern and person/memory search tools.
 
 Flow:
-    user message → model → tool → sanitize → model → ... → validate → response
+    user message > model > tool > sanitize > model > ... > validate > response
 
 Three safety layers:
     1. System prompt (clinical guardrails baked into every LLM call)

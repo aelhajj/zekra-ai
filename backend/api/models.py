@@ -30,7 +30,7 @@ class PersonCreate(BaseModel):
 
 
 class PersonUpdate(BaseModel):
-    """Caregiver annotates a person — name, relationship, memories, etc."""
+    """Caregiver annotates a person: name, relationship, memories, etc."""
 
     name: str | None = Field(default=None, min_length=1, max_length=200)
     relationship: str | None = Field(default=None, min_length=1, max_length=100)

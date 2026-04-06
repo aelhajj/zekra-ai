@@ -1,4 +1,4 @@
-"""Prompt loading — renders Jinja2 templates with LangChain prompt types."""
+"""Prompt loading, renders Jinja2 templates as LangChain message types."""
 
 from pathlib import Path
 from typing import Any

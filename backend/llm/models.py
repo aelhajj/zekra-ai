@@ -19,7 +19,7 @@ class Backend(StrEnum):
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """A model definition — backend-agnostic."""
+    """A backend-agnostic model definition."""
 
     ollama_tag: str
     hf_repo: str

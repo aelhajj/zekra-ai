@@ -1,4 +1,4 @@
-"""Graph loader — bulk loads Pydantic models into KGLite.
+"""Bulk loads Pydantic models into KGLite.
 
 Thin bridge between our typed models and KGLite's DataFrame API.
 """

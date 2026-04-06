@@ -1,4 +1,4 @@
-"""API v1 — versioned router."""
+"""API v1 versioned router."""
 
 from fastapi import APIRouter
 

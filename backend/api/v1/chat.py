@@ -1,4 +1,4 @@
-"""Chat endpoints — agent conversation."""
+"""Chat endpoints for agent conversation."""
 
 import json
 import time
