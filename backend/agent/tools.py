@@ -21,11 +21,6 @@ def _safe_str(result) -> str:  # type: ignore[no-untyped-def]
             return "Error converting result to string"
 
 
-def _sanitize(text: str) -> str:
-    """Normalize user-provided input for Cypher queries."""
-    return text.strip().strip("'\"").replace('"', '\\"')
-
-
 def make_tools(graph: KnowledgeGraph) -> list:
     """Create tools bound to a specific graph instance."""
 
@@ -40,12 +35,12 @@ def make_tools(graph: KnowledgeGraph) -> list:
             name: Name or partial name to search for (e.g. 'Ahmad', 'Dr. Sarah').
         """
         try:
-            name = _sanitize(name)
             result = graph.cypher(
                 "MATCH (p:Person) "
-                f'WHERE p.name CONTAINS "{name}" '
+                "WHERE p.name CONTAINS $name "
                 "RETURN p.id, p.name, p.relationship, p.description "
-                "LIMIT 5"
+                "LIMIT 5",
+                params={"name": name.strip()},
             )
             if len(result) == 0:
                 return f"No person found matching '{name}'. Try a different name or spelling."
@@ -64,26 +59,27 @@ def make_tools(graph: KnowledgeGraph) -> list:
             person_id: The person's ID from search results.
         """
         try:
-            person_id = _sanitize(person_id)
-            # Get person details
             person = graph.cypher(
-                f'MATCH (p:Person {{id: "{person_id}"}}) '
-                "RETURN p.name, p.relationship, p.description, p.date_of_birth, p.notes"
+                "MATCH (p:Person {id: $id}) "
+                "RETURN p.name, p.relationship, p.description, p.date_of_birth, p.notes",
+                params={"id": person_id},
             )
             if len(person) == 0:
                 return f"Person '{person_id}' not found. Use find_person to search first."
 
             # Get their photos
             photos = graph.cypher(
-                f'MATCH (p:Person {{id: "{person_id}"}})-[:HAS_PHOTO]->(ph:Photo) '
+                "MATCH (p:Person {id: $id})-[:HAS_PHOTO]->(ph:Photo) "
                 "RETURN ph.label, ph.age_era, ph.date_taken "
-                "ORDER BY ph.date_taken"
+                "ORDER BY ph.date_taken",
+                params={"id": person_id},
             )
 
             # Get related people
             relations = graph.cypher(
-                f'MATCH (p:Person {{id: "{person_id}"}})-[r:RELATED_TO]->(other:Person) '
-                "RETURN other.name, other.relationship"
+                "MATCH (p:Person {id: $id})-[r:RELATED_TO]->(other:Person) "
+                "RETURN other.name, other.relationship",
+                params={"id": person_id},
             )
 
             output = f"Person: {_safe_str(person)}"
@@ -107,12 +103,12 @@ def make_tools(graph: KnowledgeGraph) -> list:
         """
         try:
             if person_id:
-                person_id = _sanitize(person_id)
                 result = graph.cypher(
-                    f'MATCH (p:Person {{id: "{person_id}"}})-[:HAS_MEMORY]->(m:Memory) '
+                    "MATCH (p:Person {id: $id})-[:HAS_MEMORY]->(m:Memory) "
                     "RETURN m.title, m.description, m.date "
                     "ORDER BY m.date DESC "
-                    "LIMIT 10"
+                    "LIMIT 10",
+                    params={"id": person_id},
                 )
             else:
                 result = graph.cypher(
@@ -174,12 +170,12 @@ def make_tools(graph: KnowledgeGraph) -> list:
         """
         try:
             if category:
-                category = _sanitize(category).lower()
                 result = graph.cypher(
                     "MATCH (r:Reminder) "
-                    f'WHERE r.category = "{category}" '
+                    "WHERE r.category = $category "
                     "RETURN r.title, r.content, r.category "
-                    "ORDER BY r.updated_at DESC"
+                    "ORDER BY r.updated_at DESC",
+                    params={"category": category.strip().lower()},
                 )
             else:
                 result = graph.cypher(

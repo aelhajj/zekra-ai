@@ -77,9 +77,10 @@ def list_photos(
     if person_id:
         return cypher_dicts(
             kg,
-            f'MATCH (p:Person {{id: "{person_id}"}})-[:HAS_PHOTO]->(ph:Photo) '
+            "MATCH (p:Person {id: $id})-[:HAS_PHOTO]->(ph:Photo) "
             "RETURN ph.id, ph.label, ph.file_path, ph.age_era, ph.date_taken "
             "ORDER BY ph.date_taken",
+            params={"id": person_id},
         )
     return cypher_dicts(
         kg, "MATCH (ph:Photo) RETURN ph.id, ph.label, ph.file_path, ph.age_era ORDER BY ph.label"
@@ -97,5 +98,5 @@ def delete_photo(
     if file_path_str:
         file_path = settings.data_dir.parent / file_path_str
         file_path.unlink(missing_ok=True)
-    kg.cypher(f'MATCH (ph:Photo {{id: "{photo_id}"}}) DELETE ph')
+    kg.cypher("MATCH (ph:Photo {id: $id}) DELETE ph", params={"id": photo_id})
     save_pack(kg, settings)

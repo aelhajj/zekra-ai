@@ -21,9 +21,9 @@ def save_pack(kg: KnowledgeGraph, settings: Settings) -> None:
     logger.info("Saved graph pack: %s", pack_path)
 
 
-def cypher_dicts(kg: KnowledgeGraph, query: str) -> list[dict]:
+def cypher_dicts(kg: KnowledgeGraph, query: str, params: dict | None = None) -> list[dict]:
     """Run a Cypher query and return results as a list of dicts."""
-    result = kg.cypher(query)
+    result = kg.cypher(query, params=params)
     if len(result) == 0:
         return []
     return result.to_df().to_dicts()  # type: ignore[union-attr]
@@ -31,7 +31,7 @@ def cypher_dicts(kg: KnowledgeGraph, query: str) -> list[dict]:
 
 def get_or_404(kg: KnowledgeGraph, node_type: str, node_id: str) -> dict:
     """Fetch a single node by ID or raise 404."""
-    rows = cypher_dicts(kg, f'MATCH (n:{node_type} {{id: "{node_id}"}}) RETURN n')
+    rows = cypher_dicts(kg, f"MATCH (n:{node_type} {{id: $id}}) RETURN n", params={"id": node_id})
     if not rows:
         raise HTTPException(404, f"{node_type} '{node_id}' not found")
     return rows[0]
