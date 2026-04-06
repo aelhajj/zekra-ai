@@ -2,6 +2,37 @@
 
 Decisions made during development, with reasoning. Used as source material for the Kaggle writeup.
 
+## 2026-04-06: Flutter replaces PWA for patient runtime
+
+### Decision
+The offline patient app will be built in Flutter, not as a PWA. The `runtime/` TypeScript directory (vanilla JS agent loop for PWA) is superseded but left in place.
+
+### Why Flutter over PWA
+- Past Gemma hackathon winners (Gemma 3n Impact Challenge) used Flutter + `flutter_gemma` + MediaPipe — Google's own ecosystem, judges are familiar with it
+- iOS standalone PWA has a longstanding WebKit bug where `getUserMedia` silently fails — critical for an app whose core feature is camera-based face recognition
+- `flutter_gemma` runs Gemma 4 E2B via LiteRT natively on iOS + Android — more reliable than WebGPU (still behind a flag on iOS Safari as of 2026)
+- Flutter compiles to iOS, Android, macOS, Windows, Linux — one codebase for phone + wearable targets
+- Wearable integration (BLE, camera) is native in Flutter; browser APIs are shimmed and unreliable
+
+### Why not rewrite now
+Flutter is Phase 4+. Python backend is the current focus. The TypeScript `runtime/` is kept in case the PWA path is needed as a fallback, but it is not the primary plan.
+
+### Two-phase build approach
+1. **Online first (hub mode)**: Flutter calls FastAPI over local WiFi. KGLite stays on the server. Lets us build and test the full pipeline end-to-end before dealing with offline complexity.
+2. **Offline second**: Python exports KG to an encrypted `.zekra` JSON pack. Flutter loads it locally. Cosine similarity in Dart replaces KGLite vector search (at 50-100 person scale, in-memory cosine sim is trivially fast). `flutter_gemma` replaces Ollama. No server needed.
+
+### What stays the same
+- FastAPI routes — unchanged, Flutter calls the same endpoints in hub mode
+- ArcFace MobileFaceNet ONNX — same model, same embeddings; `onnxruntime` has an official Flutter package
+- MediaPipe face detection — MediaPipe has Flutter support
+- Cosine similarity top-3 → Gemma 4 reasoning — same two-stage pipeline
+- Caregiver dashboard — React frontend + FastAPI backend, unchanged
+
+### Role of each directory
+- `backend/` + `frontend/` — caregiver dashboard (Python/React), online only, used by professionals
+- `flutter/` (to be created) — patient app, offline-first, runs on phone + wearable
+- `runtime/` — original PWA TypeScript runtime, superseded, kept as fallback reference
+
 ## 2026-04-05: Project Pivot — Zekra (Alzheimer's Care)
 
 ### The problem

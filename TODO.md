@@ -46,18 +46,26 @@
 - [ ] Update system prompt — agent proactively calls `remember`, responds warmly not robotically
 - [ ] Caregiver portal — add people, upload photos at various ages, record memories
 
-## Phase 4: Frontend
-- [ ] Patient UI — camera/upload → person profile + memories (large, accessible, warm)
+## Phase 4: Caregiver Dashboard (React frontend)
 - [ ] Caregiver UI — KG management (add people, photos, memories, reminders)
-- [ ] Dementia-friendly design — 48px+ touch targets, 4.5:1 contrast, sans-serif, linear nav
-- [ ] PWA setup for offline mode
+- [ ] Dementia-friendly design guidelines applied to caregiver views too
 
-## Phase 5: Offline PWA Runtime (qualifies for LiteRT $10K track)
-- [ ] MediaPipe Gemma 4 E2B inference via LiteRT/WebGPU (`@mediapipe/tasks-genai`)
-- [ ] onnxruntime-web face embedding pipeline (same ArcFace ONNX model as hub mode)
-- [ ] Kuzu-WASM graph DB (import from KGLite CSV export)
-- [ ] Vanilla JS agent loop (tool calling parser, ~100 lines)
-- [ ] Service Worker for offline caching (model + data pack)
+## Phase 5: Flutter Patient App — Hub Mode (online first)
+> Flutter calls FastAPI over local WiFi. KGLite stays on server. Full pipeline, no offline complexity yet.
+- [ ] Flutter project setup (`flutter/`) — dependencies: `flutter_gemma`, `onnxruntime`, `camera`, `http`
+- [ ] Patient UI — camera capture → photo upload → person profile + memories (large, accessible, warm)
+- [ ] Dementia-friendly design — 48px+ touch targets, 4.5:1 contrast, sans-serif, linear nav
+- [ ] ArcFace ONNX on-device via `onnxruntime` Flutter package
+- [ ] Calls FastAPI `/api/v1/photo/upload` and `/api/v1/chat` (streaming SSE)
+
+## Phase 6: Flutter Patient App — Offline Mode (qualifies for LiteRT $10K track)
+> KGLite exports a `.zekra` JSON pack. Flutter loads it locally. No server, no internet.
+- [ ] Pack exporter — Python script: KGLite → encrypted `.zekra` JSON (persons, memories, embeddings, reminders)
+- [ ] Flutter loads `.zekra` pack on startup → in-memory cosine similarity for face search (top 3)
+- [ ] `flutter_gemma` (Gemma 4 E2B via LiteRT) replaces Ollama — always on-device
+- [ ] Simple Dart agent loop — tool calling parser (~100 lines), replaces LangGraph
+- [ ] Transfer flow — QR code / AirDrop / USB to load pack onto patient device
+- [ ] Service Worker / app-level offline caching (model + pack downloaded once on WiFi)
 
 ## Phase 6: Fine-tuning & Polish
 - [ ] Download + prepare training data:
@@ -73,12 +81,10 @@
 - [ ] Test cross-age face matching accuracy, document limitations
 - [ ] Seed demo data — example family with photos across ages, memories, reminders
 
-## Phase 7: Stretch — Cactus Native App (if time permits, $10K track)
-- [ ] React Native app with Cactus SDK (`cactus-react-native`)
-- [ ] Gemma 4 E2B running via Cactus engine on phone
-- [ ] Port face detection + embedding pipeline to native
-- [ ] Wearable connection proof-of-concept (Bluetooth camera → phone inference)
-- [ ] Note: conflicts with LiteRT track — can only claim one per app
+## Phase 7: Stretch — Wearable (if time permits)
+- [ ] Flutter wearable target — Android-based smart glasses or BLE companion device
+- [ ] Bluetooth camera → phone inference flow
+- [ ] Note: LiteRT track and Cactus track are mutually exclusive — pick one at submission
 
 ## Phase 8: Submission (deadline: May 18, 2026)
 - [ ] Record 3-min demo video (YouTube)
