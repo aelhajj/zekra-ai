@@ -11,6 +11,7 @@
 - [x] Document architecture decisions, resources, literature review
 - [x] Design agent guardrails — clinical safety rules, confidence tiers, banned phrases, content filtering
 - [x] Draft system prompt with guardrails baked in
+- [x] Research fine-tuning datasets — cross-age face (CACD, LAG, FG-NET), therapist-patient dialogue, empathetic dialogue
 
 ## Phase 1: Core Infrastructure
 - [ ] Rewrite graph schema for Zekra domain (Person, Photo, Memory, Event, Reminder)
@@ -18,6 +19,7 @@
 - [ ] Build graph builder for person profiles (JSONL → KGLite)
 - [x] Create system prompt for Zekra agent ("warm sharing" tone, never "do you remember?")
 - [ ] Implement output validation layer (banned phrase detection, confidence tier enforcement)
+- [ ] Event logging — structured logs for agent interactions (useful for dev, could enable usage analytics later)
 - [ ] Rewrite agent tools (find person, get memories, manage reminders)
 - [ ] Update API routes (photo upload, person CRUD, memory CRUD)
 
@@ -41,19 +43,35 @@
 - [ ] Dementia-friendly design — 48px+ touch targets, 4.5:1 contrast, sans-serif, linear nav
 - [ ] PWA setup for offline mode
 
-## Phase 5: Offline PWA Runtime
-- [ ] MediaPipe Gemma 4 E2B inference (WebGPU)
-- [ ] onnxruntime-web face embedding pipeline
+## Phase 5: Offline PWA Runtime (qualifies for LiteRT $10K track)
+- [ ] MediaPipe Gemma 4 E2B inference via LiteRT/WebGPU (`@mediapipe/tasks-genai`)
+- [ ] onnxruntime-web face embedding pipeline (same ArcFace ONNX model as hub mode)
 - [ ] Kuzu-WASM graph DB (import from KGLite CSV export)
-- [ ] Vanilla JS agent loop (tool calling parser)
+- [ ] Vanilla JS agent loop (tool calling parser, ~100 lines)
 - [ ] Service Worker for offline caching (model + data pack)
 
 ## Phase 6: Fine-tuning & Polish
-- [ ] Fine-tune Gemma 4 via Unsloth — care-appropriate narratives, Arabic/multilingual, tool calling
+- [ ] Download + prepare training data:
+  - [ ] Empathetic Dialogues 25K (Kaggle) — base warmth/empathy tone
+  - [ ] Therapist-Patient Conversation Dataset (Kaggle) — patient, non-judgmental style
+  - [ ] CACD + LAG + FG-NET — cross-age face pairs for visual verification
+- [ ] Generate synthetic Zekra care dialogues using Gemini (seeded with system prompt + clinical guidelines + KG scenarios)
+- [ ] Triple LLM-as-judge quality filter (clinical safety, warmth, factual grounding)
+- [ ] Fine-tune Gemma 4 via Unsloth (qualifies for Unsloth $10K track):
+  - [ ] Care dialogue — warm tone, banned phrase avoidance, emotional safety
+  - [ ] Face verification — "are these the same person across ages?" visual QA
+  - [ ] Arabic/multilingual care responses
 - [ ] Test cross-age face matching accuracy, document limitations
 - [ ] Seed demo data — example family with photos across ages, memories, reminders
 
-## Phase 7: Submission (deadline: May 18, 2026)
+## Phase 7: Stretch — Cactus Native App (if time permits, $10K track)
+- [ ] React Native app with Cactus SDK (`cactus-react-native`)
+- [ ] Gemma 4 E2B running via Cactus engine on phone
+- [ ] Port face detection + embedding pipeline to native
+- [ ] Wearable connection proof-of-concept (Bluetooth camera → phone inference)
+- [ ] Note: conflicts with LiteRT track — can only claim one per app
+
+## Phase 8: Submission (deadline: May 18, 2026)
 - [ ] Record 3-min demo video (YouTube)
 - [ ] Write Kaggle writeup (max 1,500 words)
 - [ ] Deploy live demo (publicly accessible, no login)

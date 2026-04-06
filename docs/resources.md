@@ -23,11 +23,38 @@ All sources, tools, papers, and links used in this project. For the Kaggle write
 | Video Pitch & Storytelling | 30 |
 | Technical Depth & Execution | 30 |
 
-### Eligible Tracks for Zekra
-- **Main Track** — best overall projects
-- **Impact Track: Health & Sciences** ($10K) — "Bridge the gap between humans and data. Build tools that accelerate discovery or democratize knowledge."
-- **Special Technology: Ollama** ($10K) — "best project that utilizes and showcases the capabilities of Gemma 4 running locally via Ollama"
-- **Special Technology: Unsloth** ($10K) — "best fine-tuned Gemma 4 model created using Unsloth, optimized for a specific, impactful task"
+### All Tracks
+
+**Main Track** ($100K pool): $50K / $25K / $15K / $10K — best overall projects
+
+**Impact Track** ($50K):
+- Health & Sciences ($10K) — "Bridge the gap between humans and data. Build tools that accelerate discovery or democratize knowledge."
+- Global Resilience ($10K) — offline edge-based disaster response, climate mitigation
+- Future of Education ($10K) — multi-tool agents that adapt to the individual
+- Digital Equity & Inclusivity ($10K) — "linguistic diversity, intuitive interfaces, tools that help close the AI skills gap"
+- Safety & Trust ($10K) — transparency, reliability, grounded and explainable AI
+
+**Special Technology Track** ($50K):
+- Cactus ($10K) — "best local-first mobile or wearable application that intelligently routes tasks between models"
+- LiteRT ($10K) — "most compelling and effective use case built using Google AI Edge's LiteRT implementation of Gemma 4"
+- llama.cpp ($10K) — "best innovative implementation of Gemma 4 on resource-constrained hardware"
+- Ollama ($10K) — "best project that utilizes and showcases the capabilities of Gemma 4 running locally via Ollama"
+- Unsloth ($10K) — "best fine-tuned Gemma 4 model created using Unsloth, optimized for a specific, impactful task"
+
+Note: "Projects are eligible to win both a Main Track Prize and a Special Technology Prize."
+
+### Tracks Zekra qualifies for
+- **Main Track** ($50K-$10K) — best overall
+- **Health & Sciences** ($10K) — Alzheimer's care, directly fits
+- **Digital Equity & Inclusivity** ($10K) — multilingual (Arabic+), dementia-friendly accessible UI, bridging cognitive barriers
+- **LiteRT** ($10K) — PWA running Gemma 4 E2B on-device via MediaPipe/LiteRT
+- **Ollama** ($10K) — hub mode runs Gemma 4 locally via Ollama
+- **Unsloth** ($10K) — fine-tuned Gemma 4 for care dialogue + face verification
+
+Considered but not pursuing:
+- **Cactus** ($10K) — would require native mobile app (React Native/Kotlin) instead of PWA, conflicts with LiteRT path
+- **llama.cpp** ($10K) — Ollama uses llama.cpp under the hood but we're not using it directly
+- **Safety & Trust** ($10K) — our guardrails work is strong but the track seems more about AI safety frameworks broadly
 
 ## Models
 
@@ -239,6 +266,88 @@ Full literature review: see `docs/research-literature-review.md`
 - **Unlock Global Communication with Gemma** (2024-2025, $150K): https://developers.googleblog.com/unlock-global-communication-gemma-projects/
   - Language fine-tuning focused, mostly pure Gemma projects
 
-## HuggingFace Datasets (for fine-tuning)
+## Datasets for Fine-Tuning
 
-(TODO: search for Alzheimer's/dementia care datasets, face recognition across ages)
+### Category 1: Cross-Age Face Recognition Datasets
+
+#### On HuggingFace
+
+| Dataset | HF Link | Size | License | Notes |
+|---------|---------|------|---------|-------|
+| **AgeDB** (unofficial) | [ljnlonoljpiljm/agedb](https://hf.co/datasets/ljnlonoljpiljm/agedb) | 16,516 images, 570 identities, ages 0-101 | Unlisted (original is non-commercial research only) | Uploaded Jan 2026; also [caojingtian1216/AgeDB](https://hf.co/datasets/caojingtian1216/AgeDB) (CC-BY-NC-4.0) |
+| **VGGFace2** | [ProgramComputer/VGGFace2](https://hf.co/datasets/ProgramComputer/VGGFace2) | 3.31M images, 9,131 identities | CC-BY-NC-4.0 | Large pose/age variation; official download discontinued, mirrors exist. Also [logasja/VGGFace2](https://hf.co/datasets/logasja/VGGFace2) |
+| **VGGFace2-HQ** | [neuralchen/VGGFace2-HQ](https://hf.co/datasets/neuralchen/VGGFace2-HQ) | Subset, high-res | Apache-2.0 | HQ variant; check if Apache license applies to derivative |
+| **FFHQ-Aging** | [NUS-SRI-2025/FFHQ-Aging-Dataset](https://hf.co/datasets/NUS-SRI-2025/FFHQ-Aging-Dataset) | ~70K images, age-labeled | Unlisted (original FFHQ is CC-BY-NC-SA-4.0) | Age-labeled FFHQ; not same-person pairs but useful for age-aware training |
+| **Face-Aging-Dataset** | [BounharAbdelaziz/Face-Aging-Dataset](https://hf.co/datasets/BounharAbdelaziz/Face-Aging-Dataset) | 10K-100K images | Unlisted | Parquet format, minimal documentation |
+
+#### NOT on HuggingFace (manual download required)
+
+| Dataset | Source | Size | License | Notes |
+|---------|--------|------|---------|-------|
+| **FG-NET** | [yanweifu.github.io](http://yanweifu.github.io/FG_NET_data/) / [Kaggle](https://www.kaggle.com/datasets/aiolapo/fgnet-dataset) | 1,002 images, 82 identities, ages 0-69 | Research use only (no formal license) | Oldest cross-age dataset; small but gold-standard pairs. Download: FGNET.zip from mirror |
+| **CACD** (Cross-Age Celebrity Dataset) | [bcsiriuschen.github.io/CARC](https://bcsiriuschen.github.io/CARC/) | 163,446 images, 2,000 celebrities, ages 16-62, 7.86 GB | Research use (no explicit OSS license) | Largest cross-age dataset; celebrity images from web search 2004-2013 |
+| **MORPH II** | [UNCW](https://uncw.edu/oic/tech/morph.html) | 55,134+ images (up to 400K in full DB), 13,617 subjects, ages 16-77 | Commercial license required from UNCW | Longitudinal mugshots; controlled conditions. NOT free for academic use without license agreement |
+| **LAG** (Large Age Gap) | [ivl.disco.unimib.it](http://www.ivl.disco.unimib.it/activities/large-age-gap-face-verification/) | 3,828 images, 1,010 celebrities (child + adult pairs) | No explicit license (celebrity images from web) | Purpose-built for cross-age verification; 100x100 and 200x200 versions |
+| **CALFW** (Cross-Age LFW) | [whdeng.cn/CALFW](http://whdeng.cn/CALFW/index.html) | 3,000 positive pairs with age gaps (same identities as LFW) | Same as LFW (research use) | Benchmark for cross-age verification; drops accuracy 10-17% vs LFW |
+| **UTKFace** | [susanqq.github.io](https://susanqq.github.io/UTKFace/) / [HF mirrors](https://hf.co/datasets/nlphuji/utk_faces) | 20,000+ images, ages 0-116 | Non-commercial research (some HF mirrors claim Apache-2.0) | Good age diversity but NOT same-person pairs; useful for age estimation pre-training |
+| **All-Age-Faces (AAF)** | [GitHub](https://github.com/JingchunCheng/All-Age-Faces-Dataset) | 13,322 images, ages 2-80, mostly Asian | No explicit license | Dropbox/Baidu download; aligned + landmarks included |
+| **GIRAF** (Generated Image Repository of Aging Faces) | [OSF](https://osf.io/vfn5c/) / [Nature Scientific Data 2025](https://www.nature.com/articles/s41597-025-05909-6) | 186 images, 62 AI-generated identities at 3 life stages | Check OSF/paper (likely CC) | Small but unique: same synthetic identity at young/middle/old. Good for validation |
+
+#### License Compatibility Summary (CC-BY-4.0 / Apache-2.0 requirement)
+
+**NONE of the major cross-age face datasets have CC-BY-4.0 or Apache-2.0 licenses.** The landscape:
+- Most are "research use only" with no formal OSS license (FG-NET, CACD, CALFW, AgeDB, AAF)
+- VGGFace2 is CC-BY-**NC**-4.0 (non-commercial — OK for hackathon, not commercial deployment)
+- MORPH requires a paid license from UNCW
+- UTKFace HF mirrors claim Apache-2.0 but the original is non-commercial
+- **Best options for the hackathon**: FG-NET (freely available, research use), CACD (large, freely downloadable), LAG (purpose-built for our exact use case), VGGFace2 (CC-BY-NC, large)
+- **For a fully open-source release**: would need to create synthetic pairs or use GIRAF
+
+### Category 2: Dementia Care / Elderly Dialogue Datasets
+
+#### On HuggingFace
+
+| Dataset | HF Link | Size | License | Notes |
+|---------|---------|------|---------|-------|
+| **DementiaBank Pitt Corpus** | [cheulyop/dementiabank](https://hf.co/datasets/cheulyop/dementiabank) | 99 controls + 194 dementia patients (audio + transcripts) | Requires TalkBank registration + NIA grant acknowledgment | Cookie Theft picture descriptions; most-used NLP dementia dataset (62% of papers) |
+| **DementiaBank** (text only) | [MearaHe/dementiabank](https://hf.co/datasets/MearaHe/dementiabank) | <1K samples, JSON format | Unknown | Text-only extract |
+
+#### NOT on HuggingFace
+
+| Dataset | Source | Size | License | Notes |
+|---------|--------|------|---------|-------|
+| **DementiaBank (official)** | [TalkBank](https://talkbank.org/dementia/access/English/Pitt.html) / [TF Datasets](https://www.tensorflow.org/datasets/catalog/dementiabank) | 397 participants (208 dementia, 104 control, 85 unknown), longitudinal | Registration required, cite NIA AG03705 and AG05133 | Gold standard for dementia NLP; audio + transcripts; Cookie Theft task |
+| **MultiConAD** | [GitHub](https://github.com/ArezoShakeri/MultiConAD) / [arXiv 2025](https://arxiv.org/abs/2502.19208) | Unified from 16 dementia datasets; EN/ES/ZH/EL | Varies by source dataset | Multilingual (English, Spanish, Chinese, Greek) — NO Arabic. Best unified resource |
+| **Longitudinal Multi-Modal Dementia Corpus** | [Springer 2023](https://link.springer.com/article/10.1007/s10579-023-09718-4) | Speech + transcripts + written language, longitudinal | Academic (check paper) | Non-clinical setting, reminiscence material, multiple modalities |
+
+#### Arabic-Specific: GAP IDENTIFIED
+
+**No Arabic dementia/Alzheimer's dialogue datasets exist** in public repositories. The NLP-for-dementia field has a well-documented language diversity gap. Most resources are English-only; MultiConAD extends to Spanish, Chinese, and Greek but not Arabic. Creating Arabic reminiscence therapy data would be a novel contribution.
+
+#### Therapist-Patient / Mental Health Dialogue (Kaggle)
+
+| Dataset | Kaggle Link | Notes |
+|---------|-------------|-------|
+| **Therapist Patient Conversation Dataset** | [neelghoshal/therapist-patient-conversation-dataset](https://www.kaggle.com/datasets/neelghoshal/therapist-patient-conversation-dataset) | Direct therapist-patient transcripts — warm, patient tone |
+| **Empathetic Dialogues (Facebook AI) 25K** | [atharvjairath/empathetic-dialogues-facebook-ai](https://www.kaggle.com/datasets/atharvjairath/empathetic-dialogues-facebook-ai) | 25K empathetic conversations — emotional attunement |
+| **Mental Health Counseling Conversations** | [melissamonfared/mental-health-counseling-conversations-k](https://www.kaggle.com/datasets/melissamonfared/mental-health-counseling-conversations-k) | Counseling Q&A pairs |
+| **Mental Health Chatbot: Friend & Expert Responses** | [harshitak26/mental-health-chatbot-friend-and-expert-responses](https://www.kaggle.com/datasets/harshitak26/mental-health-chatbot-friend-and-expert-responses) | Dual perspective — friendly + professional tone |
+| **Synthetic Therapy Conversations** | [thedevastator/synthetic-therapy-conversations-dataset](https://www.kaggle.com/datasets/thedevastator/synthetic-therapy-conversations-dataset) | Volume for fine-tuning |
+| **NLP Mental Health Conversations** | [thedevastator/nlp-mental-health-conversations](https://www.kaggle.com/datasets/thedevastator/nlp-mental-health-conversations) | NLP-ready mental health dialogue |
+
+Note: Kaggle's Alzheimer's datasets are mostly brain MRI classification (not relevant — we're not doing diagnosis). Cross-age face datasets on Kaggle are mostly age detection, not same-person verification — the datasets in Category 1 above remain the best sources.
+
+### Recommended Strategy for Zekra
+
+**For cross-age face verification fine-tuning (Gemma 4 VLM):**
+1. Primary: **CACD** (163K images, largest) + **LAG** (purpose-built child-to-adult pairs) + **FG-NET** (gold-standard small set)
+2. Supplementary: **VGGFace2** for general face representation pre-training
+3. Validation: **CALFW** benchmark pairs, **GIRAF** synthetic triplets
+4. Format for VLM fine-tuning: construct image pairs with "Are these the same person?" prompt + age context
+
+**For care dialogue fine-tuning (Gemma 4 chat):**
+1. **Empathetic Dialogues 25K** + **Therapist-Patient conversations** → base warmth/empathy tone
+2. **DementiaBank Pitt Corpus** → understanding patient communication patterns
+3. **Mental Health Chatbot: Friend & Expert** → calibrating warmth vs. clinical balance
+4. **Guardrails as negative examples** → banned phrases and recognition testing patterns → model learns what NOT to say
+5. **MultiConAD** → multilingual signal (EN/ES/ZH/EL, no Arabic)

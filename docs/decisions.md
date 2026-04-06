@@ -20,6 +20,82 @@ Competition rules require Gemma 4 as the core model. Gemma 4 E2B has multimodal 
 ### Memory layer
 Practical daily memory: where did I put my keys, when is my doctor appointment, what medication do I take. Stored as simple notes in the KG, retrievable by the agent. Reminders can be tied to person profiles ("appointment with Dr. Sarah at 3pm" shows Dr. Sarah's photo).
 
+## 2026-04-06: MediaPipe as the Unified SDK
+
+### Discovery
+MediaPipe provides multiple solutions relevant to Zekra, all working in the browser via JS:
+
+| Solution | Role in Zekra | Web support |
+|----------|--------------|-------------|
+| **LLM Inference API** | Runs Gemma 4 E2B on-device via LiteRT | Yes |
+| **Face Detection** | Finds + crops faces from camera/photos | Yes |
+| **Face Landmark Detection** | 468 landmarks for face alignment before embedding | Yes |
+| **Image Embedding** | General image embeddings (MobileNet V3) | Yes |
+| **Language Detection** | Detect patient's language for multilingual support | Yes |
+| **Text Embedding** | Text vectors for semantic search in KG | Yes |
+
+### MediaPipe Image Embedding is NOT enough for face recognition
+MediaPipe's Image Embedding uses MobileNet V3 trained on ImageNet — general-purpose, not identity-specific. It cannot reliably distinguish Person A from Person B across ages. ArcFace MobileFaceNet (512-dim, >99.5% LFW) remains necessary for face identity embeddings.
+
+### Final PWA pipeline — mostly Google
+```
+Google (MediaPipe):
+  Face Detection      → find face bounding box
+  Face Landmarks      → 468 keypoints for alignment
+  LLM Inference       → Gemma 4 E2B reasoning + narrative (via LiteRT)
+  Language Detection   → detect patient language for multilingual support
+
+Non-Google (ArcFace):
+  MobileFaceNet ONNX  → 512-dim identity embedding (~12.5 MB, via onnxruntime-web)
+
+Graph DB:
+  Kuzu-WASM           → Cypher queries, vector search for face matching
+```
+
+One non-Google component (ArcFace) — validated by past hackathon winners who routinely combined Gemma with specialized models.
+
+Sources:
+- MediaPipe solutions guide: https://ai.google.dev/edge/mediapipe/solutions/guide
+- MediaPipe Image Embedder: https://ai.google.dev/edge/mediapipe/solutions/vision/image_embedder
+- MediaPipe Face Detection web guide: https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector/web_js
+
+## 2026-04-05: Fine-tuning Data Strategy
+
+### The problem
+No open-source LLM exists that talks TO dementia patients (all existing models talk ABOUT dementia for caregivers/researchers). No public dataset of dementia patient care conversations exists either. We need training data for fine-tuning Gemma 4 on two tasks: (1) warm care dialogue, (2) cross-age face verification.
+
+### Existing models reviewed (none usable)
+- **rohitashva/dementia-chatbot-llm-model** (HuggingFace) — RAG Q&A about dementia facts, not patient-facing
+- **Ella AI** — fine-tuned on Alzheimer's Association guidelines, but proprietary (no weights)
+- **MemoryCompanion** — GPT-based, research paper only
+- **ADQueryAid** — RAG for caregivers, not patients
+- **MindTalker** — CHI 2024 research prototype, 8 participants, not released
+- **Viv** — Australian care home companion, proprietary
+
+### Strategy: Kaggle base + synthetic generation + LLM-as-judge
+
+**Step 1 — Base tone from existing datasets (Kaggle):**
+- Empathetic Dialogues 25K — emotional attunement, warmth
+- Therapist-Patient Conversation Dataset — patience, non-judgment
+- Mental Health Counseling Conversations — empathetic response patterns
+
+**Step 2 — Generate Zekra-specific dialogues using Gemini:**
+Use Gemini (Google model — good competition optics) to generate synthetic care dialogues seeded with:
+- Our system prompt and guardrails
+- Clinical guidelines from the literature review
+- Example KG data (person profiles, memories, events)
+- Scenarios: photo recognition, repeated questions, emotional distress, no match, reminders
+
+**Step 3 — Triple LLM-as-judge quality control:**
+Three different LLMs independently score each generated dialogue for:
+- Clinical safety (no banned phrases, no recognition testing)
+- Warmth and empathy
+- Factual grounding (no hallucinated memories)
+- Only dialogues passing all three judges make it into the training set
+
+**For cross-age face verification:**
+Use CACD + LAG + FG-NET datasets — format as visual QA pairs for VLM fine-tuning.
+
 ## 2026-04-05: Agent Guardrails — Clinical Safety by Design
 
 ### Why guardrails are non-negotiable
