@@ -149,9 +149,7 @@ class GraphStore:
         Raises:
             NodeNotFoundError: if the node does not exist.
         """
-        rows = self.query(
-            f"MATCH (n:{node_type} {{id: $id}}) RETURN n.id", params={"id": node_id}
-        )
+        rows = self.query(f"MATCH (n:{node_type} {{id: $id}}) RETURN n.id", params={"id": node_id})
         if not rows:
             raise NodeNotFoundError(node_type, node_id)
         return rows[0]
@@ -203,7 +201,5 @@ class GraphStore:
 
     def exists(self, node_type: str, node_id: str) -> bool:
         """Check if a node exists."""
-        rows = self.query(
-            f"MATCH (n:{node_type} {{id: $id}}) RETURN n.id", params={"id": node_id}
-        )
+        rows = self.query(f"MATCH (n:{node_type} {{id: $id}}) RETURN n.id", params={"id": node_id})
         return len(rows) > 0

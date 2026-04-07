@@ -1,4 +1,4 @@
-"""Dataset loaders — each yields conversations in ShareGPT format.
+"""Dataset loaders - each yields conversations in ShareGPT format.
 
 ShareGPT message: {"from": "human"|"gpt", "value": str}
 Conversation: list[Message]
@@ -7,7 +7,7 @@ Conversation: list[Message]
 import ast
 import csv
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from datasets import load_from_disk
 
@@ -57,7 +57,7 @@ def load_synthetic_therapy() -> Iterator[Conversation]:
             raw = row.get("conversations", "")
             if not raw:
                 continue
-            # Items separated by newline instead of comma — fix before eval
+            # Items separated by newline instead of comma - fix before eval
             fixed = re.sub(r"\}\s*\{", "},{", raw)
             try:
                 turns = ast.literal_eval(fixed)
@@ -88,7 +88,7 @@ def load_mental_health_chatbot() -> Iterator[Conversation]:
                 yield [{"from": "human", "value": user}, {"from": "gpt", "value": pro}]
 
 
-ALL_LOADERS: dict[str, callable] = {
+ALL_LOADERS: dict[str, Callable[[], Iterator[Conversation]]] = {
     "empathetic_dialogues": load_empathetic_dialogues,
     "mentalchat16k": load_mentalchat16k,
     "mental_health_counseling": load_mental_health_counseling,

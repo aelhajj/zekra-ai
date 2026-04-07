@@ -173,7 +173,9 @@ def main() -> None:
                     label=f"{info['name']} at age {age}",
                     age_era=_age_to_era(age),
                 )
-                store.create_node("Photo", photo, drop_fields=["person_id"], extra={"embedding": vec})
+                store.create_node(
+                    "Photo", photo, drop_fields=["person_id"], extra={"embedding": vec}
+                )
                 store.connect("HAS_PHOTO", "Person", person_id, "Photo", photo_id)
                 photo_count += 1
                 print(f"  Profile: {info['name']} → {path.name} (age {age})")

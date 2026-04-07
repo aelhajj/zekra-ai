@@ -1,7 +1,7 @@
 """Unified Unsloth LoRA training script for both Zekra adapters.
 
-Adapter 1 (dialogue): Care dialogue LoRA — text-only, ShareGPT format
-Adapter 2 (faces):    Face verification LoRA — multimodal VLM, ShareGPT + images
+Adapter 1 (dialogue): Care dialogue LoRA  - text-only, ShareGPT format
+Adapter 2 (faces):    Face verification LoRA  - multimodal VLM, ShareGPT + images
 
 Usage:
     uv run python scripts/finetune/train.py dialogue
@@ -9,9 +9,14 @@ Usage:
     uv run python scripts/finetune/train.py dialogue --epochs 5 --lr 3e-4
 """
 
-import sys
+import argparse
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from datasets import load_dataset
+from trl import SFTConfig, SFTTrainer
+from unsloth import FastLanguageModel, FastVisionModel
+from unsloth.chat_templates import get_chat_template, standardize_sharegpt
 
 # ---------------------------------------------------------------------------
 # Adapter configurations
@@ -34,10 +39,17 @@ class AdapterConfig:
     lora_r: int = 16
     lora_alpha: int = 16
     lora_dropout: float = 0.0
-    target_modules: list[str] = field(default_factory=lambda: [
-        "q_proj", "k_proj", "v_proj", "o_proj",
-        "gate_proj", "up_proj", "down_proj",
-    ])
+    target_modules: list[str] = field(
+        default_factory=lambda: [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ]
+    )
 
     # Training
     max_seq_length: int = 2048
@@ -81,20 +93,14 @@ CONFIGS = {"dialogue": DIALOGUE_CONFIG, "faces": FACES_CONFIG}
 # Training
 # ---------------------------------------------------------------------------
 
+
 def train(cfg: AdapterConfig) -> None:
     """Run LoRA fine-tuning with Unsloth."""
-    # Late imports — heavy deps, only load when actually training
-    from datasets import load_dataset
-    from trl import SFTConfig, SFTTrainer
-    from unsloth.chat_templates import get_chat_template, standardize_sharegpt
-
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
 
     # --- Load model ---
     print(f"Loading model: {cfg.model_name} ({'VLM' if cfg.is_vision else 'text'})")
     if cfg.is_vision:
-        from unsloth import FastVisionModel
-
         model, tokenizer = FastVisionModel.from_pretrained(
             model_name=cfg.model_name,
             max_seq_length=cfg.max_seq_length,
@@ -113,8 +119,6 @@ def train(cfg: AdapterConfig) -> None:
             max_seq_length=cfg.max_seq_length,
         )
     else:
-        from unsloth import FastLanguageModel
-
         model, tokenizer = FastLanguageModel.from_pretrained(
             model_name=cfg.model_name,
             max_seq_length=cfg.max_seq_length,
@@ -143,7 +147,7 @@ def train(cfg: AdapterConfig) -> None:
         mapping={"role": "from", "content": "value", "user": "human", "assistant": "gpt"},
     )
 
-    def format_conversations(examples):
+    def format_conversations(examples: dict) -> dict:
         convos = examples["conversations"]
         texts = [
             tokenizer.apply_chat_template(c, tokenize=False, add_generation_prompt=False)
@@ -189,9 +193,8 @@ def train(cfg: AdapterConfig) -> None:
 # CLI
 # ---------------------------------------------------------------------------
 
-def main() -> None:
-    import argparse
 
+def main() -> None:
     parser = argparse.ArgumentParser(description="Zekra LoRA fine-tuning via Unsloth")
     parser.add_argument("adapter", choices=list(CONFIGS), help="Which adapter to train")
     parser.add_argument("--epochs", type=int, help="Override number of epochs")

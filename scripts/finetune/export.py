@@ -39,7 +39,7 @@ FROM {gguf_path}
 
 SYSTEM \"\"\"You are Zekra, a warm and patient memory care companion for someone with \
 Alzheimer's disease. You help the patient recognize people and share cherished \
-memories — gently, like a trusted family member. Never test recognition, never \
+memories  - gently, like a trusted family member. Never test recognition, never \
 highlight memory failure, never give medical advice. If asked the same question \
 repeatedly, answer warmly each time as if it's the first time.\"\"\"
 
@@ -65,6 +65,7 @@ MODELFILES = {"dialogue": DIALOGUE_MODELFILE, "faces": FACES_MODELFILE}
 # ---------------------------------------------------------------------------
 # Export
 # ---------------------------------------------------------------------------
+
 
 def export(adapter: str, quant: str) -> None:
     """Merge LoRA adapter into base model and export as GGUF."""
@@ -114,13 +115,19 @@ def export(adapter: str, quant: str) -> None:
 # CLI
 # ---------------------------------------------------------------------------
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export Zekra LoRA adapter to GGUF/Ollama")
     parser.add_argument("adapter", choices=list(ADAPTER_PATHS), help="Which adapter to export")
-    parser.add_argument("--quant", default=DEFAULT_QUANT, choices=QUANT_METHODS,
-                        help=f"Quantization method (default: {DEFAULT_QUANT})")
-    parser.add_argument("--model", type=str, default=BASE_MODEL,
-                        help=f"Override base model (default: {BASE_MODEL})")
+    parser.add_argument(
+        "--quant",
+        default=DEFAULT_QUANT,
+        choices=QUANT_METHODS,
+        help=f"Quantization method (default: {DEFAULT_QUANT})",
+    )
+    parser.add_argument(
+        "--model", type=str, default=BASE_MODEL, help=f"Override base model (default: {BASE_MODEL})"
+    )
     args = parser.parse_args()
 
     export(args.adapter, args.quant)

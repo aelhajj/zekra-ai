@@ -44,7 +44,7 @@ def quality_ok(conv: Conversation) -> bool:
 
 
 def relevance_score(text: str) -> int:
-    """Count keyword hits — higher = more relevant to care dialogue."""
+    """Count keyword hits - higher = more relevant to care dialogue."""
     lower = text.lower()
     return sum(1 for kw in RELEVANCE_KEYWORDS if kw in lower)
 

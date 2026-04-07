@@ -1,9 +1,9 @@
 """Prepare face verification image pairs for Gemma 4 fine-tuning via Unsloth.
 
 Constructs three types of pairs:
-  - Positive: same person at different ages (FG-NET)
-  - Hard negative: family members who look alike (FIW siblings/parent-child)
-  - Easy negative: unrelated people (cross-subject)
+,Positive: same person at different ages (FG-NET)
+,Hard negative: family members who look alike (FIW siblings/parent-child)
+,Easy negative: unrelated people (cross-subject)
 
 Outputs ShareGPT-format JSONL with image paths for Unsloth VLM training.
 
@@ -18,6 +18,7 @@ import re
 from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -56,13 +57,13 @@ SYSTEM_PROMPT = (
     "Given two photos, determine whether they show the same person at different ages. "
     "Consider that facial bone structure (brow ridge, jaw line, cheekbones) persists "
     "across ages, while skin texture, weight, and hair change. Be especially careful "
-    "with family members who share genetic features — siblings or parent-child pairs "
+    "with family members who share genetic features,siblings or parent-child pairs "
     "can look very similar but are different people."
 )
 
 
 # ===================================================================
-# FG-NET loader — parse filenames into (subject_id, age, path)
+# FG-NET loader,parse filenames into (subject_id, age, path)
 # ===================================================================
 
 _FGNET_RE = re.compile(r"(\d{3})A(\d+)[a-z]?\.JPG", re.IGNORECASE)
@@ -81,8 +82,9 @@ def _parse_fgnet() -> dict[str, list[tuple[int, Path]]]:
 
 
 # ===================================================================
-# FIW loader — parse family structure and find related pairs
+# FIW loader,parse family structure and find related pairs
 # ===================================================================
+
 
 def _parse_fiw_family(family_dir: Path) -> list[tuple[Path, Path, int]]:
     """Parse one FIW family, return related member image pairs.
@@ -151,7 +153,7 @@ def build_positive_pairs(rng: random.Random) -> list[ImagePair]:
             pairs.append((path_a, path_b, True, desc))
 
     rng.shuffle(pairs)
-    # Prioritize large age gaps — sort descending, take top N
+    # Prioritize large age gaps,sort descending, take top N
     pairs.sort(key=lambda p: abs(int(p[3].split("(")[1].split("yr")[0])), reverse=True)
     selected = pairs[:TARGET_POSITIVE]
     print(f"  Positive pairs: {len(pairs)} available, selected {len(selected)}")
@@ -177,7 +179,7 @@ def build_hard_negatives(rng: random.Random) -> list[ImagePair]:
 
 
 def build_easy_negatives(rng: random.Random) -> list[ImagePair]:
-    """Unrelated people — cross-subject pairs from FG-NET."""
+    """Unrelated people,cross-subject pairs from FG-NET."""
     subjects = _parse_fgnet()
     subject_ids = list(subjects.keys())
     pairs: list[ImagePair] = []
@@ -211,19 +213,19 @@ def build_easy_negatives(rng: random.Random) -> list[ImagePair]:
 # ===================================================================
 
 POSITIVE_RESPONSES = [
-    "Yes, these appear to be the same person at different ages. The underlying facial bone structure — particularly the brow ridge, nose shape, and jaw line — remains consistent despite the age difference.",
+    "Yes, these appear to be the same person at different ages. The underlying facial bone structure, particularly the brow ridge, nose shape, and jaw line, remains consistent despite the age difference.",
     "Yes, this looks like the same person photographed years apart. The eye shape, ear structure, and overall facial proportions are a strong match, even though aging has changed the skin texture and hair.",
-    "Yes, I believe these are the same person. The distinctive features — nose bridge, cheekbone placement, and eye spacing — persist across the age gap.",
+    "Yes, I believe these are the same person. The distinctive features (nose bridge, cheekbone placement, and eye spacing) persist across the age gap.",
 ]
 
 NEGATIVE_RESPONSES = [
-    "No, these appear to be different people. While there are some similarities (likely due to family resemblance), the bone structure differences — particularly in the jaw line and brow ridge — indicate these are two different individuals.",
+    "No, these appear to be different people. While there are some similarities (likely due to family resemblance), the bone structure differences, particularly in the jaw line and brow ridge, indicate these are two different individuals.",
     "No, these are different people. Despite a superficial resemblance, the facial proportions differ: the eye spacing, nose width, and chin shape are distinct between the two photos.",
     "No, I don't think these are the same person. The similarities you might notice are likely genetic family traits, but the underlying facial geometry is different.",
 ]
 
 
-def format_pair(pair: ImagePair, rng: random.Random) -> dict:
+def format_pair(pair: ImagePair, rng: random.Random) -> dict[str, Any]:
     """Convert an image pair to ShareGPT format with image references."""
     img1, img2, same_person, _desc = pair
 
@@ -252,6 +254,7 @@ def format_pair(pair: ImagePair, rng: random.Random) -> dict:
 # ===================================================================
 # Main pipeline
 # ===================================================================
+
 
 def prepare() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
