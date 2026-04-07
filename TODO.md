@@ -44,7 +44,7 @@
 - [x] Evaluation: false positive rate 0/42 on unknown subjects — thresholds hold
 - [x] Evaluation: cross-age accuracy — 100% at <15yr gap, degrades to ~50% at 25yr+, fails at 30yr+
 - [x] Threshold calibration — 0.4/0.7 validated: 0.4 catches all true matches, 0.7 rarely triggers (most cross-age scores land 0.4–0.65)
-- [x] `tests/test_vision.py` — 14 tests: embedder (path, bytes, batch, determinism), search_by_vector, get_candidate_context
+- [x] `tests/test_vision.py` — embedder (path, bytes, batch, determinism), search_by_vector, get_candidate_context
 
 ## Phase 3: Memory Layer & Reminders
 
@@ -71,42 +71,64 @@
 - [x] `POST /api/v1/meds/confirm` — patient/caregiver confirms a dose
 - [x] `GET /api/v1/meds/pending` — pending doses for today (frontend polls)
 - [x] Update system prompt — agent proactively calls `note`, uses `today_summary` for greetings
-- [ ] Caregiver portal routes — add people, upload photos, record memories, set med schedules
 
-## Phase 4: Caregiver Dashboard (React frontend)
-- [ ] Caregiver UI — KG management (add people, photos, memories, reminders)
-- [ ] Dementia-friendly design guidelines applied to caregiver views too
+## Phase 4: Fine-tuning Gemma 4 (HIGH PRIORITY — core differentiator)
+> Two LoRA adapters on one base model via Unsloth. Qualifies for Unsloth $10K track.
 
-## Phase 5: Flutter Patient App — Hub Mode (online first)
-> Flutter calls FastAPI over local WiFi. KGLite stays on server. Full pipeline, no offline complexity yet.
-- [ ] Flutter project setup (`flutter/`) — dependencies: `flutter_gemma`, `onnxruntime`, `camera`, `http`
-- [ ] Patient UI — camera capture → photo upload → person profile + memories (large, accessible, warm)
+### Data acquisition
+- [x] Download care dialogue datasets (Kaggle + HuggingFace):
+  - [x] Empathetic Dialogues LLM-ready 19.5K (HF: Estwld, Apache-2.0)
+  - [x] MentalChat16K (HF: ShenLab, MIT) — 16K counselor-client conversations
+  - [x] Mental Health Counseling 3.5K (HF: Amod) — real licensed professionals
+  - [x] Synthetic Therapy 99K (Kaggle, CC0) — volume for therapeutic patterns
+  - [x] Mental Health Chatbot: Friend & Expert (Kaggle, CC0) — warmth calibration
+- [x] Download face verification datasets:
+  - [x] FG-NET — 1,002 images, 82 subjects, cross-age pairs (positives)
+  - [x] FIW (Families in the Wild) — 58K images, 980 families, 8 relationship types (hard negatives)
+- [x] Document all datasets with sources, licenses, local paths in `docs/resources.md`
+
+### Adapter 1: Care dialogue
+- [ ] `scripts/finetune/prepare_dialogue.py` — filter + format care dialogue data:
+  - [ ] Filter for relevant patterns (empathy, patience, validation, cognitive support, repetition tolerance)
+  - [ ] Filter out clinical diagnosis, medication advice, confrontational techniques
+  - [ ] Add banned phrases as negative examples
+  - [ ] Format into Gemma 4 chat template (~5-10K high-quality samples)
+- [ ] Train care dialogue LoRA adapter via Unsloth
+
+### Adapter 2: Cross-age face verification
+- [ ] `scripts/finetune/prepare_faces.py` — construct image pairs:
+  - [ ] Positive pairs: same person, different ages (FG-NET)
+  - [ ] Hard negatives: family members who look alike (FIW)
+  - [ ] Easy negatives: unrelated people (cross-subject)
+  - [ ] Format as visual QA: image pair + "are these the same person?" (~5-10K pairs)
+- [ ] Train face verification LoRA adapter via Unsloth
+
+### Shared training infrastructure
+- [ ] `scripts/finetune/train.py` — unified Unsloth LoRA training script (configurable for either adapter)
+- [ ] `scripts/finetune/export.py` — export adapter to Ollama/GGUF format
+- [ ] Test both adapters, document results and limitations
+
+## Phase 5: Patient Demo App
+> Web-first for hackathon demo. Flutter stretch goal.
+- [ ] Patient web UI (React) — camera capture → photo upload → person profile + memories
 - [ ] Dementia-friendly design — 48px+ touch targets, 4.5:1 contrast, sans-serif, linear nav
-- [ ] ArcFace ONNX on-device via `onnxruntime` Flutter package
-- [ ] Calls FastAPI `/api/v1/photo/upload` and `/api/v1/chat` (streaming SSE)
+- [ ] Calls FastAPI `/api/v1/identify` and `/api/v1/chat/stream` (streaming SSE)
+- [ ] Seed demo data — example family with photos across ages, memories, reminders
 
-## Phase 6: Flutter Patient App — Offline Mode (qualifies for LiteRT $10K track)
-> KGLite exports a `.zekra` JSON pack. Flutter loads it locally. No server, no internet.
-- [ ] Pack exporter — Python script: KGLite → encrypted `.zekra` JSON (persons, memories, embeddings, reminders)
-- [ ] Flutter loads `.zekra` pack on startup → in-memory cosine similarity for face search (top 3)
+## Phase 6: Caregiver Dashboard (Starlette-Admin)
+> Starlette-Admin mounted on FastAPI, SQLite for admin users/auth.
+- [ ] Caregiver portal routes — add people, upload photos, record memories, set med schedules
+- [ ] Starlette-Admin setup with SQLite auth (users, roles, sessions)
+- [ ] CRUD views: People, Photos, Memories, Med Schedules, Reminders
+- [ ] File upload for photos through admin panel
+
+## Phase 7: Offline / Flutter (stretch — qualifies for LiteRT $10K track)
+> Kuzu exports a `.zekra` JSON pack. Flutter loads it locally. No server, no internet.
+- [ ] Flutter project setup (`flutter/`) — `flutter_gemma`, `onnxruntime`, `camera`, `http`
+- [ ] ArcFace ONNX on-device via `onnxruntime` Flutter package
+- [ ] Pack exporter — Python script: Kuzu → encrypted `.zekra` JSON
 - [ ] `flutter_gemma` (Gemma 4 E2B via LiteRT) replaces Ollama — always on-device
 - [ ] Simple Dart agent loop — tool calling parser (~100 lines), replaces LangGraph
-- [ ] Transfer flow — QR code / AirDrop / USB to load pack onto patient device
-- [ ] Service Worker / app-level offline caching (model + pack downloaded once on WiFi)
-
-## Phase 7: Fine-tuning & Polish
-- [ ] Download + prepare training data:
-  - [ ] Empathetic Dialogues 25K (Kaggle) — base warmth/empathy tone
-  - [ ] Therapist-Patient Conversation Dataset (Kaggle) — patient, non-judgmental style
-  - [ ] CACD + LAG + FG-NET — cross-age face pairs for visual verification
-- [ ] Generate synthetic Zekra care dialogues using Gemini (seeded with system prompt + clinical guidelines + KG scenarios)
-- [ ] Triple LLM-as-judge quality filter (clinical safety, warmth, factual grounding)
-- [ ] Fine-tune Gemma 4 via Unsloth (qualifies for Unsloth $10K track):
-  - [ ] Care dialogue — warm tone, banned phrase avoidance, emotional safety
-  - [ ] Face verification — "are these the same person across ages?" visual QA
-  - [ ] Arabic/multilingual care responses
-- [ ] Test cross-age face matching accuracy, document limitations
-- [ ] Seed demo data — example family with photos across ages, memories, reminders
 
 ## Phase 8: Stretch — Wearable (if time permits)
 - [ ] Flutter wearable target — Android-based smart glasses or BLE companion device

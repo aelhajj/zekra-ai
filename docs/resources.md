@@ -303,6 +303,31 @@ Full literature review: see `docs/research-literature-review.md`
 - **Best options for the hackathon**: FG-NET (freely available, research use), CACD (large, freely downloadable), LAG (purpose-built for our exact use case), VGGFace2 (CC-BY-NC, large)
 - **For a fully open-source release**: would need to create synthetic pairs or use GIRAF
 
+### Category 1b: Kinship / Family Face Datasets (Hard Negatives)
+
+Critical for Zekra: the KG is full of family members who share genetics. The model must learn to distinguish "looks similar because family" from "is actually the same person across ages." These datasets provide family member pairs as hard negatives.
+
+#### Downloaded & Ready
+
+| Dataset | Source | Size | License | Local Path | Notes |
+|---------|--------|------|---------|------------|-------|
+| **FG-NET** | [Kaggle: aiolapo/fgnet-dataset](https://www.kaggle.com/datasets/aiolapo/fgnet-dataset) | 1,002 images, 82 subjects, ages 0-69 | Research use | `data/datasets/fgnet/` | Gold-standard cross-age pairs. Used in seed demo and eval. |
+| **Families in the Wild (FIW)** | [Northeastern SMILE Lab](https://web.northeastern.edu/smilelab/fiw/) / [GitHub](https://github.com/visionjo/fiw) | 58,572 images, 980 families, 8 relationship types (Child, Sibling, Grandchild, Parent, Spouse, Grandparent, Great Grandchild, Great Grandparent) | Non-commercial research ([registration form](https://forms.gle/w1FBVX9YWheHs6VB7)) | `data/datasets/fiw/` | Largest kinship dataset. Structure: `FIDs/F{family_id}/MID{member_id}/` with `mid.csv` per family containing relationship matrix, names, genders. Includes MENA family names. [Paper](https://arxiv.org/abs/1604.02182) |
+
+#### Not Yet Downloaded
+
+| Dataset | Source | Size | License | Notes |
+|---------|--------|------|---------|-------|
+| **KinFaceW-I & II** | [kinfacew.com](https://www.kinfacew.com/download.html) | I: 533 pairs, II: 1,000 pairs | Non-commercial research | 4 relation types: Father-Son, Father-Daughter, Mother-Son, Mother-Daughter. Smaller but focused. May not be needed given FIW coverage. |
+
+#### Face Verification Training Data Strategy
+
+| Pair Type | Source | Label | Purpose |
+|-----------|--------|-------|---------|
+| Same person, different ages | FG-NET (82 subjects), CACD, LAG | Positive | Core task — "is this the same person?" |
+| Family members (look alike) | FIW (1K families), KinFaceW | Hard negative | Don't confuse mother for daughter |
+| Unrelated people | Cross-subject from any dataset | Easy negative | Baseline rejection |
+
 ### Category 2: Dementia Care / Elderly Dialogue Datasets
 
 #### On HuggingFace
@@ -337,6 +362,30 @@ Full literature review: see `docs/research-literature-review.md`
 
 Note: Kaggle's Alzheimer's datasets are mostly brain MRI classification (not relevant — we're not doing diagnosis). Cross-age face datasets on Kaggle are mostly age detection, not same-person verification — the datasets in Category 1 above remain the best sources.
 
+### Category 3: Empathy, Counseling & Cognitive Support Dialogue Datasets
+
+These teach the communication *patterns* we need: empathy, validation, active listening, patience, not correcting. A good therapist talking to an anxious patient uses the same techniques as a good caregiver talking to someone with memory loss.
+
+#### Downloaded & Ready (in `data/finetune/`)
+
+| Dataset | Source | Size | License | Local Path | Notes |
+|---------|--------|------|---------|------------|-------|
+| **Empathetic Dialogues (LLM-ready)** | [Estwld/empathetic_dialogues_llm](https://hf.co/datasets/Estwld/empathetic_dialogues_llm) | 19,533 train + 2,770 valid + 2,547 test | Apache-2.0 | `empathetic_dialogues_llm/` | Facebook AI's 25K empathetic convos, reformatted for LLM fine-tuning with user/assistant roles. 32 emotion labels. Human-generated. |
+| **Mental Health Counseling Conversations** | [Amod/mental_health_counseling_conversations](https://hf.co/datasets/Amod/mental_health_counseling_conversations) | 3,512 train | Other (check HF) | `mental_health_counseling/` | Real one-on-one conversations between individuals and *licensed professionals*. Context/Response pairs. 100K+ downloads. |
+| **MentalChat16K** | [ShenLab/MentalChat16K](https://hf.co/datasets/ShenLab/MentalChat16K) | 16,084 train | MIT | `mentalchat16k/` | 9,775 synthetic counselor-client conversations covering 33 topics (anxiety, depression, family conflict, intimacy, etc.) + 6K real anonymized transcripts. instruction/input/output format. |
+| **Synthetic Therapy Conversations** | [Kaggle: thedevastator/synthetic-therapy-conversations-dataset](https://www.kaggle.com/datasets/thedevastator/synthetic-therapy-conversations-dataset) | 99,086 convos | CC0 | `synthetic_therapy/` | GPT-generated multi-turn therapy conversations (~12 turns each). Good for volume — therapeutic conversation patterns, active listening, emotional validation. |
+| **Mental Health Chatbot: Friend & Expert** | [Kaggle: harshitak26/mental-health-chatbot-friend-and-expert-responses](https://www.kaggle.com/datasets/harshitak26/mental-health-chatbot-friend-and-expert-responses) | small | CC0 | `mental_health_chatbot/` | Dual perspective per input — friendly vs professional tone. Useful for calibrating warmth level (Zekra needs "warm friend" not "clinical professional"). |
+| **Empathetic Dialogues 25K (Kaggle mirror)** | [Kaggle: atharvjairath/empathetic-dialogues-facebook-ai](https://www.kaggle.com/datasets/atharvjairath/empathetic-dialogues-facebook-ai) | 129,273 rows | CC-BY-NC-SA-4.0 | `empathetic_dialogues/` | Raw CSV of Facebook AI's empathetic dialogues. Prefer the LLM-ready HF version above for fine-tuning. |
+| **Therapist-Patient Conversation Dataset** | [Kaggle: neelghoshal/therapist-patient-conversation-dataset](https://www.kaggle.com/datasets/neelghoshal/therapist-patient-conversation-dataset) | 13 intents | Unknown | `therapist_patient/` | Small chatbot intent file. Useful only as few-shot examples for synthetic generation, not for training. |
+
+#### Identified but NOT yet downloaded
+
+| Dataset | Source | Size | License | Notes |
+|---------|--------|------|---------|-------|
+| **Empathetic Counseling Dataset** | [LuangMV97/Empathetic_counseling_Dataset](https://hf.co/datasets/LuangMV97/Empathetic_counseling_Dataset) | 10K-100K | Check HF | Merged empathetic dialogues + counseling conversations — combined empathy + clinical counseling |
+| **Reflections in Peer Counseling** | [emoneil/reflections-in-peer-counseling](https://hf.co/datasets/emoneil/reflections-in-peer-counseling) | 1K-10K | Check HF | Real peer-to-peer counseling conversations with reflective listening annotations |
+| **CounselingBench** | [ckmjx/CounselingBench](https://hf.co/datasets/ckmjx/CounselingBench) | 1,612 questions | Apache-2.0 | Mental health counseling competency questions — useful for evaluation, not training |
+
 ### Recommended Strategy for Zekra
 
 **For cross-age face verification fine-tuning (Gemma 4 VLM):**
@@ -346,8 +395,16 @@ Note: Kaggle's Alzheimer's datasets are mostly brain MRI classification (not rel
 4. Format for VLM fine-tuning: construct image pairs with "Are these the same person?" prompt + age context
 
 **For care dialogue fine-tuning (Gemma 4 chat):**
-1. **Empathetic Dialogues 25K** + **Therapist-Patient conversations** → base warmth/empathy tone
-2. **DementiaBank Pitt Corpus** → understanding patient communication patterns
-3. **Mental Health Chatbot: Friend & Expert** → calibrating warmth vs. clinical balance
-4. **Guardrails as negative examples** → banned phrases and recognition testing patterns → model learns what NOT to say
-5. **MultiConAD** → multilingual signal (EN/ES/ZH/EL, no Arabic)
+1. **Empathetic Dialogues LLM-ready 19.5K** — gold standard empathy tone, human-generated, pre-formatted
+2. **MentalChat16K** — counselor-client patterns (9.7K synthetic + 6K real transcripts)
+3. **Mental Health Counseling 3.5K** — real licensed professional conversations, highest quality per-sample
+4. **Synthetic Therapy 99K** — volume for therapeutic conversation patterns
+5. **Mental Health Chatbot: Friend & Expert** — warmth calibration (friend vs clinical tone)
+6. **Guardrails as negative examples** — banned phrases and recognition testing patterns → model learns what NOT to say
+7. **Zekra-specific synthetic dialogues** (generated via Gemma 4 27B) — face recognition scenarios, repeated questions, memory sharing, daily reminders
+8. **Triple LLM-as-judge quality filter** — clinical safety, warmth, factual grounding
+
+**Filtering/prioritization for Zekra's use case:**
+- Prioritize samples involving: confusion, repetition, validation, patience, cognitive support, elderly/aging
+- Filter out: clinical diagnosis, medication advice, confrontational therapy techniques
+- Weight empathetic + validating responses higher than analytical/diagnostic ones
