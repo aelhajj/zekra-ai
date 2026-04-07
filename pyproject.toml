@@ -5,7 +5,6 @@ description = "Alzheimer's care app — Knowledge Graph of people through time w
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "kglite==0.6.18",
     "langchain>=0.3",
     "langgraph>=0.4",
     "langchain-ollama",

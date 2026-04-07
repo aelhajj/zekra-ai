@@ -9,10 +9,10 @@ from pydantic import BaseModel, Field
 class DecayCategory(StrEnum):
     """How quickly a memory entry goes stale."""
 
-    VOLATILE = "volatile"      # location observations, <24h
+    VOLATILE = "volatile"  # location observations, <24h
     SLOW_DECAY = "slow_decay"  # routines, habits, <7d
-    PERMANENT = "permanent"    # identity facts, never expires
-    EVENT = "event"            # expires after a specific date
+    PERMANENT = "permanent"  # identity facts, never expires
+    EVENT = "event"  # expires after a specific date
 
 
 class FreshnessTier(StrEnum):

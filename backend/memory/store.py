@@ -1,20 +1,15 @@
-"""Store observations as MemoryEntry nodes in KGLite."""
+"""Store observations as MemoryEntry nodes in Kuzu via GraphStore."""
 
 import datetime as dt
 import uuid
 
-import pandas as pd
-from kglite import KnowledgeGraph
-
-from backend.config import Settings
-from backend.graph.queries import save_pack
+from backend.graph.store import GraphStore
 from backend.logging import logger
-from backend.models.graph import DecayCategory
+from backend.models.graph import DecayCategory, MemoryEntry
 
 
 def store_observation(
-    graph: KnowledgeGraph,
-    settings: Settings,
+    store: GraphStore,
     topic: str,
     content: str,
     category: DecayCategory = DecayCategory.VOLATILE,
@@ -25,24 +20,14 @@ def store_observation(
     Returns the ID of the created entry.
     """
     entry_id = f"me-{uuid.uuid4().hex[:8]}"
-    now = dt.datetime.now().isoformat()
-
-    df = pd.DataFrame([{
-        "id": entry_id,
-        "topic": topic,
-        "content": content,
-        "category": str(category),
-        "observed_at": now,
-        "event_expires": event_expires.isoformat() if event_expires else "",
-    }])
-
-    graph.add_nodes(
-        df,
-        "MemoryEntry",
-        "id",
-        node_title_field="topic",
-        conflict_handling="skip",
+    entry = MemoryEntry(
+        id=entry_id,
+        topic=topic,
+        content=content,
+        category=category,
+        observed_at=dt.datetime.now(),
+        event_expires=event_expires,
     )
-    save_pack(graph, settings)
+    store.create_node("MemoryEntry", entry)
     logger.info("Stored observation: topic=%s, content=%s", topic, content)
     return entry_id

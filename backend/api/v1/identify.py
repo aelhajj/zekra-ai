@@ -5,10 +5,10 @@ Photo is embedded in memory and discarded — never stored to disk (privacy).
 """
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
-from kglite import KnowledgeGraph
 
-from backend.api.dependencies import get_face_embedder, get_kg
+from backend.api.dependencies import get_face_embedder, get_store
 from backend.api.models import IdentifyCandidate, IdentifyResponse
+from backend.graph.store import GraphStore
 from backend.vision import FaceEmbedder
 from backend.vision.search import search_by_vector
 
@@ -21,7 +21,7 @@ MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
 @router.post("/identify", response_model=IdentifyResponse)
 async def identify(
     file: UploadFile,
-    kg: KnowledgeGraph = Depends(get_kg),
+    store: GraphStore = Depends(get_store),
     embedder: FaceEmbedder = Depends(get_face_embedder),
 ) -> IdentifyResponse:
     """Upload a photo to identify a person via face matching.
@@ -38,7 +38,7 @@ async def identify(
 
     vec = embedder.embed_bytes(contents)
     face_detected = vec is not None
-    candidates = search_by_vector(kg, vec) if vec else []
+    candidates = search_by_vector(store, vec) if vec else []
 
     return IdentifyResponse(
         face_detected=face_detected,

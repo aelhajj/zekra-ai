@@ -4,15 +4,11 @@ Photos are the primary entry point: caregiver uploads photos, face matching
 clusters them into people, caregiver annotates the people.
 """
 
-import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
-from kglite import KnowledgeGraph
 
-from backend.api.dependencies import get_face_embedder, get_kg, get_settings
-from backend.api.errors import get_or_404
+from backend.api.dependencies import get_face_embedder, get_settings, get_store
 from backend.config import Settings
-from backend.graph.queries import cypher_dicts, save_pack
-from backend.graph.schema import HAS_PHOTO
+from backend.graph.store import GraphStore
 from backend.logging import logger
 from backend.models.graph import Photo
 from backend.utils import new_id
@@ -30,7 +26,7 @@ async def upload_photo(
     label: str = "Uploaded photo",
     person_id: str | None = None,
     age_era: str | None = None,
-    kg: KnowledgeGraph = Depends(get_kg),
+    store: GraphStore = Depends(get_store),
     settings: Settings = Depends(get_settings),
     embedder: FaceEmbedder = Depends(get_face_embedder),
 ) -> Photo:
@@ -52,7 +48,7 @@ async def upload_photo(
     with open(file_path, "wb") as f:
         f.write(contents)
 
-    # Add to KG
+    # Create photo model
     photo = Photo(
         id=photo_id,
         person_id=person_id or "",
@@ -60,57 +56,52 @@ async def upload_photo(
         label=label,
         age_era=age_era,
     )
-    df = pd.DataFrame([{**photo.model_dump(exclude={"person_id"}), "face": "face"}])
-    kg.add_nodes(df, "Photo", "id", node_title_field="label", conflict_handling="skip")
 
-    # Link to person if provided
-    if person_id:
-        get_or_404(kg, "Person", person_id)
-        conn_df = pd.DataFrame([{"source": person_id, "target": photo_id}])
-        kg.add_connections(conn_df, HAS_PHOTO.name, "Person", "source", "Photo", "target")
-
-    # Embed face and store in KG vector index
+    # Embed face
     embedding = embedder.embed(str(file_path))
+    emb_list = embedding if embedding is not None else [0.0] * 512
+
+    store.create_node("Photo", photo, drop_fields=["person_id"], extra={"embedding": emb_list})
+
     if embedding is not None:
-        kg.set_embeddings("Photo", "face", {photo_id: embedding})
         logger.info("Face embedding stored for photo %s", photo_id)
     else:
         logger.warning("No face detected in uploaded photo %s", photo_id)
 
-    save_pack(kg, settings)
+    # Link to person if provided
+    if person_id:
+        store.get_or_raise("Person", person_id)
+        store.connect("HAS_PHOTO", "Person", person_id, "Photo", photo_id)
+
     return photo
 
 
 @router.get("")
 def list_photos(
     person_id: str | None = None,
-    kg: KnowledgeGraph = Depends(get_kg),
+    store: GraphStore = Depends(get_store),
 ) -> list[dict]:
     """List photos, optionally filtered by person."""
     if person_id:
-        return cypher_dicts(
-            kg,
+        return store.query(
             "MATCH (p:Person {id: $id})-[:HAS_PHOTO]->(ph:Photo) "
             "RETURN ph.id, ph.label, ph.file_path, ph.age_era, ph.date_taken "
             "ORDER BY ph.date_taken",
             params={"id": person_id},
         )
-    return cypher_dicts(
-        kg, "MATCH (ph:Photo) RETURN ph.id, ph.label, ph.file_path, ph.age_era ORDER BY ph.label"
+    return store.query(
+        "MATCH (ph:Photo) RETURN ph.id, ph.label, ph.file_path, ph.age_era ORDER BY ph.label"
     )
 
 
 @router.delete("/{photo_id}", status_code=204)
 def delete_photo(
     photo_id: str,
-    kg: KnowledgeGraph = Depends(get_kg),
+    store: GraphStore = Depends(get_store),
     settings: Settings = Depends(get_settings),
 ) -> None:
-    get_or_404(kg, "Photo", photo_id)
-    rows = cypher_dicts(
-        kg, "MATCH (ph:Photo {id: $id}) RETURN ph.file_path", params={"id": photo_id}
-    )
+    store.get_or_raise("Photo", photo_id)
+    rows = store.query("MATCH (ph:Photo {id: $id}) RETURN ph.file_path", params={"id": photo_id})
     if rows and rows[0].get("file_path"):
         (settings.data_dir.parent / rows[0]["file_path"]).unlink(missing_ok=True)
-    kg.cypher("MATCH (ph:Photo {id: $id}) DELETE ph", params={"id": photo_id})
-    save_pack(kg, settings)
+    store.execute("MATCH (ph:Photo {id: $id}) DELETE ph", params={"id": photo_id})

@@ -7,11 +7,10 @@ All tools return human-readable strings for the model to reason about.
 
 import datetime as dt
 
-from kglite import KnowledgeGraph
 from langchain_core.tools import tool
 
-from backend.config import settings
-from backend.graph.queries import cypher_dicts
+from backend.errors import GraphError
+from backend.graph.store import GraphStore
 from backend.logging import logger
 from backend.memory import recall_topic, store_observation
 from backend.models.graph import DecayCategory, FreshnessTier
@@ -19,19 +18,16 @@ from backend.vision import FaceEmbedder
 from backend.vision.search import get_candidate_context, search_by_vector
 
 
-def _safe_str(result) -> str:  # type: ignore[no-untyped-def]
-    """Convert a KGLite result to string, handling unicode edge cases."""
+def _safe_str(result: object) -> str:
+    """Convert a query result to string, handling edge cases."""
     try:
         return str(result)
     except Exception:
-        try:
-            return result.to_df().to_string()
-        except Exception:
-            return "Error converting result to string"
+        return "Error converting result to string"
 
 
-def make_tools(graph: KnowledgeGraph) -> list:
-    """Create tools bound to a specific graph instance."""
+def make_tools(store: GraphStore) -> list:
+    """Create tools bound to a specific GraphStore."""
 
     @tool
     def find_person(name: str) -> str:
@@ -44,17 +40,17 @@ def make_tools(graph: KnowledgeGraph) -> list:
             name: Name or partial name to search for (e.g. 'Ahmad', 'Dr. Sarah').
         """
         try:
-            result = graph.cypher(
+            rows = store.query(
                 "MATCH (p:Person) "
                 "WHERE p.name CONTAINS $name "
                 "RETURN p.id, p.name, p.relationship, p.description "
                 "LIMIT 5",
                 params={"name": name.strip()},
             )
-            if len(result) == 0:
+            if not rows:
                 return f"No person found matching '{name}'. Try a different name or spelling."
-            return _safe_str(result)
-        except Exception as e:
+            return _safe_str(rows)
+        except GraphError as e:
             logger.warning("find_person failed: %s", e)
             return f"Search failed: {e}. Try a different name."
 
@@ -68,36 +64,34 @@ def make_tools(graph: KnowledgeGraph) -> list:
             person_id: The person's ID from search results.
         """
         try:
-            person = graph.cypher(
+            person = store.query(
                 "MATCH (p:Person {id: $id}) "
                 "RETURN p.name, p.relationship, p.description, p.date_of_birth, p.notes",
                 params={"id": person_id},
             )
-            if len(person) == 0:
+            if not person:
                 return f"Person '{person_id}' not found. Use find_person to search first."
 
-            # Get their photos
-            photos = graph.cypher(
+            photos = store.query(
                 "MATCH (p:Person {id: $id})-[:HAS_PHOTO]->(ph:Photo) "
                 "RETURN ph.label, ph.age_era, ph.date_taken "
                 "ORDER BY ph.date_taken",
                 params={"id": person_id},
             )
 
-            # Get related people
-            relations = graph.cypher(
-                "MATCH (p:Person {id: $id})-[r:RELATED_TO]->(other:Person) "
+            relations = store.query(
+                "MATCH (p:Person {id: $id})-[:RELATED_TO]->(other:Person) "
                 "RETURN other.name, other.relationship",
                 params={"id": person_id},
             )
 
             output = f"Person: {_safe_str(person)}"
-            if len(photos) > 0:
+            if photos:
                 output += f"\n\nPhotos:\n{_safe_str(photos)}"
-            if len(relations) > 0:
+            if relations:
                 output += f"\n\nRelated people:\n{_safe_str(relations)}"
             return output
-        except Exception as e:
+        except GraphError as e:
             logger.warning("get_person_profile failed: %s", e)
             return f"Failed to get profile: {e}"
 
@@ -112,7 +106,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
         """
         try:
             if person_id:
-                result = graph.cypher(
+                rows = store.query(
                     "MATCH (p:Person {id: $id})-[:HAS_MEMORY]->(m:Memory) "
                     "RETURN m.title, m.description, m.date "
                     "ORDER BY m.date DESC "
@@ -120,18 +114,18 @@ def make_tools(graph: KnowledgeGraph) -> list:
                     params={"id": person_id},
                 )
             else:
-                result = graph.cypher(
+                rows = store.query(
                     "MATCH (m:Memory) "
                     "RETURN m.title, m.description, m.date "
                     "ORDER BY m.date DESC "
-                    "LIMIT 10"
+                    "LIMIT 10",
                 )
-            if len(result) == 0:
+            if not rows:
                 return "No memories found." + (
                     " Try searching without a person filter." if person_id else ""
                 )
-            return _safe_str(result)
-        except Exception as e:
+            return _safe_str(rows)
+        except GraphError as e:
             logger.warning("get_memories failed: %s", e)
             return f"Failed to get memories: {e}"
 
@@ -146,24 +140,16 @@ def make_tools(graph: KnowledgeGraph) -> list:
             upcoming_only: If true, only return future events. If false, return all.
         """
         try:
-            if upcoming_only:
-                result = graph.cypher(
-                    "MATCH (e:Event) "
-                    "RETURN e.title, e.description, e.event_date, e.event_type "
-                    "ORDER BY e.event_date "
-                    "LIMIT 10"
-                )
-            else:
-                result = graph.cypher(
-                    "MATCH (e:Event) "
-                    "RETURN e.title, e.description, e.event_date, e.event_type "
-                    "ORDER BY e.event_date DESC "
-                    "LIMIT 10"
-                )
-            if len(result) == 0:
+            rows = store.query(
+                "MATCH (e:Event) "
+                "RETURN e.title, e.description, e.event_date, e.event_type "
+                "ORDER BY e.event_date "
+                "LIMIT 10",
+            )
+            if not rows:
                 return "No events found."
-            return _safe_str(result)
-        except Exception as e:
+            return _safe_str(rows)
+        except GraphError as e:
             logger.warning("get_events failed: %s", e)
             return f"Failed to get events: {e}"
 
@@ -179,7 +165,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
         """
         try:
             if category:
-                result = graph.cypher(
+                rows = store.query(
                     "MATCH (r:Reminder) "
                     "WHERE r.category = $category "
                     "RETURN r.title, r.content, r.category "
@@ -187,18 +173,18 @@ def make_tools(graph: KnowledgeGraph) -> list:
                     params={"category": category.strip().lower()},
                 )
             else:
-                result = graph.cypher(
+                rows = store.query(
                     "MATCH (r:Reminder) "
                     "RETURN r.title, r.content, r.category "
-                    "ORDER BY r.updated_at DESC"
+                    "ORDER BY r.updated_at DESC",
                 )
-            if len(result) == 0:
+            if not rows:
                 msg = "No reminders found"
                 if category:
                     msg += f" for category '{category}'. Try without a category filter."
                 return msg + "."
-            return _safe_str(result)
-        except Exception as e:
+            return _safe_str(rows)
+        except GraphError as e:
             logger.warning("get_reminders failed: %s", e)
             return f"Failed to get reminders: {e}"
 
@@ -210,13 +196,13 @@ def make_tools(graph: KnowledgeGraph) -> list:
         an overview of all people in their life.
         """
         try:
-            result = graph.cypher(
-                "MATCH (p:Person) RETURN p.id, p.name, p.relationship ORDER BY p.name"
+            rows = store.query(
+                "MATCH (p:Person) RETURN p.id, p.name, p.relationship ORDER BY p.name",
             )
-            if len(result) == 0:
+            if not rows:
                 return "No people found in the knowledge graph."
-            return _safe_str(result)
-        except Exception as e:
+            return _safe_str(rows)
+        except GraphError as e:
             logger.warning("list_people failed: %s", e)
             return f"Failed to list people: {e}"
 
@@ -237,11 +223,11 @@ def make_tools(graph: KnowledgeGraph) -> list:
             if vec is None:
                 return "I couldn't detect a face in the photo. Could you try taking another photo with the person's face clearly visible?"
 
-            candidates = search_by_vector(graph, vec)
+            candidates = search_by_vector(store, vec)
             if not candidates:
                 return "I don't recognize this person yet. Would you like to take a photo so your family can help me learn who they are?"
 
-            contexts = get_candidate_context(graph, candidates)
+            contexts = get_candidate_context(store, candidates)
             return "\n---\n".join(ctx.to_prompt_str() for ctx in contexts)
         except Exception as e:
             logger.warning("identify_person failed: %s", e)
@@ -270,9 +256,9 @@ def make_tools(graph: KnowledgeGraph) -> list:
             cat = DecayCategory.VOLATILE
 
         try:
-            entry_id = store_observation(graph, settings, topic, content, cat)
+            entry_id = store_observation(store, topic, content, cat)
             return f"Noted: {topic} = {content} (id: {entry_id})"
-        except Exception as e:
+        except GraphError as e:
             logger.warning("note failed: %s", e)
             return f"Failed to store observation: {e}"
 
@@ -290,7 +276,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
             topic: What to search for, e.g. 'keys', 'wallet', 'glasses', 'routine'.
         """
         try:
-            results = recall_topic(graph, topic)
+            results = recall_topic(store, topic)
             if not results:
                 return f"No observations found for '{topic}'. I don't have that information yet."
 
@@ -308,7 +294,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
                 )
 
             return f"Observations for '{topic}':\n" + "\n".join(lines)
-        except Exception as e:
+        except GraphError as e:
             logger.warning("lookup failed: %s", e)
             return f"Search failed: {e}"
 
@@ -320,8 +306,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
         do I need to take?", or anything about their medication today.
         """
         try:
-            schedules = cypher_dicts(
-                graph,
+            schedules = store.query(
                 "MATCH (s:MedSchedule) WHERE s.active = true "
                 "RETURN s.id, s.medication, s.dosage, s.times, s.notes",
             )
@@ -329,8 +314,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
                 return "No medication schedules found. A caregiver can set these up for you."
 
             today_start = dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-            logs = cypher_dicts(
-                graph,
+            logs = store.query(
                 "MATCH (l:MedLog) WHERE l.taken_at >= $today "
                 "RETURN l.med_schedule_id, l.taken_at, l.confirmed_by",
                 params={"today": today_start.isoformat()},
@@ -345,7 +329,7 @@ def make_tools(graph: KnowledgeGraph) -> list:
                 lines.append(f"- {med} at {times} — {status}")
 
             return "Today's medications:\n" + "\n".join(lines)
-        except Exception as e:
+        except GraphError as e:
             logger.warning("check_meds failed: %s", e)
             return f"Failed to check medications: {e}"
 
@@ -360,19 +344,14 @@ def make_tools(graph: KnowledgeGraph) -> list:
 
         try:
             # Pending meds
-            schedules = cypher_dicts(
-                graph,
+            schedules = store.query(
                 "MATCH (s:MedSchedule) WHERE s.active = true "
                 "RETURN s.id, s.medication, s.dosage, s.times",
             )
             if schedules:
-                today_start = dt.datetime.now().replace(
-                    hour=0, minute=0, second=0, microsecond=0
-                )
-                logs = cypher_dicts(
-                    graph,
-                    "MATCH (l:MedLog) WHERE l.taken_at >= $today "
-                    "RETURN l.med_schedule_id",
+                today_start = dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+                logs = store.query(
+                    "MATCH (l:MedLog) WHERE l.taken_at >= $today RETURN l.med_schedule_id",
                     params={"today": today_start.isoformat()},
                 )
                 taken_ids = {str(log["med_schedule_id"]) for log in logs}
@@ -386,34 +365,26 @@ def make_tools(graph: KnowledgeGraph) -> list:
 
             # Today's events
             today = dt.date.today().isoformat()
-            events = cypher_dicts(
-                graph,
-                "MATCH (e:Event) RETURN e.title, e.event_date, e.event_type "
-                "ORDER BY e.event_date",
+            events = store.query(
+                "MATCH (e:Event) RETURN e.title, e.event_date, e.event_type ORDER BY e.event_date",
             )
-            today_events = [
-                e for e in events if str(e.get("event_date", "")).startswith(today)
-            ]
+            today_events = [e for e in events if str(e.get("event_date", "")).startswith(today)]
             if today_events:
                 event_lines = [
-                    f"  - {e['title']} at {e.get('event_date', '')}"
-                    for e in today_events
+                    f"  - {e['title']} at {e.get('event_date', '')}" for e in today_events
                 ]
                 parts.append("Today's events:\n" + "\n".join(event_lines))
 
             # Active reminders
-            reminders = cypher_dicts(
-                graph,
+            reminders = store.query(
                 "MATCH (r:Reminder) RETURN r.title, r.content, r.category "
                 "ORDER BY r.updated_at DESC LIMIT 5",
             )
             if reminders:
-                rem_lines = [
-                    f"  - {r['title']}: {r['content']}" for r in reminders
-                ]
+                rem_lines = [f"  - {r['title']}: {r['content']}" for r in reminders]
                 parts.append("Reminders:\n" + "\n".join(rem_lines))
 
-        except Exception as e:
+        except GraphError as e:
             logger.warning("today_summary failed: %s", e)
             return f"Failed to get today's summary: {e}"
 

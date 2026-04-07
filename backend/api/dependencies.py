@@ -2,12 +2,13 @@
 
 from functools import lru_cache
 
-import kglite
-from kglite import KnowledgeGraph
+import kuzu
 from langgraph.graph.state import CompiledStateGraph
 
 from backend.agent.graph import create_agent
 from backend.config import Settings, settings
+from backend.graph.schema import init_schema
+from backend.graph.store import GraphStore
 from backend.llm.client import LLMClient
 from backend.llm.embeddings import EmbeddingClient
 from backend.logging import logger
@@ -20,36 +21,42 @@ def get_settings() -> Settings:
 
 
 @lru_cache
-def get_kg() -> KnowledgeGraph:
-    """Load and cache the knowledge graph. Shared by agent and CRUD routes."""
-    pack_path = settings.packs_dir / "zekra.kgl"
-    if not pack_path.exists():
-        logger.warning("No pack at %s — starting with empty graph", pack_path)
-        return KnowledgeGraph()
-    kg = kglite.load(str(pack_path))
-    logger.info("Loaded graph pack: %s", pack_path)
-    return kg
+def get_db() -> kuzu.Database:
+    """Create and cache the Kuzu database. Persists to disk automatically."""
+    db_path = settings.packs_dir / "zekra.kuzu"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = kuzu.Database(str(db_path))
+    logger.info("Opened Kuzu database: %s", db_path)
+
+    # Apply schema on first open
+    conn = kuzu.Connection(db)
+    init_schema(conn)
+
+    return db
+
+
+@lru_cache
+def get_store() -> GraphStore:
+    """Create and cache the GraphStore. Shared across requests."""
+    return GraphStore(kuzu.Connection(get_db()))
 
 
 @lru_cache
 def get_agent() -> CompiledStateGraph:
-    """Create and cache the LangGraph agent. Loaded once on first request."""
-    return create_agent(get_kg())
+    """Create and cache the LangGraph agent."""
+    return create_agent(get_store())
 
 
 @lru_cache
 def get_llm_client() -> LLMClient:
-    """Create and cache the LLM client for direct use outside the agent."""
     return LLMClient()
 
 
 @lru_cache
 def get_embedding_client() -> EmbeddingClient:
-    """Create and cache the embedding client."""
     return EmbeddingClient()
 
 
 @lru_cache
 def get_face_embedder() -> FaceEmbedder:
-    """Create and cache the face embedder. Model loads on first use."""
     return FaceEmbedder()

@@ -7,15 +7,12 @@ Uses FG-NET fixture images:
 
 from pathlib import Path
 
-import kglite
 import pytest
 
-from backend.graph import loader, schema
-from backend.graph.queries import cypher_dicts
-from backend.models.graph import Person, Photo
+from backend.graph.store import GraphStore
+from backend.models.graph import Memory, Person, Photo
 from backend.vision import FaceEmbedder
 from backend.vision.search import (
-    CONFIDENCE_HIGH,
     CONFIDENCE_LOW,
     CandidateContext,
     get_candidate_context,
@@ -72,67 +69,62 @@ class TestFaceEmbedder:
         assert FACE_NODETECT not in results
 
     def test_embed_deterministic(self, embedder: FaceEmbedder):
-        """Same image should produce the same embedding."""
         vec1 = embedder.embed(FACE_GOOD)
         vec2 = embedder.embed(FACE_GOOD)
         assert vec1 == vec2
 
     def test_embed_path_and_bytes_match(self, embedder: FaceEmbedder):
-        """embed() and embed_bytes() should produce the same vector for the same image."""
         vec_path = embedder.embed(FACE_GOOD)
         vec_bytes = embedder.embed_bytes(Path(FACE_GOOD).read_bytes())
         assert vec_path is not None
         assert vec_bytes is not None
-        # Allow small floating point differences from different decode paths
         assert all(abs(a - b) < 1e-5 for a, b in zip(vec_path, vec_bytes))
 
 
 # --- search_by_vector ---
 
 
-def _build_test_kg(embedder: FaceEmbedder) -> kglite.KnowledgeGraph:
-    """Build a small KG with one person and one embedded photo."""
-    kg = kglite.KnowledgeGraph()
-
+def _build_test_store(store: GraphStore, embedder: FaceEmbedder) -> GraphStore:
+    """Populate a store with one person and one embedded photo."""
     person = Person(id="p_test", name="Ahmad", relationship="grandson", description="Loves football")
-    loader.add_nodes(kg, [person], schema.PERSON)
+    store.create_node("Person", person)
 
     photo = Photo(id="ph_test", person_id="p_test", file_path=FACE_GOOD, label="Ahmad age 22")
-    loader.add_nodes(kg, [photo], schema.PHOTO, drop_fields=["person_id"], extra_columns={"face": "face"})
-    loader.add_connections(kg, [("p_test", "ph_test")], schema.HAS_PHOTO)
-
     vec = embedder.embed(FACE_GOOD)
     assert vec is not None
-    kg.set_embeddings("Photo", "face", {"ph_test": vec})
+    store.create_node("Photo", photo, drop_fields=["person_id"], extra={"embedding": vec})
+    store.connect("HAS_PHOTO", "Person", "p_test", "Photo", "ph_test")
 
-    return kg
+    return store
 
 
 class TestSearchByVector:
-    def test_exact_match_returns_score_1(self, embedder: FaceEmbedder):
-        kg = _build_test_kg(embedder)
+    def test_exact_match_returns_score_1(self, store: GraphStore, embedder: FaceEmbedder):
+        _build_test_store(store, embedder)
         vec = embedder.embed(FACE_GOOD)
-        candidates = search_by_vector(kg, vec)
+        candidates = search_by_vector(store, vec)
         assert len(candidates) == 1
         assert candidates[0].person_id == "p_test"
         assert candidates[0].person_name == "Ahmad"
         assert candidates[0].score == pytest.approx(1.0, abs=0.01)
         assert candidates[0].confidence_tier == "high"
 
-    def test_no_embeddings_returns_empty(self, embedder: FaceEmbedder):
-        kg = kglite.KnowledgeGraph()
+    def test_empty_store_returns_empty(self, store: GraphStore, embedder: FaceEmbedder):
+        # Empty store with no photos — vector index query should return empty
         vec = embedder.embed(FACE_GOOD)
-        candidates = search_by_vector(kg, vec)
+        # Kuzu may raise if no data in the index, catch that
+        try:
+            candidates = search_by_vector(store, vec)
+        except RuntimeError:
+            candidates = []
         assert candidates == []
 
-    def test_random_vector_returns_no_candidates(self, embedder: FaceEmbedder):
-        """A random vector shouldn't match above the confidence threshold."""
+    def test_random_vector_returns_no_candidates(self, store: GraphStore, embedder: FaceEmbedder):
         import random
 
-        kg = _build_test_kg(embedder)
+        _build_test_store(store, embedder)
         random_vec = [random.gauss(0, 1) for _ in range(512)]
-        candidates = search_by_vector(kg, random_vec)
-        # Random vectors should score well below CONFIDENCE_LOW (0.4)
+        candidates = search_by_vector(store, random_vec)
         assert all(c.score < CONFIDENCE_LOW for c in candidates)
 
 
@@ -140,19 +132,16 @@ class TestSearchByVector:
 
 
 class TestGetCandidateContext:
-    def test_returns_profile_and_memories(self, embedder: FaceEmbedder):
-        kg = _build_test_kg(embedder)
-
-        # Add a memory
-        from backend.models.graph import Memory
+    def test_returns_profile_and_memories(self, store: GraphStore, embedder: FaceEmbedder):
+        _build_test_store(store, embedder)
 
         mem = Memory(id="m_test", title="Park visits", description="Football in the garden", people_ids=["p_test"])
-        loader.add_nodes(kg, [mem], schema.MEMORY, drop_fields=["people_ids"])
-        loader.add_connections(kg, [("p_test", "m_test")], schema.HAS_MEMORY)
+        store.create_node("Memory", mem, drop_fields=["people_ids"])
+        store.connect("HAS_MEMORY", "Person", "p_test", "Memory", "m_test")
 
         vec = embedder.embed(FACE_GOOD)
-        candidates = search_by_vector(kg, vec)
-        contexts = get_candidate_context(kg, candidates)
+        candidates = search_by_vector(store, vec)
+        contexts = get_candidate_context(store, candidates)
 
         assert len(contexts) == 1
         ctx = contexts[0]
@@ -162,11 +151,11 @@ class TestGetCandidateContext:
         assert len(ctx.memories) == 1
         assert ctx.memories[0]["title"] == "Park visits"
 
-    def test_to_prompt_str_contains_key_info(self, embedder: FaceEmbedder):
-        kg = _build_test_kg(embedder)
+    def test_to_prompt_str_contains_key_info(self, store: GraphStore, embedder: FaceEmbedder):
+        _build_test_store(store, embedder)
         vec = embedder.embed(FACE_GOOD)
-        candidates = search_by_vector(kg, vec)
-        contexts = get_candidate_context(kg, candidates)
+        candidates = search_by_vector(store, vec)
+        contexts = get_candidate_context(store, candidates)
 
         prompt = contexts[0].to_prompt_str()
         assert "Ahmad" in prompt

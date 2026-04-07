@@ -3,9 +3,7 @@
 import datetime as dt
 from dataclasses import dataclass
 
-from kglite import KnowledgeGraph
-
-from backend.graph.queries import cypher_dicts
+from backend.graph.store import GraphStore
 from backend.memory.decay import freshness_tier, recall_score
 from backend.models.graph import DecayCategory, FreshnessTier
 
@@ -22,15 +20,14 @@ class RecallResult:
     is_current: bool  # most recent observation overall
 
 
-def recall_topic(graph: KnowledgeGraph, topic: str) -> list[RecallResult]:
+def recall_topic(store: GraphStore, topic: str) -> list[RecallResult]:
     """Search memory entries by topic, return frequency-ranked results.
 
     Groups entries by content, counts occurrences, and ranks by
     score = count * recency_factor. The most recent entry is marked
     as current; the rest are alternatives sorted by score.
     """
-    rows = cypher_dicts(
-        graph,
+    rows = store.query(
         "MATCH (m:MemoryEntry) "
         "WHERE m.topic CONTAINS $topic "
         "RETURN m.content, m.category, m.observed_at, m.event_expires "
@@ -79,15 +76,21 @@ def recall_topic(graph: KnowledgeGraph, topic: str) -> list[RecallResult]:
     # Build ranked results
     results: list[RecallResult] = []
     for content, info in groups.items():
-        cat = DecayCategory(info["category"]) if info["category"] in DecayCategory else DecayCategory.VOLATILE
-        results.append(RecallResult(
-            content=content,
-            count=info["count"],
-            last_observed=info["last_observed"],
-            freshness=freshness_tier(info["last_observed"], cat),
-            score=recall_score(info["count"], info["last_observed"]),
-            is_current=(content == most_recent_content),
-        ))
+        cat = (
+            DecayCategory(info["category"])
+            if info["category"] in DecayCategory
+            else DecayCategory.VOLATILE
+        )
+        results.append(
+            RecallResult(
+                content=content,
+                count=info["count"],
+                last_observed=info["last_observed"],
+                freshness=freshness_tier(info["last_observed"], cat),
+                score=recall_score(info["count"], info["last_observed"]),
+                is_current=(content == most_recent_content),
+            )
+        )
 
     # Sort: current first, then by score descending
     results.sort(key=lambda r: (not r.is_current, -r.score))

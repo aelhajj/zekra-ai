@@ -1,60 +1,147 @@
-"""Declarative graph schema: node types and relationships.
+"""Kuzu graph schema derived from Pydantic models.
 
-Defines the Zekra knowledge graph structure: people through time,
-their photos, shared memories, events, and reminders.
+DDL is generated from model type annotations — no hardcoded table definitions.
 """
 
+import datetime as dt
 from dataclasses import dataclass
 
+import kuzu
+from pydantic import BaseModel
+
+from backend.logging import logger
+from backend.models.graph import (
+    Event,
+    MedLog,
+    MedSchedule,
+    Memory,
+    MemoryEntry,
+    Person,
+    Photo,
+    Reminder,
+)
+
+# --- Type mapping: Python → Kuzu ---
+
+_TYPE_MAP: dict[type, str] = {
+    str: "STRING",
+    int: "INT64",
+    float: "DOUBLE",
+    bool: "BOOL",
+    dt.date: "STRING",  # stored as ISO string
+    dt.datetime: "STRING",  # stored as ISO string
+    list[str]: "STRING",  # JSON-encoded
+    list[float]: "STRING",  # JSON-encoded (except embeddings)
+}
+
+
+def _kuzu_type(annotation: type) -> str:
+    """Map a Python type annotation to a Kuzu column type."""
+    # Unwrap Optional (X | None)
+    if isinstance(annotation, type(int | str)):  # UnionType
+        args = [a for a in annotation.__args__ if a is not type(None)]
+        if args:
+            return _kuzu_type(args[0])
+    return _TYPE_MAP.get(annotation, "STRING")
+
+
+# --- Node table definitions ---
+
 
 @dataclass(frozen=True)
-class NodeType:
+class NodeTable:
+    """A node table derived from a Pydantic model."""
+
     name: str
-    title_field: str = "title"
+    model: type[BaseModel]
+    extra_columns: dict[str, str] | None = None  # e.g. {"embedding": "FLOAT[512]"}
+    drop_fields: tuple[str, ...] = ()  # fields that become relationships
+
+    def ddl(self) -> str:
+        """Generate CREATE NODE TABLE DDL from the model."""
+        cols: list[str] = []
+        for field_name, field_info in self.model.model_fields.items():
+            if field_name in self.drop_fields:
+                continue
+            if field_name == "id":
+                cols.append("id STRING PRIMARY KEY")
+            else:
+                kuzu_type = _kuzu_type(field_info.annotation)
+                cols.append(f"{field_name} {kuzu_type}")
+
+        if self.extra_columns:
+            for col_name, col_type in self.extra_columns.items():
+                cols.append(f"{col_name} {col_type}")
+
+        return f"CREATE NODE TABLE IF NOT EXISTS {self.name}({', '.join(cols)})"
 
 
 @dataclass(frozen=True)
-class RelationType:
+class RelTable:
+    """A relationship table."""
+
     name: str
     source: str
     target: str
 
+    def ddl(self) -> str:
+        return f"CREATE REL TABLE IF NOT EXISTS {self.name}(FROM {self.source} TO {self.target})"
 
-# --- Node types ---
 
-PERSON = NodeType("Person", title_field="name")
-PHOTO = NodeType("Photo", title_field="label")
-MEMORY = NodeType("Memory", title_field="title")
-EVENT = NodeType("Event", title_field="title")
-REMINDER = NodeType("Reminder", title_field="title")
-MEMORY_ENTRY = NodeType("MemoryEntry", title_field="topic")
-MED_SCHEDULE = NodeType("MedSchedule", title_field="medication")
-MED_LOG = NodeType("MedLog", title_field="med_schedule_id")
+# --- Registry ---
 
-NODE_TYPES = [PERSON, PHOTO, MEMORY, EVENT, REMINDER, MEMORY_ENTRY, MED_SCHEDULE, MED_LOG]
+PERSON = NodeTable("Person", Person)
+PHOTO = NodeTable(
+    "Photo", Photo, extra_columns={"embedding": "FLOAT[512]"}, drop_fields=("person_id",)
+)
+MEMORY = NodeTable("Memory", Memory, drop_fields=("people_ids",))
+EVENT = NodeTable("Event", Event, drop_fields=("person_id",))
+REMINDER = NodeTable("Reminder", Reminder)
+MEMORY_ENTRY = NodeTable("MemoryEntry", MemoryEntry)
+MED_SCHEDULE = NodeTable("MedSchedule", MedSchedule)
+MED_LOG = NodeTable("MedLog", MedLog)
 
-# --- Relationship types ---
+NODE_TABLES = [PERSON, PHOTO, MEMORY, EVENT, REMINDER, MEMORY_ENTRY, MED_SCHEDULE, MED_LOG]
 
-# Person relationships
-RELATED_TO = RelationType("RELATED_TO", source="Person", target="Person")
+RELATED_TO = RelTable("RELATED_TO", "Person", "Person")
+HAS_PHOTO = RelTable("HAS_PHOTO", "Person", "Photo")
+HAS_MEMORY = RelTable("HAS_MEMORY", "Person", "Memory")
+SHARED_MEMORY = RelTable("SHARED_MEMORY", "Memory", "Person")
+HAS_EVENT = RelTable("HAS_EVENT", "Person", "Event")
+REMINDER_FOR = RelTable("REMINDER_FOR", "Reminder", "Person")
+MED_LOG_FOR = RelTable("MED_LOG_FOR", "MedLog", "MedSchedule")
 
-# Photo → Person
-HAS_PHOTO = RelationType("HAS_PHOTO", source="Person", target="Photo")
-
-# Memory → Person (who's involved)
-HAS_MEMORY = RelationType("HAS_MEMORY", source="Person", target="Memory")
-SHARED_MEMORY = RelationType("SHARED_MEMORY", source="Memory", target="Person")
-
-# Event → Person
-HAS_EVENT = RelationType("HAS_EVENT", source="Person", target="Event")
-
-# Reminder (standalone, optionally linked to person)
-REMINDER_FOR = RelationType("REMINDER_FOR", source="Reminder", target="Person")
-
-# MedLog → MedSchedule (which dose was this for)
-MED_LOG_FOR = RelationType("MED_LOG_FOR", source="MedLog", target="MedSchedule")
-
-RELATION_TYPES = [
-    RELATED_TO, HAS_PHOTO, HAS_MEMORY, SHARED_MEMORY,
-    HAS_EVENT, REMINDER_FOR, MED_LOG_FOR,
+REL_TABLES = [
+    RELATED_TO,
+    HAS_PHOTO,
+    HAS_MEMORY,
+    SHARED_MEMORY,
+    HAS_EVENT,
+    REMINDER_FOR,
+    MED_LOG_FOR,
 ]
+
+# --- Init ---
+
+
+def init_schema(conn: kuzu.Connection) -> None:
+    """Apply all DDL to a Kuzu database. Safe to call repeatedly (IF NOT EXISTS)."""
+    conn.execute("INSTALL vector")
+    conn.execute("LOAD EXTENSION vector")
+
+    for table in NODE_TABLES:
+        conn.execute(table.ddl())
+
+    for rel in REL_TABLES:
+        conn.execute(rel.ddl())
+
+    # Vector index for face embeddings
+    try:
+        conn.execute(
+            "CALL CREATE_VECTOR_INDEX('Photo', 'photo_emb_idx', 'embedding', metric := 'cosine')"
+        )
+    except RuntimeError as e:
+        if "already exists" not in str(e).lower():
+            raise
+
+    logger.info("Kuzu schema initialized")

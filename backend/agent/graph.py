@@ -9,7 +9,6 @@ Three safety layers:
     3. Output validation (catch banned phrases in final response)
 """
 
-from kglite import KnowledgeGraph
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -26,22 +25,23 @@ from backend.agent.prompts import load_system_prompt
 from backend.agent.state import AgentState
 from backend.agent.tools import make_tools
 from backend.agent.validation import sanitize_tool_result, validate_response
+from backend.graph.store import GraphStore
 from backend.llm.client import LLMClient
 from backend.llm.context import prepare_messages
 
 
-def create_agent(kg: KnowledgeGraph) -> CompiledStateGraph:
-    """Create the LangGraph agent bound to a knowledge graph.
+def create_agent(store: GraphStore) -> CompiledStateGraph:
+    """Create the LangGraph agent bound to a GraphStore.
 
     Args:
-        kg: Loaded KGLite knowledge graph instance.
+        store: GraphStore wrapping a Kuzu connection.
 
     Returns:
         Compiled LangGraph StateGraph.
     """
 
-    # Build tools that operate on this graph
-    tools = make_tools(kg)
+    # Build tools that operate on this store
+    tools = make_tools(store)
 
     # LLM with tool binding
     client = LLMClient()

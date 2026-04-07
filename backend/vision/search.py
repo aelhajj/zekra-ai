@@ -1,13 +1,11 @@
-"""Face search — query photo → ArcFace embedding → KGLite vector search → top candidates.
+"""Face search — query photo → ArcFace embedding → Kuzu HNSW vector search → top candidates.
 
 Returns ranked Person candidates with confidence scores for Gemma 4 reasoning.
 """
 
 from dataclasses import dataclass
 
-from kglite import KnowledgeGraph
-
-from backend.graph.queries import cypher_dicts
+from backend.graph.store import GraphStore
 from backend.logging import logger
 from backend.models.graph import Person
 
@@ -33,38 +31,35 @@ class FaceCandidate:
 
 
 def search_by_vector(
-    kg: KnowledgeGraph,
+    store: GraphStore,
     query_vec: list[float],
     top_k: int = 3,
 ) -> list[FaceCandidate]:
     """Search KG for face matches given a precomputed embedding vector.
 
-    Caller embeds the image first via FaceEmbedder.embed(), then passes the vector here.
+    Uses Kuzu HNSW index (cosine distance). Converts distance → similarity score.
     Returns an empty list if no matches are above the confidence threshold.
     """
-    results = kg.select("Photo").vector_search("face", query_vec, top_k=top_k)
-    if not results:
-        return []
+    hits = store.query(
+        "CALL QUERY_VECTOR_INDEX('Photo', 'photo_emb_idx', $query, $k) "
+        "RETURN node.id, node.label, distance",
+        {"query": query_vec, "k": top_k},
+    )
 
     candidates = []
-    for hit in results:
-        photo_id = hit.get("id")
-        score = float(hit.get("score", 0.0))
+    for hit in hits:
+        photo_id = hit["id"]
+        score = 1.0 - float(hit["distance"])  # cosine distance → similarity
 
         if score < CONFIDENCE_LOW:
             continue
 
         # Resolve photo → person via HAS_PHOTO edge
-        rows = cypher_dicts(
-            kg,
+        rows = store.query(
             "MATCH (p:Person)-[:HAS_PHOTO]->(ph:Photo {id: $id}) RETURN p.id, p.name",
             params={"id": photo_id},
         )
         if not rows:
-            continue
-
-        if photo_id is None:
-            logger.warning("Photo ID is None for hit: %s", hit)
             continue
 
         candidates.append(
@@ -105,18 +100,13 @@ class CandidateContext:
 
 
 def get_candidate_context(
-    kg: KnowledgeGraph,
+    store: GraphStore,
     candidates: list[FaceCandidate],
 ) -> list[CandidateContext]:
-    """Fetch KG context (profile + memories) for each candidate.
-
-    Used by both the agent identify tool and the ingest pipeline.
-    """
+    """Fetch KG context (profile + memories) for each candidate."""
     results = []
     for c in candidates:
-        # Profile
-        rows = cypher_dicts(
-            kg,
+        rows = store.query(
             "MATCH (p:Person {id: $id}) RETURN p.id, p.name, p.relationship, p.description, p.date_of_birth, p.notes",
             params={"id": c.person_id},
         )
@@ -124,9 +114,7 @@ def get_candidate_context(
             continue
         person = Person(**rows[0])
 
-        # Memories
-        memories = cypher_dicts(
-            kg,
+        memories = store.query(
             "MATCH (p:Person {id: $id})-[:HAS_MEMORY]->(m:Memory) "
             "RETURN m.title, m.description LIMIT 5",
             params={"id": c.person_id},

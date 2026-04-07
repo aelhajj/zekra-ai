@@ -28,14 +28,11 @@ Usage:
 from pathlib import Path
 from typing import TypedDict
 
-from kglite import KnowledgeGraph
 from langchain_core.messages import HumanMessage
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from backend.config import Settings
-from backend.graph import loader, schema
-from backend.graph.queries import save_pack
+from backend.graph.store import GraphStore
 from backend.llm.client import LLMClient
 from backend.logging import logger
 from backend.models.graph import Photo
@@ -73,10 +70,9 @@ class IngestState(TypedDict, total=False):
 
 
 def create_ingest_pipeline(
-    kg: KnowledgeGraph,
+    store: GraphStore,
     embedder: FaceEmbedder,
     llm_client: LLMClient,
-    app_settings: Settings,
 ) -> "CompiledStateGraph":
     """Create the photo ingest LangGraph DAG with human-in-the-loop.
 
@@ -116,7 +112,7 @@ def create_ingest_pipeline(
             if vec is None:
                 continue
 
-            candidates = search_by_vector(kg, vec)
+            candidates = search_by_vector(store, vec)
             if not candidates:
                 unmatched.append(item)
             elif candidates[0].score >= CONFIDENCE_HIGH:
@@ -169,7 +165,7 @@ def create_ingest_pipeline(
                 photo_id="",
                 score=top["score"],
             )
-            contexts = get_candidate_context(kg, [candidate])
+            contexts = get_candidate_context(store, [candidate])
             context_str = (
                 contexts[0].to_prompt_str()
                 if contexts
@@ -213,11 +209,10 @@ def create_ingest_pipeline(
             logger.info("Nothing to persist — no approved photos")
             return {}
 
-        embeddings_to_store: dict[str, list[float]] = {}
-
         for item in approved:
             photo_id = item["photo_id"]
             person_id = item["person_id"]
+            embedding = item.get("embedding", [0.0] * 512)
 
             photo = Photo(
                 id=photo_id,
@@ -226,18 +221,11 @@ def create_ingest_pipeline(
                 label=item.get("label", ""),
                 age_era=item.get("age_era"),
             )
-            loader.add_nodes(
-                kg, [photo], schema.PHOTO, drop_fields=["person_id"], extra_columns={"face": "face"}
+            store.create_node(
+                "Photo", photo, drop_fields=["person_id"], extra={"embedding": embedding}
             )
-            loader.add_connections(kg, [(person_id, photo_id)], schema.HAS_PHOTO)
+            store.connect("HAS_PHOTO", "Person", person_id, "Photo", photo_id)
 
-            if "embedding" in item:
-                embeddings_to_store[photo_id] = item["embedding"]
-
-        if embeddings_to_store:
-            kg.set_embeddings("Photo", "face", embeddings_to_store)
-
-        save_pack(kg, app_settings)
         logger.info("Persisted %d photos to KG", len(approved))
         return {}
 
