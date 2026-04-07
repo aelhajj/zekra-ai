@@ -2,6 +2,29 @@
 
 Decisions made during development, with reasoning. Used as source material for the Kaggle writeup.
 
+## 2026-04-06: KGLite → Kuzu migration
+
+### Decision
+Replaced KGLite (0.6.18) with Kuzu (0.11.3) as the embedded graph database.
+
+### Why
+KGLite had multiple data-corruption bugs that were blocking development:
+1. **Double-save field loss** — `save()` enables columnar storage; subsequent `add_nodes()` doesn't update `columnar_total_rows`, causing nodes to lose fields on reload
+2. **Dummy anchor column for embeddings** — `set_embeddings()` requires an existing text column, so every Photo node needed a meaningless `face = "face"` column
+3. **`RETURN n` only returns title** — can't fetch full node properties without listing every field
+
+Kuzu fixes all three: native HNSW vector search (no anchor hack), reliable persistence (directory-based, auto-checkpoint), and standard Cypher `RETURN` behavior.
+
+### What changed
+- `GraphStore` class replaces raw KGLite `KnowledgeGraph` — typed wrapper with Pydantic-aware `create_node()`, `query()`, `connect()`
+- Schema DDL derived from Pydantic models (no hardcoded table definitions)
+- Custom exception hierarchy (`GraphError` → `NodeNotFoundError`, `DuplicateNodeError`, `QueryError`) replaces bare `RuntimeError`
+- pandas removed (was only needed for KGLite's DataFrame API)
+- `save_pack()` removed (Kuzu auto-persists to disk)
+
+### Risks
+Kuzu repo was archived Oct 2025 (Apple acquisition). Frozen at v0.11.3 — no future updates. Acceptable for hackathon timeline. Flutter offline mode will use JSON pack export (not Kuzu on-device).
+
 ## 2026-04-06: Phase 3 — Topic-based memory with occurrence tracking
 
 ### Decision

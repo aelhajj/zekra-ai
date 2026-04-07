@@ -15,9 +15,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import kglite
+import kuzu
 
 from backend.config import settings
+from backend.graph.schema import init_schema
+from backend.graph.store import GraphStore
 from backend.vision import FaceEmbedder
 from backend.vision.search import CONFIDENCE_HIGH, CONFIDENCE_LOW, search_by_vector
 
@@ -47,12 +49,15 @@ def _parse_fgnet_filename(filename: str) -> tuple[str, int]:
 
 
 def main() -> None:
-    pack_path = settings.packs_dir / "zekra.kgl"
-    if not pack_path.exists():
+    db_path = settings.packs_dir / "zekra.kuzu"
+    if not db_path.exists():
         print("Run seed_demo.py first.")
         return
 
-    kg = kglite.load(str(pack_path))
+    db = kuzu.Database(str(db_path))
+    conn = kuzu.Connection(db)
+    init_schema(conn)
+    store = GraphStore(conn)
     embedder = FaceEmbedder()
 
     # --- Test known subjects (younger photos) ---
@@ -67,7 +72,7 @@ def main() -> None:
         "wrong": 0,
         "skipped": 0,
     }
-    known_by_gap = {}  # age_gap → list of (correct, score)
+    known_by_gap: dict[int, list[tuple[bool, float]]] = {}
 
     for subject, person_id in KNOWN.items():
         profile_age = PROFILE_AGES[subject]
@@ -85,7 +90,7 @@ def main() -> None:
                 known_results["skipped"] += 1
                 continue
 
-            candidates = search_by_vector(kg, vec)
+            candidates = search_by_vector(store, vec)
             if not candidates:
                 known_results["no_candidates"] += 1
                 known_by_gap.setdefault(age_gap, []).append((False, 0.0))
@@ -134,7 +139,7 @@ def main() -> None:
                 distractor_results["skipped"] += 1
                 continue
 
-            candidates = search_by_vector(kg, vec)
+            candidates = search_by_vector(store, vec)
             if not candidates:
                 distractor_results["correct_reject"] += 1
                 continue
@@ -174,7 +179,7 @@ def main() -> None:
     # Accuracy by age gap
     if known_by_gap:
         print("\n  Accuracy by age gap:")
-        for gap in sorted(known_by_gap.keys()):
+        for gap in sorted(known_by_gap):
             results = known_by_gap[gap]
             correct = sum(1 for ok, _ in results if ok)
             avg_score = sum(s for _, s in results) / len(results)

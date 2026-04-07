@@ -9,13 +9,17 @@ Usage:
     uv run python scripts/seed_demo.py
 """
 
+import shutil
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import kuzu
+
 from backend.config import settings
-from backend.graph import loader, schema
+from backend.graph.schema import init_schema
+from backend.graph.store import GraphStore
 from backend.models.graph import Memory, Person, Photo
 from backend.vision import FaceEmbedder
 
@@ -76,17 +80,7 @@ def _parse_fgnet_filename(filename: str) -> tuple[str, int]:
     return subject, int(age_str)
 
 
-def _pick_profile_photo(paths: list[Path]) -> tuple[Path, int]:
-    """Pick the most recent (highest age) photo that has a detectable face."""
-    # Sort by age descending — pick the first one that has a detectable face
-    parsed = [(p, _parse_fgnet_filename(p.name)[1]) for p in paths]
-    parsed.sort(key=lambda x: x[1], reverse=True)
-    return parsed[0]  # embedder will verify face detection
-
-
 def main() -> None:
-    from kglite import KnowledgeGraph
-
     if not FGNET_DIR.exists():
         print(f"FG-NET not found at {FGNET_DIR}")
         print(
@@ -94,7 +88,15 @@ def main() -> None:
         )
         return
 
-    kg = KnowledgeGraph()
+    # Fresh DB
+    db_path = settings.packs_dir / "zekra.kuzu"
+    if db_path.exists():
+        shutil.rmtree(db_path)
+    settings.packs_dir.mkdir(parents=True, exist_ok=True)
+    db = kuzu.Database(str(db_path))
+    conn = kuzu.Connection(db)
+    init_schema(conn)
+    store = GraphStore(conn)
     embedder = FaceEmbedder()
 
     # --- People ---
@@ -115,7 +117,7 @@ def main() -> None:
             description="The patient. Retired schoolteacher, loves gardening and cooking.",
         )
     )
-    loader.add_nodes(kg, people, schema.PERSON)
+    store.add_nodes("Person", people)
 
     # --- Memories ---
     memories = [
@@ -144,14 +146,14 @@ def main() -> None:
             people_ids=["p_grandma", "p_ahmad"],
         ),
     ]
-    loader.add_nodes(kg, memories, schema.MEMORY, drop_fields=["people_ids"])
+    store.add_nodes("Memory", memories, drop_fields=["people_ids"])
     for mem in memories:
         for pid in mem.people_ids:
-            loader.add_connections(kg, [(pid, mem.id)], schema.HAS_MEMORY)
-            loader.add_connections(kg, [(mem.id, pid)], schema.SHARED_MEMORY)
+            store.connect("HAS_MEMORY", "Person", pid, "Memory", mem.id)
+            store.connect("SHARED_MEMORY", "Memory", mem.id, "Person", pid)
 
     # --- Profile photos: only the MOST RECENT embeddable photo per person ---
-    all_embeddings: dict[str, list[float]] = {}
+    photo_count = 0
 
     for person_id, info in FAMILY.items():
         subject = info["subject"]
@@ -171,30 +173,16 @@ def main() -> None:
                     label=f"{info['name']} at age {age}",
                     age_era=_age_to_era(age),
                 )
-                loader.add_nodes(
-                    kg,
-                    [photo],
-                    schema.PHOTO,
-                    drop_fields=["person_id"],
-                    extra_columns={"face": "face"},
-                )
-                loader.add_connections(kg, [(person_id, photo_id)], schema.HAS_PHOTO)
-                all_embeddings[photo_id] = vec
+                store.create_node("Photo", photo, drop_fields=["person_id"], extra={"embedding": vec})
+                store.connect("HAS_PHOTO", "Person", person_id, "Photo", photo_id)
+                photo_count += 1
                 print(f"  Profile: {info['name']} → {path.name} (age {age})")
                 break
         else:
             print(f"  WARNING: No embeddable photo for {info['name']}")
 
-    if all_embeddings:
-        kg.set_embeddings("Photo", "face", all_embeddings)
-
-    # --- Save ---
-    pack_path = settings.packs_dir / "zekra.kgl"
-    settings.packs_dir.mkdir(parents=True, exist_ok=True)
-    kg.save(str(pack_path))
-
-    print(f"\nSeed KG saved to {pack_path}")
-    print(f"People: {len(people)}, Profile photos: {len(all_embeddings)}")
+    print(f"\nSeed KG saved to {db_path}")
+    print(f"People: {len(people)}, Profile photos: {photo_count}")
     print("Remaining FG-NET photos are held out for evaluation.")
 
 

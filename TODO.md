@@ -16,7 +16,7 @@
 ## Phase 1: Core Infrastructure
 - [x] Rewrite graph schema for Zekra domain (Person, Photo, Memory, Event, Reminder)
 - [x] Rewrite domain models (Pydantic)
-- [x] Build graph builder for person profiles (JSONL → KGLite)
+- [x] Build graph builder for person profiles (JSONL → Kuzu)
 - [x] Create system prompt for Zekra agent ("warm sharing" tone, never "do you remember?")
 - [x] Implement output validation layer (banned phrase detection, confidence tier enforcement)
 - [x] Tool result sanitization (scrub KG data before agent sees it — inspired by Claude Code layered guardrails)
@@ -25,11 +25,14 @@
 - [x] Context trimming as shared LLM utility (`backend/llm/context.py`)
 - [x] Update API routes — v1 versioned: photo upload, people CRUD, chat + streaming
 - [x] Global error handling (FastAPI exception handler)
+- [x] Migrate KGLite → Kuzu (native HNSW, auto-persistence, no pandas)
+- [x] Custom exception hierarchy (`GraphError` → `NodeNotFoundError`, `DuplicateNodeError`, `QueryError`)
+- [x] `GraphStore` abstraction — typed Pydantic-aware wrapper over Kuzu
 
 ## Phase 2: Face Matching Pipeline
 - [x] Vision module — face detection + alignment (InsightFace SCRFD, bundled with `insightface`)
 - [x] Face embedding — InsightFace ArcFace MobileFaceNet (Python: `insightface`, Flutter: `onnxruntime` package)
-- [x] Store face embeddings in KGLite vector search (workaround: dummy `face` anchor column, see `docs/kglite-issues.md`)
+- [x] Store face embeddings in graph vector search (Kuzu native HNSW)
 - [x] Photo upload → embed → vector search → top candidates (`POST /api/v1/identify`)
 - [x] Gemma 4 reasoning — two LangGraph graphs:
   - [x] Ingest pipeline (`backend/pipelines/ingest.py`) — batch photo upload → embed → auto-assign or Gemma verify, human-in-the-loop via `interrupt_before`

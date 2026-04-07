@@ -4,6 +4,7 @@ Wraps a Kuzu connection and provides typed Pydantic-aware methods
 for node creation, relationships, and queries.
 """
 
+import json
 from collections.abc import Sequence
 from typing import cast
 
@@ -80,8 +81,16 @@ class GraphStore:
         for k, v in data.items():
             if v is None:
                 data[k] = ""
-            elif not isinstance(v, (str, int, float, bool, list)):
-                data[k] = str(v)
+            elif isinstance(v, list) and v and isinstance(v[0], str):
+                data[k] = json.dumps(v)  # list[str] → JSON string (e.g. times)
+            elif isinstance(v, (int, float, bool, str)):
+                pass  # native Kuzu types
+            elif isinstance(v, list):
+                pass  # list[float] for embeddings — keep as-is
+            elif hasattr(v, "isoformat"):
+                data[k] = v.isoformat()  # datetime, date → ISO string
+            else:
+                data[k] = str(v)  # enum, etc.
         return data
 
     def create_node(

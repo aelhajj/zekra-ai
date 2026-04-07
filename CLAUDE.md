@@ -23,7 +23,7 @@ Alzheimer's care app using a Knowledge Graph of people through time + Gemma 4 mu
 - Rule of 3 : if you have to write it 3x, make it a function
 
 ### Key packages
-- **kglite** (0.6.18) — graph DB, Cypher queries, vector search, .kgl persistence
+- **kuzu** (0.11.3) — embedded graph DB, Cypher, native HNSW vector search, auto-persistence
 - **langgraph + langchain** — agentic orchestration, tool definitions
 - **langchain-ollama** — Ollama integration for LLM + embeddings
 - **fastapi** — API layer
@@ -33,10 +33,17 @@ Alzheimer's care app using a Knowledge Graph of people through time + Gemma 4 mu
 ```
 backend/
 ├── config.py              # Settings, env vars
+├── errors.py              # Domain exceptions (GraphError, NodeNotFoundError, etc.)
 ├── models/                # Pydantic domain models (Person, Photo, Memory, etc.)
 ├── data/                  # Graph builder pipeline
-│   └── graph_builder.py   # Person/photo/memory data → KGLite graph
-├── graph/                 # Graph layer (schema, loader, queries)
+│   └── graph_builder.py   # Person/photo/memory data → Kuzu graph
+├── graph/                 # Graph layer
+│   ├── store.py           # GraphStore — typed Kuzu wrapper, Pydantic-aware
+│   └── schema.py          # DDL derived from Pydantic models
+├── memory/                # Memory layer (Phase 3)
+│   ├── decay.py           # Passive freshness tiers
+│   ├── store.py           # store_observation()
+│   └── recall.py          # recall_topic() with frequency-weighted ranking
 ├── agent/                 # LangGraph agent (tools, state, prompts)
 ├── vision/                # Gemma 4 multimodal face matching
 └── api/                   # FastAPI app + routes
