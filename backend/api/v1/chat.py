@@ -44,7 +44,7 @@ async def chat(
 
 
 async def _stream_agent(agent: CompiledStateGraph, message: str) -> AsyncGenerator[str]:
-    """Stream agent events in Vercel AI SDK compatible format."""
+    """Stream agent events as SSE in Vercel AI SDK format (frontend expects this)."""
     async for event in agent.astream_events(
         {"messages": [HumanMessage(content=message)]},
         version="v2",

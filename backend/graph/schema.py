@@ -4,6 +4,7 @@ DDL is generated from model type annotations — no hardcoded table definitions.
 """
 
 import datetime as dt
+import types
 from dataclasses import dataclass
 
 import kuzu
@@ -38,7 +39,7 @@ _TYPE_MAP: dict[type, str] = {
 def _kuzu_type(annotation: type) -> str:
     """Map a Python type annotation to a Kuzu column type."""
     # Unwrap Optional (X | None)
-    if isinstance(annotation, type(int | str)):  # UnionType
+    if isinstance(annotation, types.UnionType):
         args = [a for a in annotation.__args__ if a is not type(None)]
         if args:
             return _kuzu_type(args[0])

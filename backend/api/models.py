@@ -37,7 +37,10 @@ class IdentifyCandidate(BaseModel):
     person_name: str
     photo_id: str
     score: float
-    confidence: str = Field(description="high (>0.7), low (0.4-0.7), or none (<0.4)")
+    confidence: str = Field(
+        description="Confidence tier: 'high' (score > 0.7), 'low' (0.4–0.7), or 'none' (< 0.4)",
+        examples=["high", "low", "none"],
+    )
 
 
 class IdentifyResponse(BaseModel):

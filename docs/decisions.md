@@ -500,3 +500,38 @@ Every major dementia care authority (Alzheimer's Association, NIA, NICE, DAWN Me
 This actually strengthens our pitch: we're not just building tech, we're building **clinically-informed** reminiscence therapy. The KG of people through time is exactly what the literature recommends for structured life review.
 
 Full literature review: `docs/research-literature-review.md`
+
+## 2026-04-07: Synthetic Zekra dialogue via seed + expand + triple-judge
+
+### Decision
+Generate domain-specific care dialogue training data using a seed-expand-judge pipeline instead of relying solely on filtered public therapy datasets.
+
+### Why
+No public Alzheimer's care dialogue dataset exists. The 5 downloaded therapy datasets (140K+ raw) teach generic empathy but lack:
+- Photo identification flows (warm sharing, never testing recognition)
+- Repeated-question tolerance (answer warmly each time, no "I already told you")
+- Medical boundary redirects ("ask Dr. Khaled" not advice)
+- Banned phrase avoidance (34 clinically harmful phrases from `backend/agent/validation.py`)
+- Cultural grounding (Arabic names, Jordanian/Levantine family dynamics)
+
+Fine-tuning on generic therapy alone produces a warm chatbot, not a dementia care companion. Domain-specific examples are the differentiator.
+
+### Pipeline
+1. **Seeds** (~50 hand-crafted English examples) — cover every scenario from `backend/agent/prompts/system.jinja2`
+2. **Multilingual expansion** via Gemini Flash — ~150-200 per language × 10 languages (English, Arabic, Spanish, French, Hindi, Mandarin, Portuguese, Japanese, Korean, Turkish). Cultural adaptation, not translation — local names, food, traditions, family dynamics.
+3. **Triple LLM-as-judge** (Gemini, Claude, third TBD) — each scores clinical safety, warmth/tone, banned phrase avoidance. Majority vote to keep.
+4. **Combine** — ~5K filtered generic therapy + ~2K judged multilingual Zekra = ~7-8K total
+
+### Why multilingual (care dialogue adapter only)
+- Multilingual applies to Adapter 1 (care dialogue) only — Adapter 2 (face verification) is English-only since the system prompt and visual QA are always English
+- Alzheimer's is global — multilingual care dialogue is a direct impact multiplier
+- No public Alzheimer's care dialogue dataset exists in ANY language — this is novel across all 10
+- Gemma 4 is already multilingual; fine-tuning teaches care behavior in each language, not the language itself
+- Gemini + Claude judge reliably across all 10 target languages
+- Strong hackathon differentiator for the "impact" judging criterion
+
+### Why this approach
+- Proven workflow (user's MILA project used seed + LLM generation + triple-judge with good results)
+- Triple-judge catches failure modes any single model would miss
+- Seeds encode clinical expertise; expansion adds volume and variation
+- Cheaper and faster than human annotation at this scale

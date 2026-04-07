@@ -88,11 +88,18 @@
 - [x] Document all datasets with sources, licenses, local paths in `docs/resources.md`
 
 ### Adapter 1: Care dialogue
-- [ ] `scripts/finetune/prepare_dialogue.py` — filter + format care dialogue data:
-  - [ ] Filter for relevant patterns (empathy, patience, validation, cognitive support, repetition tolerance)
-  - [ ] Filter out clinical diagnosis, medication advice, confrontational techniques
-  - [ ] Add banned phrases as negative examples
-  - [ ] Format into Gemma 4 chat template (~5-10K high-quality samples)
+- [x] `scripts/finetune/prepare_dialogue.py` — filter + format generic therapy data:
+  - [x] Loaders for all 5 datasets (Empathetic Dialogues, MentalChat16K, Counseling 3.5K, Synthetic 99K, Chatbot 202)
+  - [x] Filters: banned phrases, clinical content, quality (length, completeness), relevance scoring
+  - [x] Format into ShareGPT JSONL with Zekra system prompt (~5K filtered generic samples)
+- [ ] Zekra-specific multilingual synthetic data (seed + expand + triple-judge):
+  - [ ] Hand-craft ~50 English seed examples covering all system prompt scenarios
+  - [ ] Expand seeds → ~150-200 per language × 10 languages via Gemini Flash
+  - [ ] Languages: English, Arabic, Spanish, French, Hindi, Mandarin, Portuguese, Japanese, Korean, Turkish
+  - [ ] Cultural adaptation per language (local names, traditions, family dynamics — not translation)
+  - [ ] Triple LLM-as-judge (Gemini, Claude, third TBD) — score clinical safety, warmth, banned phrase avoidance
+  - [ ] Majority-vote filter → ~1.5-2K judged multilingual Zekra examples
+- [ ] Combine: ~5K filtered therapy + ~2K judged multilingual Zekra = ~7-8K total, train/val split
 - [ ] Train care dialogue LoRA adapter via Unsloth
 
 ### Adapter 2: Cross-age face verification
@@ -104,8 +111,8 @@
 - [ ] Train face verification LoRA adapter via Unsloth
 
 ### Shared training infrastructure
-- [ ] `scripts/finetune/train.py` — unified Unsloth LoRA training script (configurable for either adapter)
-- [ ] `scripts/finetune/export.py` — export adapter to Ollama/GGUF format
+- [x] `scripts/finetune/train.py` — unified Unsloth LoRA training script (configurable for either adapter)
+- [x] `scripts/finetune/export.py` — export adapter to Ollama/GGUF format + Ollama Modelfile
 - [ ] Test both adapters, document results and limitations
 
 ## Phase 5: Patient Demo App

@@ -10,12 +10,13 @@ Usage::
     data = client.chat_structured([HumanMessage(...)], schema=MyModel)
 """
 
+import json
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import Runnable
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from backend.config import settings
 from backend.llm.factory import make_chat_model
@@ -75,7 +76,7 @@ class LLMClient:
             try:
                 data = salvage_json(content)
                 return schema.model_validate(data)
-            except Exception as exc:
+            except (json.JSONDecodeError, ValueError, ValidationError) as exc:
                 if attempt == max_retries - 1:
                     raise
 

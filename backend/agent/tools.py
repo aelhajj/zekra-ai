@@ -22,7 +22,7 @@ def _safe_str(result: object) -> str:
     """Convert a query result to string, handling edge cases."""
     try:
         return str(result)
-    except Exception:
+    except (TypeError, ValueError):
         return "Error converting result to string"
 
 
@@ -229,7 +229,7 @@ def make_tools(store: GraphStore) -> list:
 
             contexts = get_candidate_context(store, candidates)
             return "\n---\n".join(ctx.to_prompt_str() for ctx in contexts)
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError) as e:
             logger.warning("identify_person failed: %s", e)
             return f"Face matching failed: {e}. Try uploading the photo again."
 

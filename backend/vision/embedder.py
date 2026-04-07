@@ -29,7 +29,7 @@ def _load_bgr(image_path: str) -> "np.ndarray | None":
             pil = Image.open(image_path).convert("RGB")
             img = np.array(pil)[:, :, ::-1]  # RGB → BGR
         return img
-    except Exception as e:
+    except (OSError, Image.UnidentifiedImageError, ValueError) as e:
         logger.error("Failed to load image %s: %s", image_path, e)
         return None
 
@@ -73,7 +73,7 @@ class FaceEmbedder:
             pil = Image.open(BytesIO(data)).convert("RGB")
             img = np.array(pil)[:, :, ::-1]  # RGB → BGR
             return self._embed_bgr(img, source="<bytes>")
-        except Exception as e:
+        except (OSError, Image.UnidentifiedImageError, ValueError) as e:
             logger.error("Failed to load image from bytes: %s", e)
             return None
 
