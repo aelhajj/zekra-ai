@@ -28,3 +28,11 @@ def make_chat_model(config: ModelConfig, backend: Backend) -> BaseChatModel:
             if config.provider:
                 kwargs["provider"] = config.provider
             return ChatHuggingFace(**kwargs)
+
+        case Backend.GENAI:
+            from langchain_google_genai import ChatGoogleGenerativeAI
+
+            return ChatGoogleGenerativeAI(
+                model=config.genai_model or "gemini-2.0-flash",
+                max_retries=8,
+            )

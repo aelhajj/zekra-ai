@@ -3,6 +3,7 @@
 import json
 import logging
 
+from google.api_core.exceptions import ResourceExhausted, ServiceUnavailable
 from pydantic import ValidationError
 from tenacity import (
     before_sleep_log,
@@ -19,8 +20,9 @@ def is_retryable(exc: BaseException) -> bool:
     """Determine if an exception should trigger a retry."""
     if isinstance(exc, (json.JSONDecodeError, ValidationError)):
         return True
-    # Ollama connection/server errors
     if isinstance(exc, ConnectionError | TimeoutError):
+        return True
+    if isinstance(exc, ResourceExhausted | ServiceUnavailable):
         return True
     return False
 

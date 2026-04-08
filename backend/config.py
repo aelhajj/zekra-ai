@@ -16,8 +16,9 @@ class Settings(BaseSettings):
     # Embeddings
     embedding_model: str = "embeddinggemma"
 
-    # API keys (only needed for HF backend)
+    # API keys (only needed for remote backends)
     huggingface_api_key: str = ""
+    google_api_key: str = ""
 
     # Paths
     packs_dir: Path = Path("packs")

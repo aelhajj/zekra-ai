@@ -15,6 +15,7 @@ from enum import StrEnum
 class Backend(StrEnum):
     OLLAMA = "ollama"
     HF = "huggingface"
+    GENAI = "genai"
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class ModelConfig:
 
     ollama_tag: str
     hf_repo: str
+    genai_model: str | None = None  # Google GenAI model name
     supports_vision: bool = False
     provider: str | None = None  # HF inference provider
     max_tokens: int = 4096
@@ -41,14 +43,23 @@ GEMMA4_E4B = ModelConfig(
 )
 
 
+GEMINI_FLASH = ModelConfig(
+    ollama_tag="",
+    hf_repo="",
+    genai_model="gemini-2.0-flash",
+)
+
+
 class ModelName(StrEnum):
     GEMMA4_E2B = "gemma4-e2b"
     GEMMA4_E4B = "gemma4-e4b"
+    GEMINI_FLASH = "gemini-flash"
 
 
 CONFIGS: dict[ModelName, ModelConfig] = {
     ModelName.GEMMA4_E2B: GEMMA4_E2B,
     ModelName.GEMMA4_E4B: GEMMA4_E4B,
+    ModelName.GEMINI_FLASH: GEMINI_FLASH,
 }
 
 

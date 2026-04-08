@@ -19,6 +19,7 @@ dependencies = [
     "insightface>=0.7.3",
     "onnxruntime>=1.24.4",
     "kuzu>=0.11.3",
+    "langchain-google-genai>=2.1",
 ]
 
 [dependency-groups]
