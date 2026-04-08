@@ -137,12 +137,21 @@
 - [ ] `flutter_gemma` (Gemma 4 E2B via LiteRT) replaces Ollama — always on-device
 - [ ] Simple Dart agent loop — tool calling parser (~100 lines), replaces LangGraph
 
-## Phase 8: Stretch — Wearable (if time permits)
+## Phase 8: Voice Output — Familiar-Voice TTS (Google Chirp 3)
+> Narratives spoken aloud in a caregiver/family member's cloned voice. Research-backed: familiar voices work even in advanced dementia.
+- [ ] Request Chirp 3 Instant Custom Voice allow-list access (Google Cloud)
+- [ ] Caregiver voice recording flow — 10-sec clip + consent statement in dashboard
+- [ ] Chirp 3 integration — voice cloning key generation + storage in `.zekra` pack
+- [ ] Patient app: Gemma narrative → Chirp 3 TTS → audio playback in cloned voice
+- [ ] Offline fallback: Android built-in Google TTS (generic voice)
+- [ ] Daily push notification — gentle prompt to open app ("Good morning! Would you like to see who's visiting today?")
+
+## Phase 9: Stretch — Wearable (if time permits)
 - [ ] Flutter wearable target — Android-based smart glasses or BLE companion device
 - [ ] Bluetooth camera → phone inference flow
 - [ ] Note: LiteRT track and Cactus track are mutually exclusive — pick one at submission
 
-## Phase 9: Submission (deadline: May 18, 2026)
+## Phase 10: Submission (deadline: May 18, 2026)
 - [ ] Record 3-min demo video (YouTube)
 - [ ] Write Kaggle writeup (max 1,500 words)
 - [ ] Deploy live demo (publicly accessible, no login)

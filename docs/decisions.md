@@ -2,86 +2,128 @@
 
 Decisions made during development, with reasoning. Used as source material for the Kaggle writeup.
 
-## 2026-04-06: KGLite → Kuzu migration
+## 2026-04-03: Original Technology Choices
 
-### Decision
-Replaced KGLite (0.6.18) with Kuzu (0.11.3) as the embedded graph database.
+### Why Graph RAG over pure RAG?
+Alzheimer's care data is inherently relational: people → photos (across ages) → shared memories → events → other people. A vector-only approach retrieves relevant text but misses the structural relationships. Graph RAG lets us answer "who is this person and what do we share?" by traversing the graph.
 
-### Why
-KGLite had multiple data-corruption bugs that were blocking development:
-1. **Double-save field loss** — `save()` enables columnar storage; subsequent `add_nodes()` doesn't update `columnar_total_rows`, causing nodes to lose fields on reload
-2. **Dummy anchor column for embeddings** — `set_embeddings()` requires an existing text column, so every Photo node needed a meaningless `face = "face"` column
-3. **`RETURN n` only returns title** — can't fetch full node properties without listing every field
+### Why KGLite over Kuzu / Neo4j?
+- **Kuzu**: Acquired by Apple Oct 2025, repo archived. Excellent tech but frozen at v0.11.3. Vector extension was flaky in testing.
+- **Neo4j**: Client-server architecture, JVM dependency, overkill for an embedded use case. 
+- **KGLite**: Embedded (in-process), Cypher support, native vector search, `.kgl` file persistence (perfect for country packs), actively maintained, tested on legal knowledge graphs. MIT licensed, Rust core.
 
-Kuzu fixes all three: native HNSW vector search (no anchor hack), reliable persistence (directory-based, auto-checkpoint), and standard Cypher `RETURN` behavior.
+### Why LangGraph over Haystack?
+Haystack excels at pipeline ingestion (extract → process → output). Our app needs an agentic loop — Gemma decides which tools to call based on the query, reasons about results, calls more tools. LangGraph handles this natively.
 
-### What changed
-- `GraphStore` class replaces raw KGLite `KnowledgeGraph` — typed wrapper with Pydantic-aware `create_node()`, `query()`, `connect()`
-- Schema DDL derived from Pydantic models (no hardcoded table definitions)
-- Custom exception hierarchy (`GraphError` → `NodeNotFoundError`, `DuplicateNodeError`, `QueryError`) replaces bare `RuntimeError`
-- pandas removed (was only needed for KGLite's DataFrame API)
-- `save_pack()` removed (Kuzu auto-persists to disk)
+### Why Ollama?
+- Qualifies for the Ollama special track ($10K)
+- Clean REST API — web app calls localhost
+- One command setup: `ollama run gemma4:e2b`
+- Uses llama.cpp under the hood — proven inference
 
-### Risks
-Kuzu repo was archived Oct 2025 (Apple acquisition). Frozen at v0.11.3 — no future updates. Acceptable for hackathon timeline. Flutter offline mode will use JSON pack export (not Kuzu on-device).
+### Why Gemma 4 E2B specifically?
+- 2.3B active params, <1.5GB RAM — fits on cheap devices via LiteRT
+- Native function calling — trained in, not prompt-hacked
+- Multimodal: vision (document photos) + audio (speech input)
+- 140+ languages, 128K context
+- Apache 2.0 license
 
-## 2026-04-06: Phase 3 — Topic-based memory with occurrence tracking
+### How E2B fits in 1.5GB — Per-Layer Embeddings (PLE)
+E2B has 5.1B total params but only 2.3B are "active" during inference. The trick is Per-Layer Embeddings (PLE) — a parallel, lower-dimensional conditioning pathway that gives each decoder layer token-specific info without bloating the main residual stream. Combined with Shared KV Cache (reusing K-V projections across layers) and int4 quantization, LiteRT-LM can memory-map PLE embeddings per-layer so the full 5.1B never loads into RAM at once.
 
-### Decision
-Memory entries are individual observation nodes grouped by `topic` slug (e.g. `keys_location`). Each observation is its own KGLite node — no updates, only appends. Recall aggregates by content, counts occurrences, and ranks by `score = count * recency_factor`.
+Multimodal caveat: for image/audio inputs, PLE falls back to neutral signals (pad token ID) since soft tokens have no real token IDs. Document photo features may be slightly less optimized through the PLE pathway.
 
-### Why topic-based with occurrence tracking
-- Patients repeat routines: "keys on the counter" 12x, "keys on the table" 2x. When the current location fails, the system suggests **frequency-ranked alternatives**, not just "last known"
-- One-off anomalies (e.g. "keys in the fridge") naturally sort to the bottom — low count, old timestamp
-- Append-only is simpler than update-in-place and provides audit trail
+Source: https://huggingface.co/blog/gemma4#per-layer-embeddings-ple
 
-### Memory decay — passive, not destructive
-- Categories: `volatile` (<24h), `slow_decay` (<7d), `permanent`, `event` (expires after date)
-- Freshness tiers (`fresh`/`hedge`/`stale`) evaluated at query time — **nothing is ever deleted**
-- Matches clinical safety philosophy: never silently lose patient information
+### Gemma 4 E2B capabilities confirmed (from HF blog)
+- **Audio input works on E2B** — speech-to-text, audio QA. Refugees could speak their question. Trained on speech only, not music/non-speech sounds.
+- **Document photo reading** — OCR/document understanding works. OmniDocBench: 0.290 edit distance. MMMU Pro: 44.2%.
+- **Long context degrades** — 128K supported but only 19.1% on needle-in-haystack. Our 8K token trimming in the agent loop is correct. Don't stuff full graph context.
+- **Multilingual** — 67.4% on MMMLU. Need to test specifically with Arabic, Farsi, Pashto, Tigrinya.
+- **Function calling format** — two formats in the wild: `call:func{param:value}` (simple) and `<|tool_call>call:func{param:<|"|>value<|"|>}<tool_call|>` (special tokens). Our parser handles both.
+- **Fine-tuning via Unsloth** — UI-based, one command: `unsloth studio`. Supports E2B directly.
+- **Alternative runtimes**: llama.cpp GGUF (`ggml-org/gemma-4-E2B-it-GGUF`), ONNX for transformers.js (`onnx-community/gemma-4-E2B-it-ONNX`), MLX for Apple Silicon.
 
-### Medication tracking — standalone nodes
-- `MedSchedule` (prescription) and `MedLog` (confirmation) are standalone nodes, not linked to Person
-- Single-patient app — all meds belong to the patient by definition
-- `MED_LOG_FOR` relationship links each confirmation to its schedule
-- `check_meds` tool diffs today's schedule vs confirmed logs
+Source: https://huggingface.co/blog/gemma4
 
-### Agent tools — `note` and `lookup`, not `remember` and `recall`
-- Short names reduce tokens per tool call
-- Avoids "memory" metaphor that could confuse the LLM in a clinical memory-care context
-- `note` stores silently (agent never announces it), `lookup` retrieves with frequency ranking
-- `today_summary` aggregates pending meds + events + reminders — used for proactive greeting
+### Why offline-first?
+Alzheimer's patients often live in care facilities or homes with unreliable internet. The app must work without connectivity. Also critical for privacy — patient photos and medical data should stay local, not sent to cloud APIs.
 
-## 2026-04-06: Flutter replaces PWA for patient runtime
+## 2026-04-04: Mobile & Offline Architecture
 
-### Decision
-The offline patient app will be built in Flutter, not as a PWA. The `runtime/` TypeScript directory (vanilla JS agent loop for PWA) is superseded but left in place.
+### Two deployment modes: Hub + Offline PWA
 
-### Why Flutter over PWA
-- Past Gemma hackathon winners (Gemma 3n Impact Challenge) used Flutter + `flutter_gemma` + MediaPipe — Google's own ecosystem, judges are familiar with it
-- iOS standalone PWA has a longstanding WebKit bug where `getUserMedia` silently fails — critical for an app whose core feature is camera-based face recognition
-- `flutter_gemma` runs Gemma 4 E2B via LiteRT natively on iOS + Android — more reliable than WebGPU (still behind a flag on iOS Safari as of 2026)
-- Flutter compiles to iOS, Android, macOS, Windows, Linux — one codebase for phone + wearable targets
-- Wearable integration (BLE, camera) is native in Flutter; browser APIs are shimmed and unreliable
+After extensive research into on-device inference options, we settled on two clean deployment modes:
 
-### Why not rewrite now
-Flutter is Phase 4+. Python backend is the current focus. The TypeScript `runtime/` is kept in case the PWA path is needed as a fallback, but it is not the primary plan.
+**Hub mode (Python backend):**
+- One device runs Ollama + FastAPI + LangGraph + KGLite
+- Other devices connect via browser over local WiFi — no internet required
+- Works on ANY phone/tablet with a browser
+- Target scenario: care facility, family home
 
-### Two-phase build approach
-1. **Online first (hub mode)**: Flutter calls FastAPI over local WiFi. KGLite stays on the server. Lets us build and test the full pipeline end-to-end before dealing with offline complexity.
-2. **Offline second**: Python exports KG to an encrypted `.zekra` JSON pack. Flutter loads it locally. Cosine similarity in Dart replaces KGLite vector search (at 50-100 person scale, in-memory cosine sim is trivially fast). `flutter_gemma` replaces Ollama. No server needed.
+**Offline mode (new TypeScript runtime, PWA):**
+- Progressive Web App runs entirely in the browser
+- Google's MediaPipe (`@mediapipe/tasks-genai`) runs Gemma 4 E2B via WebGPU
+- Vanilla JS/TS agent loop — no LangGraph, no LangChain
+- Kuzu-WASM (`@kuzu/kuzu-wasm`) for in-browser graph DB — real Cypher queries, multi-hop traversals
+- User downloads model + data pack once on WiFi, then fully offline
+- Requires Android 12+ (Chrome) or iPhone 12+ (iOS 26 with WebGPU)
 
-### What stays the same
-- FastAPI routes — unchanged, Flutter calls the same endpoints in hub mode
-- ArcFace MobileFaceNet ONNX — same model, same embeddings; `onnxruntime` has an official Flutter package
-- MediaPipe face detection — MediaPipe has Flutter support
-- Cosine similarity top-3 → Gemma 4 reasoning — same two-stage pipeline
-- Caregiver dashboard — React frontend + FastAPI backend, unchanged
+### Why MediaPipe over WebLLM?
+- MediaPipe is Google's own framework — matters for a Google-sponsored hackathon
+- `@mediapipe/tasks-genai` is the official web path for LiteRT-LM models
+- Gemma 4 E2B web model (`gemma-4-E2B-it-web.task`) is published and ready
+- WebLLM (MLC) works but is a third-party project
 
-### Role of each directory
-- `backend/` + `frontend/` — caregiver dashboard (Python/React), online only, used by professionals
-- `flutter/` (to be created) — patient app, offline-first, runs on phone + wearable
-- `runtime/` — original PWA TypeScript runtime, superseded, kept as fallback reference
+### Why no built-in function calling API in browser?
+MediaPipe's web JS API only exposes `generateResponse(prompt) → string`. No built-in function calling helper. But Gemma 4 has **native function calling** — it's trained to output function call JSON. We parse it manually in JS and execute tools. This is a ~100-line agent loop, not a limitation.
+
+LiteRT-LM's native Kotlin/C++/Python SDKs DO have built-in tool use APIs. The web JS path just lacks the convenience wrapper.
+
+### Why not LangGraph.js for the offline runtime?
+- LangGraph.js pulls in all of LangChain as a dependency — heavy for a PWA
+- Not a Google library
+- The agent loop is simple enough without it (~100 lines)
+- Keeps the PWA bundle small for offline download
+
+### Why not a native Android app (Kotlin)?
+We considered LiteRT-LM's Kotlin SDK (which has native tool calling). But:
+- A PWA works on both Android AND iPhone, no app store needed
+- User opens a URL — no installation, no permissions (important for elderly users)
+- Same codebase for both platforms
+- Kotlin would be a separate codebase to maintain
+
+### Why not Python on Android?
+Chaquopy and BeeWare can run Python on Android, but Pydantic v2 uses a Rust core (`pydantic-core`) that won't cross-compile for Android with current tooling. LangChain depends on Pydantic v2. Dead end for now.
+See: https://github.com/beeware/briefcase/issues/1544
+
+### Device compatibility for offline mode
+- **Android 12+** (2021~) with Qualcomm or ARM GPU — Chrome WebGPU enabled since Chrome 121
+- **iPhone 12+** (2020~) with iOS 26 — Safari ships WebGPU by default
+- **Older devices** — hub mode only (still full functionality via another device)
+
+### Why Kuzu-WASM for the browser graph DB?
+Multi-hop queries and deep node traversals are essential — "who is this person and what memories do we share?" requires traversing Person → Photos → Memories → Events → related People. A JSON bundle with array filtering can't do this cleanly. Kuzu-WASM gives us real Cypher in the browser.
+
+- Same Cypher query language as KGLite — tools port directly
+- Frozen at v0.11.3 (Apple acquired Kuzu Oct 2025) but stable and Apache 2.0
+- Someone already built in-browser Graph RAG with Kuzu-WASM: https://blog.kuzudb.com/post/kuzu-wasm-rag/
+- Proven on Hacker News: https://news.ycombinator.com/item?id=43321523
+
+Data flow: Python builds graph in KGLite → exports to CSV → PWA loads CSV into Kuzu-WASM at startup.
+
+### Two runtimes, one data pipeline
+Python stays for build-time: graph builder, data management. The TypeScript runtime is for the offline PWA only. Same data, two ways to serve it:
+```
+Build time (Python):
+  Caregiver data entry → graph_builder → KGLite → export to CSV
+
+Hub mode (Python, serves other devices):
+  FastAPI → LangGraph → KGLite → Ollama
+
+Offline mode (TypeScript, in browser):
+  PWA → MediaPipe (Gemma 4 WebGPU) → vanilla agent loop → Kuzu-WASM
+```
 
 ## 2026-04-05: Project Pivot — Zekra (Alzheimer's Care)
 
@@ -100,45 +142,6 @@ Competition rules require Gemma 4 as the core model. Gemma 4 E2B has multimodal 
 
 ### Memory layer
 Practical daily memory: where did I put my keys, when is my doctor appointment, what medication do I take. Stored as simple notes in the KG, retrievable by the agent. Reminders can be tied to person profiles ("appointment with Dr. Sarah at 3pm" shows Dr. Sarah's photo).
-
-## 2026-04-06: MediaPipe as the Unified SDK
-
-### Discovery
-MediaPipe provides multiple solutions relevant to Zekra, all working in the browser via JS:
-
-| Solution | Role in Zekra | Web support |
-|----------|--------------|-------------|
-| **LLM Inference API** | Runs Gemma 4 E2B on-device via LiteRT | Yes |
-| **Face Detection** | Finds + crops faces from camera/photos | Yes |
-| **Face Landmark Detection** | 468 landmarks for face alignment before embedding | Yes |
-| **Image Embedding** | General image embeddings (MobileNet V3) | Yes |
-| **Language Detection** | Detect patient's language for multilingual support | Yes |
-| **Text Embedding** | Text vectors for semantic search in KG | Yes |
-
-### MediaPipe Image Embedding is NOT enough for face recognition
-MediaPipe's Image Embedding uses MobileNet V3 trained on ImageNet — general-purpose, not identity-specific. It cannot reliably distinguish Person A from Person B across ages. ArcFace MobileFaceNet (512-dim, >99.5% LFW) remains necessary for face identity embeddings.
-
-### Final PWA pipeline — mostly Google
-```
-Google (MediaPipe):
-  Face Detection      → find face bounding box
-  Face Landmarks      → 468 keypoints for alignment
-  LLM Inference       → Gemma 4 E2B reasoning + narrative (via LiteRT)
-  Language Detection   → detect patient language for multilingual support
-
-Non-Google (ArcFace):
-  MobileFaceNet ONNX  → 512-dim identity embedding (~12.5 MB, via onnxruntime-web)
-
-Graph DB:
-  Kuzu-WASM           → Cypher queries, vector search for face matching
-```
-
-One non-Google component (ArcFace) — validated by past hackathon winners who routinely combined Gemma with specialized models.
-
-Sources:
-- MediaPipe solutions guide: https://ai.google.dev/edge/mediapipe/solutions/guide
-- MediaPipe Image Embedder: https://ai.google.dev/edge/mediapipe/solutions/vision/image_embedder
-- MediaPipe Face Detection web guide: https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector/web_js
 
 ## 2026-04-05: Fine-tuning Data Strategy
 
@@ -313,129 +316,6 @@ Matching faces across decades (child → elderly) is hard even for ArcFace. Know
 ### How Google Photos / Apple Photos work (for reference)
 Same pipeline pattern: detect → align → embed (CNN → 128-512 dim vector) → cluster by similarity. They benefit from hundreds of intermediate photos bridging age gaps. Zekra has fewer photos per person, making the Gemma 4 reasoning step more important.
 
-## 2026-04-03: Original Technology Choices
-
-### Why Graph RAG over pure RAG?
-Alzheimer's care data is inherently relational: people → photos (across ages) → shared memories → events → other people. A vector-only approach retrieves relevant text but misses the structural relationships. Graph RAG lets us answer "who is this person and what do we share?" by traversing the graph.
-
-### Why KGLite over Kuzu / Neo4j?
-- **Kuzu**: Acquired by Apple Oct 2025, repo archived. Excellent tech but frozen at v0.11.3. Vector extension was flaky in testing.
-- **Neo4j**: Client-server architecture, JVM dependency, overkill for an embedded use case. 
-- **KGLite**: Embedded (in-process), Cypher support, native vector search, `.kgl` file persistence (perfect for country packs), actively maintained, tested on legal knowledge graphs. MIT licensed, Rust core.
-
-### Why LangGraph over Haystack?
-Haystack excels at pipeline ingestion (extract → process → output). Our app needs an agentic loop — Gemma decides which tools to call based on the query, reasons about results, calls more tools. LangGraph handles this natively.
-
-### Why Ollama?
-- Qualifies for the Ollama special track ($10K)
-- Clean REST API — web app calls localhost
-- One command setup: `ollama run gemma4:e2b`
-- Uses llama.cpp under the hood — proven inference
-
-### Why Gemma 4 E2B specifically?
-- 2.3B active params, <1.5GB RAM — fits on cheap devices via LiteRT
-- Native function calling — trained in, not prompt-hacked
-- Multimodal: vision (document photos) + audio (speech input)
-- 140+ languages, 128K context
-- Apache 2.0 license
-
-### How E2B fits in 1.5GB — Per-Layer Embeddings (PLE)
-E2B has 5.1B total params but only 2.3B are "active" during inference. The trick is Per-Layer Embeddings (PLE) — a parallel, lower-dimensional conditioning pathway that gives each decoder layer token-specific info without bloating the main residual stream. Combined with Shared KV Cache (reusing K-V projections across layers) and int4 quantization, LiteRT-LM can memory-map PLE embeddings per-layer so the full 5.1B never loads into RAM at once.
-
-Multimodal caveat: for image/audio inputs, PLE falls back to neutral signals (pad token ID) since soft tokens have no real token IDs. Document photo features may be slightly less optimized through the PLE pathway.
-
-Source: https://huggingface.co/blog/gemma4#per-layer-embeddings-ple
-
-### Gemma 4 E2B capabilities confirmed (from HF blog)
-- **Audio input works on E2B** — speech-to-text, audio QA. Refugees could speak their question. Trained on speech only, not music/non-speech sounds.
-- **Document photo reading** — OCR/document understanding works. OmniDocBench: 0.290 edit distance. MMMU Pro: 44.2%.
-- **Long context degrades** — 128K supported but only 19.1% on needle-in-haystack. Our 8K token trimming in the agent loop is correct. Don't stuff full graph context.
-- **Multilingual** — 67.4% on MMMLU. Need to test specifically with Arabic, Farsi, Pashto, Tigrinya.
-- **Function calling format** — two formats in the wild: `call:func{param:value}` (simple) and `<|tool_call>call:func{param:<|"|>value<|"|>}<tool_call|>` (special tokens). Our parser handles both.
-- **Fine-tuning via Unsloth** — UI-based, one command: `unsloth studio`. Supports E2B directly.
-- **Alternative runtimes**: llama.cpp GGUF (`ggml-org/gemma-4-E2B-it-GGUF`), ONNX for transformers.js (`onnx-community/gemma-4-E2B-it-ONNX`), MLX for Apple Silicon.
-
-Source: https://huggingface.co/blog/gemma4
-
-### Why offline-first?
-Alzheimer's patients often live in care facilities or homes with unreliable internet. The app must work without connectivity. Also critical for privacy — patient photos and medical data should stay local, not sent to cloud APIs.
-
-## 2026-04-04: Mobile & Offline Architecture
-
-### Two deployment modes: Hub + Offline PWA
-
-After extensive research into on-device inference options, we settled on two clean deployment modes:
-
-**Hub mode (Python backend):**
-- One device runs Ollama + FastAPI + LangGraph + KGLite
-- Other devices connect via browser over local WiFi — no internet required
-- Works on ANY phone/tablet with a browser
-- Target scenario: care facility, family home
-
-**Offline mode (new TypeScript runtime, PWA):**
-- Progressive Web App runs entirely in the browser
-- Google's MediaPipe (`@mediapipe/tasks-genai`) runs Gemma 4 E2B via WebGPU
-- Vanilla JS/TS agent loop — no LangGraph, no LangChain
-- Kuzu-WASM (`@kuzu/kuzu-wasm`) for in-browser graph DB — real Cypher queries, multi-hop traversals
-- User downloads model + data pack once on WiFi, then fully offline
-- Requires Android 12+ (Chrome) or iPhone 12+ (iOS 26 with WebGPU)
-
-### Why MediaPipe over WebLLM?
-- MediaPipe is Google's own framework — matters for a Google-sponsored hackathon
-- `@mediapipe/tasks-genai` is the official web path for LiteRT-LM models
-- Gemma 4 E2B web model (`gemma-4-E2B-it-web.task`) is published and ready
-- WebLLM (MLC) works but is a third-party project
-
-### Why no built-in function calling API in browser?
-MediaPipe's web JS API only exposes `generateResponse(prompt) → string`. No built-in function calling helper. But Gemma 4 has **native function calling** — it's trained to output function call JSON. We parse it manually in JS and execute tools. This is a ~100-line agent loop, not a limitation.
-
-LiteRT-LM's native Kotlin/C++/Python SDKs DO have built-in tool use APIs. The web JS path just lacks the convenience wrapper.
-
-### Why not LangGraph.js for the offline runtime?
-- LangGraph.js pulls in all of LangChain as a dependency — heavy for a PWA
-- Not a Google library
-- The agent loop is simple enough without it (~100 lines)
-- Keeps the PWA bundle small for offline download
-
-### Why not a native Android app (Kotlin)?
-We considered LiteRT-LM's Kotlin SDK (which has native tool calling). But:
-- A PWA works on both Android AND iPhone, no app store needed
-- User opens a URL — no installation, no permissions (important for elderly users)
-- Same codebase for both platforms
-- Kotlin would be a separate codebase to maintain
-
-### Why not Python on Android?
-Chaquopy and BeeWare can run Python on Android, but Pydantic v2 uses a Rust core (`pydantic-core`) that won't cross-compile for Android with current tooling. LangChain depends on Pydantic v2. Dead end for now.
-See: https://github.com/beeware/briefcase/issues/1544
-
-### Device compatibility for offline mode
-- **Android 12+** (2021~) with Qualcomm or ARM GPU — Chrome WebGPU enabled since Chrome 121
-- **iPhone 12+** (2020~) with iOS 26 — Safari ships WebGPU by default
-- **Older devices** — hub mode only (still full functionality via another device)
-
-### Why Kuzu-WASM for the browser graph DB?
-Multi-hop queries and deep node traversals are essential — "who is this person and what memories do we share?" requires traversing Person → Photos → Memories → Events → related People. A JSON bundle with array filtering can't do this cleanly. Kuzu-WASM gives us real Cypher in the browser.
-
-- Same Cypher query language as KGLite — tools port directly
-- Frozen at v0.11.3 (Apple acquired Kuzu Oct 2025) but stable and Apache 2.0
-- Someone already built in-browser Graph RAG with Kuzu-WASM: https://blog.kuzudb.com/post/kuzu-wasm-rag/
-- Proven on Hacker News: https://news.ycombinator.com/item?id=43321523
-
-Data flow: Python builds graph in KGLite → exports to CSV → PWA loads CSV into Kuzu-WASM at startup.
-
-### Two runtimes, one data pipeline
-Python stays for build-time: graph builder, data management. The TypeScript runtime is for the offline PWA only. Same data, two ways to serve it:
-```
-Build time (Python):
-  Caregiver data entry → graph_builder → KGLite → export to CSV
-
-Hub mode (Python, serves other devices):
-  FastAPI → LangGraph → KGLite → Ollama
-
-Offline mode (TypeScript, in browser):
-  PWA → MediaPipe (Gemma 4 WebGPU) → vanilla agent loop → Kuzu-WASM
-```
-
 ## 2026-04-05: Graph Schema Design (Zekra)
 
 ### Node types
@@ -501,6 +381,126 @@ This actually strengthens our pitch: we're not just building tech, we're buildin
 
 Full literature review: `docs/research-literature-review.md`
 
+## 2026-04-06: KGLite → Kuzu migration
+
+### Decision
+Replaced KGLite (0.6.18) with Kuzu (0.11.3) as the embedded graph database.
+
+### Why
+KGLite had multiple data-corruption bugs that were blocking development:
+1. **Double-save field loss** — `save()` enables columnar storage; subsequent `add_nodes()` doesn't update `columnar_total_rows`, causing nodes to lose fields on reload
+2. **Dummy anchor column for embeddings** — `set_embeddings()` requires an existing text column, so every Photo node needed a meaningless `face = "face"` column
+3. **`RETURN n` only returns title** — can't fetch full node properties without listing every field
+
+Kuzu fixes all three: native HNSW vector search (no anchor hack), reliable persistence (directory-based, auto-checkpoint), and standard Cypher `RETURN` behavior.
+
+### What changed
+- `GraphStore` class replaces raw KGLite `KnowledgeGraph` — typed wrapper with Pydantic-aware `create_node()`, `query()`, `connect()`
+- Schema DDL derived from Pydantic models (no hardcoded table definitions)
+- Custom exception hierarchy (`GraphError` → `NodeNotFoundError`, `DuplicateNodeError`, `QueryError`) replaces bare `RuntimeError`
+- pandas removed (was only needed for KGLite's DataFrame API)
+- `save_pack()` removed (Kuzu auto-persists to disk)
+
+### Risks
+Kuzu repo was archived Oct 2025 (Apple acquisition). Frozen at v0.11.3 — no future updates. Acceptable for hackathon timeline. Flutter offline mode will use JSON pack export (not Kuzu on-device).
+
+## 2026-04-06: Phase 3 — Topic-based memory with occurrence tracking
+
+### Decision
+Memory entries are individual observation nodes grouped by `topic` slug (e.g. `keys_location`). Each observation is its own KGLite node — no updates, only appends. Recall aggregates by content, counts occurrences, and ranks by `score = count * recency_factor`.
+
+### Why topic-based with occurrence tracking
+- Patients repeat routines: "keys on the counter" 12x, "keys on the table" 2x. When the current location fails, the system suggests **frequency-ranked alternatives**, not just "last known"
+- One-off anomalies (e.g. "keys in the fridge") naturally sort to the bottom — low count, old timestamp
+- Append-only is simpler than update-in-place and provides audit trail
+
+### Memory decay — passive, not destructive
+- Categories: `volatile` (<24h), `slow_decay` (<7d), `permanent`, `event` (expires after date)
+- Freshness tiers (`fresh`/`hedge`/`stale`) evaluated at query time — **nothing is ever deleted**
+- Matches clinical safety philosophy: never silently lose patient information
+
+### Medication tracking — standalone nodes
+- `MedSchedule` (prescription) and `MedLog` (confirmation) are standalone nodes, not linked to Person
+- Single-patient app — all meds belong to the patient by definition
+- `MED_LOG_FOR` relationship links each confirmation to its schedule
+- `check_meds` tool diffs today's schedule vs confirmed logs
+
+### Agent tools — `note` and `lookup`, not `remember` and `recall`
+- Short names reduce tokens per tool call
+- Avoids "memory" metaphor that could confuse the LLM in a clinical memory-care context
+- `note` stores silently (agent never announces it), `lookup` retrieves with frequency ranking
+- `today_summary` aggregates pending meds + events + reminders — used for proactive greeting
+
+## 2026-04-06: Flutter replaces PWA for patient runtime
+
+### Decision
+The offline patient app will be built in Flutter, not as a PWA. The `runtime/` TypeScript directory (vanilla JS agent loop for PWA) is superseded but left in place.
+
+### Why Flutter over PWA
+- Past Gemma hackathon winners (Gemma 3n Impact Challenge) used Flutter + `flutter_gemma` + MediaPipe — Google's own ecosystem, judges are familiar with it
+- iOS standalone PWA has a longstanding WebKit bug where `getUserMedia` silently fails — critical for an app whose core feature is camera-based face recognition
+- `flutter_gemma` runs Gemma 4 E2B via LiteRT natively on iOS + Android — more reliable than WebGPU (still behind a flag on iOS Safari as of 2026)
+- Flutter compiles to iOS, Android, macOS, Windows, Linux — one codebase for phone + wearable targets
+- Wearable integration (BLE, camera) is native in Flutter; browser APIs are shimmed and unreliable
+
+### Why not rewrite now
+Flutter is Phase 4+. Python backend is the current focus. The TypeScript `runtime/` is kept in case the PWA path is needed as a fallback, but it is not the primary plan.
+
+### Two-phase build approach
+1. **Online first (hub mode)**: Flutter calls FastAPI over local WiFi. KGLite stays on the server. Lets us build and test the full pipeline end-to-end before dealing with offline complexity.
+2. **Offline second**: Python exports KG to an encrypted `.zekra` JSON pack. Flutter loads it locally. Cosine similarity in Dart replaces KGLite vector search (at 50-100 person scale, in-memory cosine sim is trivially fast). `flutter_gemma` replaces Ollama. No server needed.
+
+### What stays the same
+- FastAPI routes — unchanged, Flutter calls the same endpoints in hub mode
+- ArcFace MobileFaceNet ONNX — same model, same embeddings; `onnxruntime` has an official Flutter package
+- MediaPipe face detection — MediaPipe has Flutter support
+- Cosine similarity top-3 → Gemma 4 reasoning — same two-stage pipeline
+- Caregiver dashboard — React frontend + FastAPI backend, unchanged
+
+### Role of each directory
+- `backend/` + `frontend/` — caregiver dashboard (Python/React), online only, used by professionals
+- `flutter/` (to be created) — patient app, offline-first, runs on phone + wearable
+- `runtime/` — original PWA TypeScript runtime, superseded, kept as fallback reference
+
+## 2026-04-06: MediaPipe as the Unified SDK
+
+### Discovery
+MediaPipe provides multiple solutions relevant to Zekra, all working in the browser via JS:
+
+| Solution | Role in Zekra | Web support |
+|----------|--------------|-------------|
+| **LLM Inference API** | Runs Gemma 4 E2B on-device via LiteRT | Yes |
+| **Face Detection** | Finds + crops faces from camera/photos | Yes |
+| **Face Landmark Detection** | 468 landmarks for face alignment before embedding | Yes |
+| **Image Embedding** | General image embeddings (MobileNet V3) | Yes |
+| **Language Detection** | Detect patient's language for multilingual support | Yes |
+| **Text Embedding** | Text vectors for semantic search in KG | Yes |
+
+### MediaPipe Image Embedding is NOT enough for face recognition
+MediaPipe's Image Embedding uses MobileNet V3 trained on ImageNet — general-purpose, not identity-specific. It cannot reliably distinguish Person A from Person B across ages. ArcFace MobileFaceNet (512-dim, >99.5% LFW) remains necessary for face identity embeddings.
+
+### Final PWA pipeline — mostly Google
+```
+Google (MediaPipe):
+  Face Detection      → find face bounding box
+  Face Landmarks      → 468 keypoints for alignment
+  LLM Inference       → Gemma 4 E2B reasoning + narrative (via LiteRT)
+  Language Detection   → detect patient language for multilingual support
+
+Non-Google (ArcFace):
+  MobileFaceNet ONNX  → 512-dim identity embedding (~12.5 MB, via onnxruntime-web)
+
+Graph DB:
+  Kuzu-WASM           → Cypher queries, vector search for face matching
+```
+
+One non-Google component (ArcFace) — validated by past hackathon winners who routinely combined Gemma with specialized models.
+
+Sources:
+- MediaPipe solutions guide: https://ai.google.dev/edge/mediapipe/solutions/guide
+- MediaPipe Image Embedder: https://ai.google.dev/edge/mediapipe/solutions/vision/image_embedder
+- MediaPipe Face Detection web guide: https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector/web_js
+
 ## 2026-04-07: Synthetic Zekra dialogue via seed + expand + triple-judge
 
 ### Decision
@@ -535,3 +535,76 @@ Fine-tuning on generic therapy alone produces a warm chatbot, not a dementia car
 - Triple-judge catches failure modes any single model would miss
 - Seeds encode clinical expertise; expansion adds volume and variation
 - Cheaper and faster than human annotation at this scale
+
+## 2026-04-07: Voice output — Google Chirp 3 for familiar-voice TTS
+
+### Decision
+Zekra speaks its narratives aloud in a **familiar voice** (caregiver/family member) using Google Chirp 3 Instant Custom Voice. Offline fallback uses Android's built-in Google TTS (generic voice).
+
+### Why familiar voices matter
+IntraVox research (Inria) found that dementia patients respond dramatically better to familiar human voices than synthetic TTS. A family member's voice saying "This is Ahmad, your grandson" is grounding in a way that a robot voice isn't. Audio-based memory triggers are effective even in advanced dementia where screens no longer help (scoping review, arXiv 2024).
+
+### Why not Gemma / MediaPipe
+- Gemma 4 is text/vision only — no audio generation
+- MediaPipe has no TTS solution
+- Google Chirp 3 is Google's own voice cloning — keeps the stack 100% Google for the demo
+
+### How it works
+1. **Caregiver records 10 seconds** of clear speech + a consent statement
+2. **Chirp 3 API creates a "voice cloning key"** (a text string) — stored in the `.zekra` pack
+3. **At runtime:** Gemma generates narrative text → Chirp 3 API synthesizes it in the cloned voice
+4. **Offline fallback:** Android built-in Google TTS (generic voice, works without internet)
+
+### Features
+- Multilingual transfer: clone voice in English, synthesize in Arabic/French/Spanish (Chirp 3 supports this natively)
+- No limit on voice cloning keys — each family member can have their own voice
+- Streaming supported for real-time playback
+
+### Privacy tradeoff — acceptable
+All sensitive data (photos, KG, relationships, memories, medical info) stays 100% on-device. The only data sent to Chirp 3 is generic narrative text ("This is Ahmad, your grandson. He visits every Thursday.") — no photos, no personal health data. This is an acceptable tradeoff for the demo. Offline fallback (Android TTS) is always available.
+
+### Access note
+Chirp 3 Instant Custom Voice requires allow-list access. Need to request it via Google Cloud console.
+
+### Open-source offline alternative (future)
+Qwen3-TTS (Apache 2.0, 0.6B–1.7B params, 3-second cloning) or NeuTTS Air (0.5B, runs on phones) could replace Chirp 3 for fully offline voice cloning. Out of scope for hackathon.
+
+Sources:
+- Chirp 3 docs: https://docs.cloud.google.com/text-to-speech/docs/chirp3-instant-custom-voice
+- Chirp 3 Colab: https://colab.research.google.com/github/GoogleCloudPlatform/generative-ai/blob/main/audio/speech/getting-started/get_started_with_chirp3_instant_custom_voice.ipynb
+- IntraVox: https://link.springer.com/chapter/10.1007/978-3-031-42280-5_11
+- Audio memory triggers: https://arxiv.org/html/2404.09685v1
+
+## 2026-04-07: Zero-friction patient UX — research-backed
+
+### Decision
+The patient-facing app must have **zero authentication barriers** — no passwords, no login, no account creation. Data stays local on-device after initial caregiver setup.
+
+### Why (research evidence)
+Systematic reviews from 2025–2026 consistently identify **interface complexity and setup difficulty** as the top reasons dementia patients don't use cognitive apps:
+- Only **9.76%** of dementia patients use cognitive assistance apps despite high device ownership ([PMC 2025 meta-analysis](https://pmc.ncbi.nlm.nih.gov/articles/PMC12193062/))
+- **75% of dementia tech** serves caregivers, only 21% is patient-facing ([JMIR 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC12411798/))
+- Top adoption barriers: interface complexity, complex setup, low confidence, password management difficulties
+- Adaptive memory aids are "underrepresented" in the field ([INTERDEM review](https://journals.sagepub.com/doi/10.1177/20552076251362353))
+
+### Design principles
+1. **No passwords** — data is local, device is the auth boundary (like a photo album in a drawer)
+2. **One-time caregiver setup** — caregiver imports the KG pack once, patient never sees config
+3. **Daily push notification** — gentle prompt to open the app ("Good morning! Would you like to see who's visiting today?"). Research shows proactive prompts work better than expecting patients to remember to open an app
+4. **Single-action interface** — open app → camera is ready → take photo → see person. No menus, no navigation
+5. **Audio memory triggers** — research shows audio-based prompts (familiar voices, personalized sound) are effective even in advanced dementia. Consider playing a familiar voice clip alongside the visual profile ("This is Ahmad, your grandson" in a family member's voice)
+
+### Target demo hardware
+- **Google Phone** — camera for photo capture, Google Assistant integration potential
+- **Google TV** — large screen for displaying person profiles and memories (cast from phone)
+- This is hardware the patient already owns and is familiar with — no new device to learn
+
+### Voice / smart home as future direction
+Smart displays (Google Nest Hub) and voice assistants could enable fully passive interaction — patient doesn't even need to open an app. IntraVox research shows familiar human voices dramatically improve acceptance vs synthetic TTS. This is a compelling future direction for the writeup but out of scope for the hackathon build.
+
+Sources:
+- JMIR 2025 systematic review: https://pmc.ncbi.nlm.nih.gov/articles/PMC12411798/
+- PMC 2025 meta-analysis: https://pmc.ncbi.nlm.nih.gov/articles/PMC12193062/
+- INTERDEM review: https://journals.sagepub.com/doi/10.1177/20552076251362353
+- IntraVox (familiar voice assistant): https://link.springer.com/chapter/10.1007/978-3-031-42280-5_11
+- Audio memory triggers: https://arxiv.org/html/2404.09685v1

@@ -135,6 +135,31 @@ Full literature review: see `docs/research-literature-review.md`
 - AI emotion recognition in dementia — scoping review (ScienceDirect): https://www.sciencedirect.com/science/article/abs/pii/S1568163725003216
 - Smart glasses for cognitive impairment — scoping review (JAMDA 2025): https://www.jamda.com/article/S1525-8610(25)00348-2/fulltext
 
+### Gap Analysis — Systematic Reviews (2025–2026)
+
+These reviews collectively validate Zekra's positioning — no existing system combines face matching, knowledge graphs, warm narrative retrieval, and patient-facing design.
+
+- **Wearable Tech, Smart Homes & Apps for Dementia Self-Management** — JMIR 2025 systematic review. 75% of studies serve caregivers, only 21% investigate tools used directly by patients. Adaptive memory aids "underrepresented." Only 8% addressed privacy/ethics. Only 17% described user training. https://pmc.ncbi.nlm.nih.gov/articles/PMC12411798/
+- **Digital Assistive Technologies for Community-Dwelling People with Dementia** — INTERDEM AI taskforce review-of-reviews (Sage 2025). "Clinically integrated platforms, cognitive assessments, and adaptive memory aids remain underrepresented" while carer resource tools dominate. https://journals.sagepub.com/doi/10.1177/20552076251362353
+- **ICT-Based Cognitive Support for Older Adults with MCI/Dementia** — PRISMA meta-analysis (PMC 2025). Pooled effect d=0.49 (moderate). Tablet-based training d=1.18 (strong). Only ~9.76% of dementia patients use cognitive apps despite high device ownership. Top barriers: interface complexity, setup difficulty, low confidence, privacy concerns. https://pmc.ncbi.nlm.nih.gov/articles/PMC12193062/
+- **Recommendations for Technology to Support People with Dementia** — Delphi study, Alzheimer's & Dementia (Sezgin 2025). Expert consensus on design principles for patient-facing tools: personalization, accessibility, co-design with patients. https://alz-journals.onlinelibrary.wiley.com/doi/10.1002/alz.70755
+- **Bridging the Gap: Advancements in Technology to Support Dementia Care** — Scoping review (arXiv 2024). Memory assistance technologies are limited to static photo albums, pre-recorded audio, VR environments. No mention of face recognition + KG + narrative retrieval. Cognitive support and daily life support categories have "relatively few papers." https://arxiv.org/html/2404.09685v1
+- **Digital Dementia: Smart Technologies, mHealth & IoT for Dementia-Friendly Environments** — MDPI 2025. IoT/smart home approaches for dementia environments. https://www.mdpi.com/2224-2708/14/6/112
+- **Mobile App-Based Individualized Intervention for BPSD** — Pilot RCT (JMIR mHealth 2026). Caregiver-initiated multimodal app delivering music therapy, exercise, and reminiscence therapy. https://mhealth.jmir.org/2026/1/e79469
+
+### Comparable Systems — Recent (2025–2026)
+
+- **CrossSense** (Longitude Prize winner, March 2026) — AR smart glasses with AI companion "Wispy" for object/people tagging. 1M GBP prize. Requires manual tagging, no automatic face recognition. https://dementia.longitudeprize.org/crosssense/
+- **MemPal** (MIT Media Lab, IUI 2025) — Wearable voice-based memory assistant with neck-worn camera. Privacy-preserving (text diary, no images stored). Focused on object retrieval, not people/faces. https://www.media.mit.edu/projects/mempal/overview/ | Paper: https://arxiv.org/abs/2502.01801
+- **Cognitive Companion** (IJERT 2025) — Wrist-worn AI device with Raspberry Pi, camera, sensors. Fall detection, GPS, face/emotion recognition. Edge-based. Paper/concept, no clinical trials. https://www.ijert.org/an-ai-powered-wearable-system-for-context-aware-memory-assistance-in-alzheimers-and-dementia-care
+
+### Voice Assistants & Smart Home for Dementia
+
+- **IntraVox** (Inria, France) — Personalized voice assistant using a *familiar human voice* for reminders/prompts. Pilot: family rated it "100% successful" — freed time from caregiving to togetherness. Key insight: familiar voices >> synthetic voices. https://link.springer.com/chapter/10.1007/978-3-031-42280-5_11
+- **Adaptive Voice Assistants for Dementia Speech** — ACM EICS 2024 research on understanding impaired speech patterns for adapted voice interfaces. https://dl.acm.org/doi/10.1145/3660515.3661326
+- **Voice Assistant Barriers for Cognitive Impairment** — Frontiers in Dementia 2024. Key barriers: forgetting commands, frustration with errors, privacy concerns, need for personalization. https://pmc.ncbi.nlm.nih.gov/articles/PMC11285577/
+- **Audio-based memory triggers** — pillow-like sound players and personalized audio (e.g. RelivRing) show effectiveness even in advanced dementia stages (from scoping review above)
+
 ### Ethics & Privacy in AI Dementia Care
 
 - Ethical considerations for home-based smart dementia care (PMC 2022): https://pmc.ncbi.nlm.nih.gov/articles/PMC9289969/
