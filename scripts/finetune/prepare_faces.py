@@ -153,8 +153,8 @@ def build_positive_pairs(rng: random.Random) -> list[ImagePair]:
             pairs.append((path_a, path_b, True, desc))
 
     rng.shuffle(pairs)
-    # Prioritize large age gaps,sort descending, take top N
-    pairs.sort(key=lambda p: abs(int(p[3].split("(")[1].split("yr")[0])), reverse=True)
+    # Prioritize large age gaps — extract from last parenthetical "(Nyr gap)"
+    pairs.sort(key=lambda p: int(p[3].rsplit("(", 1)[-1].split("yr")[0]), reverse=True)
     selected = pairs[:TARGET_POSITIVE]
     print(f"  Positive pairs: {len(pairs)} available, selected {len(selected)}")
     return selected

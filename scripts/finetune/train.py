@@ -10,13 +10,28 @@ Usage:
 """
 
 import argparse
+import platform
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from datasets import load_dataset
 from trl import SFTConfig, SFTTrainer
-from unsloth import FastLanguageModel, FastVisionModel
-from unsloth.chat_templates import get_chat_template, standardize_sharegpt
+
+# Auto-detect backend: unsloth-mlx on Apple Silicon, unsloth on CUDA
+_IS_APPLE_SILICON = platform.system() == "Darwin" and platform.machine() == "arm64"
+
+if _IS_APPLE_SILICON:
+    from unsloth_mlx import FastLanguageModel
+    from unsloth_mlx.chat_templates import get_chat_template, standardize_sharegpt
+
+    # unsloth-mlx doesn't have FastVisionModel yet — face adapter needs CUDA
+    FastVisionModel = None
+    print("Backend: unsloth-mlx (Apple Silicon / MLX)")
+else:
+    from unsloth import FastLanguageModel, FastVisionModel
+    from unsloth.chat_templates import get_chat_template, standardize_sharegpt
+
+    print("Backend: unsloth (CUDA)")
 
 # ---------------------------------------------------------------------------
 # Adapter configurations
@@ -100,6 +115,10 @@ def train(cfg: AdapterConfig) -> None:
 
     # --- Load model ---
     print(f"Loading model: {cfg.model_name} ({'VLM' if cfg.is_vision else 'text'})")
+    if cfg.is_vision and FastVisionModel is None:
+        print("ERROR: Face verification adapter requires FastVisionModel (CUDA only).")
+        print("Run on a machine with an NVIDIA GPU or use Kaggle/Colab.")
+        return
     if cfg.is_vision:
         model, tokenizer = FastVisionModel.from_pretrained(
             model_name=cfg.model_name,

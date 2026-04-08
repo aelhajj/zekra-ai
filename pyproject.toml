@@ -27,10 +27,17 @@ dev = [
     "pytest>=8.0.0",
     "ty>=0.0.28",
     "pandas>=3.0.2",
+    "polars>=1.0",
     "datasets>=4.8.4",
 ]
 train = [
     "unsloth",
+    "trl>=0.16",
+    "transformers>=4.52",
+    "safetensors",
+]
+train-mlx = [
+    "unsloth-mlx>=0.4",
     "trl>=0.16",
     "transformers>=4.52",
     "safetensors",

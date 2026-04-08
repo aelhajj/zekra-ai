@@ -91,7 +91,9 @@
 - [x] `scripts/finetune/prepare_dialogue.py` — filter + format generic therapy data:
   - [x] Loaders for all 5 datasets (Empathetic Dialogues, MentalChat16K, Counseling 3.5K, Synthetic 99K, Chatbot 202)
   - [x] Filters: banned phrases, clinical content, quality (length, completeness), relevance scoring
-  - [x] Format into ShareGPT JSONL with Zekra system prompt (~5K filtered generic samples)
+  - [x] Source-capped sampling (25% empathetic, 20% mentalchat, 15% counseling, 35% synthetic, 5% chatbot)
+  - [x] Format into ShareGPT JSONL with Zekra system prompt (8K balanced, 7.2K train + 800 val)
+  - [x] `notebooks/prepare_data.ipynb` — interactive exploration, filter stats, sample inspection
 - [ ] Zekra-specific multilingual synthetic data (seed + expand + triple-judge):
   - [ ] Hand-craft ~50 English seed examples covering all system prompt scenarios
   - [ ] Expand seeds → ~150-200 per language × 10 languages via Gemini Flash
@@ -103,11 +105,11 @@
 - [ ] Train care dialogue LoRA adapter via Unsloth
 
 ### Adapter 2: Cross-age face verification
-- [ ] `scripts/finetune/prepare_faces.py` — construct image pairs:
-  - [ ] Positive pairs: same person, different ages (FG-NET)
-  - [ ] Hard negatives: family members who look alike (FIW)
-  - [ ] Easy negatives: unrelated people (cross-subject)
-  - [ ] Format as visual QA: image pair + "are these the same person?" (~5-10K pairs)
+- [x] `scripts/finetune/prepare_faces.py` — construct image pairs:
+  - [x] Positive pairs: same person, different ages (FG-NET) — 2,500 (prioritized large age gaps)
+  - [x] Hard negatives: family members who look alike (FIW) — 2,000
+  - [x] Easy negatives: unrelated people (cross-subject) — 500
+  - [x] Format as visual QA: image pair + "are these the same person?" (5K pairs, 4.5K train + 500 val)
 - [ ] Train face verification LoRA adapter via Unsloth
 
 ### Shared training infrastructure

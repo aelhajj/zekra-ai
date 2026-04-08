@@ -6,8 +6,10 @@ Conversation: list[Message]
 
 import ast
 import csv
+import json
 import re
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 from datasets import load_from_disk
 
@@ -48,28 +50,48 @@ def load_mental_health_counseling() -> Iterator[Conversation]:
             yield [{"from": "human", "value": ctx}, {"from": "gpt", "value": resp}]
 
 
+def _parse_conv_repr(raw: str) -> Conversation | None:
+    """Parse a Python repr conversation string into ShareGPT format."""
+    fixed = re.sub(r"\}\s*\{", "},{", raw)
+    try:
+        turns = ast.literal_eval(fixed)
+    except (ValueError, SyntaxError):
+        return None
+    conv: Conversation = [
+        {"from": "human" if t["from"] == "human" else "gpt", "value": t["value"]}
+        for t in turns
+        if t.get("value")
+    ]
+    return conv or None
+
+
 def load_synthetic_therapy() -> Iterator[Conversation]:
-    """Synthetic Therapy 99K (CC0). Multi-turn, stored as Python repr."""
-    path = DATA_DIR / "synthetic_therapy/train.csv"
-    with path.open() as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            raw = row.get("conversations", "")
-            if not raw:
-                continue
-            # Items separated by newline instead of comma - fix before eval
-            fixed = re.sub(r"\}\s*\{", "},{", raw)
-            try:
-                turns = ast.literal_eval(fixed)
-            except (ValueError, SyntaxError):
-                continue
-            conv: Conversation = [
-                {"from": "human" if t["from"] == "human" else "gpt", "value": t["value"]}
-                for t in turns
-                if t.get("value")
-            ]
-            if conv:
-                yield conv
+    """Synthetic Therapy 99K (CC0). Polars bulk read + JSONL cache."""
+    csv_path = DATA_DIR / "synthetic_therapy/train.csv"
+    cache_path = DATA_DIR / "synthetic_therapy/.parsed_cache.jsonl"
+
+    # Fast path: read from JSONL cache
+    if cache_path.exists() and cache_path.stat().st_mtime > csv_path.stat().st_mtime:
+        with cache_path.open() as f:
+            for line in f:
+                yield json.loads(line)
+        return
+
+    # Slow path: bulk-read with Polars, parse, then cache
+    import polars as pl
+
+    df = pl.read_csv(csv_path, columns=["conversations"])
+    convos: list[Conversation] = []
+    for raw in df["conversations"].to_list():
+        if raw and (conv := _parse_conv_repr(raw)):
+            convos.append(conv)
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    with cache_path.open("w") as f:
+        for conv in convos:
+            f.write(json.dumps(conv, ensure_ascii=False) + "\n")
+
+    yield from convos
 
 
 def load_mental_health_chatbot() -> Iterator[Conversation]:
