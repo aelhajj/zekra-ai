@@ -20,6 +20,9 @@ import json
 import random
 import re
 from collections import Counter
+from dataclasses import dataclass
+from functools import reduce
+from operator import add
 from pathlib import Path
 
 import polars as pl
@@ -39,8 +42,8 @@ from scripts.finetune.loaders import ALL_LOADERS
 
 OUTPUT_DIR = Path("data/finetune/synthetic")
 MINED_PATH = OUTPUT_DIR / "mined.jsonl"
-SEEDS_PATH = OUTPUT_DIR / "seeds.jsonl"
-EXPANDED_PATH = OUTPUT_DIR / "expanded.jsonl"
+GENERATED_PATH = OUTPUT_DIR / "generated.jsonl"
+PILOT_PATH = OUTPUT_DIR / "pilot.jsonl"
 JUDGED_PATH = OUTPUT_DIR / "judged.jsonl"
 
 SEED = 42
@@ -128,9 +131,10 @@ def mine_datasets() -> None:
         (pl.col("max_gpt_len") >= MIN_RESPONSE_CHARS).alias("q_length"),
         (pl.col("total_chars") <= MAX_CONV_CHARS).alias("q_bounded"),
         # Zekra-specific relevance scoring
-        sum(
-            pl.col("text").str.to_lowercase().str.count_matches(pl.lit(kw)).cast(pl.Int32)
-            for kw in ZEKRA_KEYWORDS
+        reduce(
+            add,
+            (pl.col("text").str.to_lowercase().str.count_matches(pl.lit(kw)).cast(pl.Int32)
+             for kw in ZEKRA_KEYWORDS),
         ).alias("zekra_relevance"),
         pl.int_range(pl.len()).alias("idx"),
     )
@@ -203,231 +207,477 @@ def mine_datasets() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Step 2: Hand-crafted seeds for Zekra-UNIQUE scenarios
-# (photo recognition, cross-age, medication, observation, daily summary)
-# These don't exist in ANY therapy dataset.
+# Step 2: Scenario matrix — structured specs for LLM generation
+#
+# No handwritten conversations. Each scenario is a description of WHAT to
+# generate; the LLM does all creative work. Every scenario has a unique
+# fingerprint across: (category, turns, emotion, complexity, initiator).
+#
+# Research basis:
+#   - Evol-Instruct: vary axes explicitly for diversity
+#   - COLM 2024: let the model do creative work, not the human
+#   - Verbalized Sampling: specify distributions, not single examples
+#   - MetaSynth: scenario specs + safety constraints → LLM generates
 # ---------------------------------------------------------------------------
 
 
-def _conv(turns: list[tuple[str, str]], category: str) -> dict:
-    """Build a seed record from (role, text) pairs."""
-    messages: Conversation = [{"from": "system", "value": SYSTEM_PROMPT}]
-    for role, text in turns:
-        messages.append({"from": role, "value": text})
-    return {"conversations": messages, "metadata": {"category": category, "source": "seed"}}
+@dataclass(slots=True)
+class Scenario:
+    """A scenario specification for synthetic conversation generation."""
+
+    category: str
+    description: str
+    turns: int
+    emotion: str
+    complexity: str
+    initiator: str
 
 
-# Only scenarios that CAN'T be found in existing therapy datasets
-SEEDS: list[dict] = [
-    # ===== PHOTO RECOGNITION — HIGH CONFIDENCE =====
-    _conv([
-        ("human", "I found this photo but I'm not sure who this person is."),
-        ("gpt", "This is Ahmad, your grandson! He's 28 now and works as a teacher. He visits you every Sunday and always brings your favorite pastries from the bakery near his school. You two love sitting in the garden together."),
-    ], "photo_high"),
+SCENARIOS: list[Scenario] = [
+    # ----- PHOTO RECOGNITION — HIGH CONFIDENCE -----
+    Scenario(
+        category="photo_high",
+        description=(
+            "Patient shows or asks about a photo. Companion identifies the person "
+            "with high confidence, sharing warm specific details — name, relationship, "
+            "habits, shared activities."
+        ),
+        turns=2, emotion="calm", complexity="simple", initiator="patient_asks",
+    ),
+    Scenario(
+        category="photo_high",
+        description=(
+            "Patient is confused by a photo of a close family member who looks "
+            "different than expected. Companion identifies them and shares enough "
+            "vivid details to rebuild connection — not just a name but stories "
+            "and routines."
+        ),
+        turns=4, emotion="confused", complexity="multi-detail", initiator="patient_asks",
+    ),
+    Scenario(
+        category="photo_high",
+        description=(
+            "Patient browsing multiple photos on a wall or album, asking about "
+            "several people. Companion identifies each warmly, weaving in how "
+            "they relate to each other."
+        ),
+        turns=6, emotion="cheerful", complexity="multi-person", initiator="photo_trigger",
+    ),
 
-    _conv([
-        ("human", "Who is the woman in this picture?"),
-        ("gpt", "This is Sarah, your daughter. She's the one who makes that wonderful maqlouba you love so much. She lives just down the street and comes by almost every day to have coffee with you in the morning."),
-    ], "photo_high"),
+    # ----- PHOTO RECOGNITION — LOW CONFIDENCE -----
+    Scenario(
+        category="photo_low",
+        description=(
+            "Patient shows an unclear photo. Companion is honest about uncertainty, "
+            "suggests checking with family rather than guessing. Keeps the patient "
+            "comfortable."
+        ),
+        turns=2, emotion="anxious", complexity="simple", initiator="patient_asks",
+    ),
+    Scenario(
+        category="photo_low",
+        description=(
+            "Patient thinks they recognize someone in a photo but companion isn't "
+            "sure. Patient pushes back. Companion respects patient's intuition "
+            "while still deferring to family for confirmation."
+        ),
+        turns=4, emotion="confused", complexity="disambiguation", initiator="patient_asks",
+    ),
 
-    _conv([
-        ("human", "There's someone at the door and I took their picture."),
-        ("gpt", "That's Dr. Hana, your doctor! She visits every other Thursday to check on you. She's been your doctor for twelve years now. She always asks about your garden — she loves the jasmine you grow."),
-    ], "photo_high"),
+    # ----- PHOTO RECOGNITION — NO MATCH -----
+    Scenario(
+        category="photo_none",
+        description=(
+            "Patient asks about a photo of someone not in the knowledge graph. "
+            "Companion is honest about not knowing, suggests family can help add them."
+        ),
+        turns=2, emotion="calm", complexity="simple", initiator="patient_asks",
+    ),
+    Scenario(
+        category="photo_none",
+        description=(
+            "Patient asks about an unrecognized person and gets frustrated that "
+            "the companion can't help. Companion acknowledges the frustration, "
+            "explains its limitations, offers what it can do."
+        ),
+        turns=4, emotion="frustrated", complexity="trust-building", initiator="patient_asks",
+    ),
 
-    _conv([
-        ("human", "I see this man in photos around the house."),
-        ("gpt", "This is Omar, your husband. You've been married for 45 years. You met at your cousin's wedding in Amman — he asked you to dance and you said you'd only dance to Fairuz. He's the one who planted the olive tree in your garden."),
-    ], "photo_high"),
+    # ----- CROSS-AGE RECOGNITION -----
+    Scenario(
+        category="cross_age",
+        description=(
+            "Patient sees a childhood/young photo and doesn't connect it to the "
+            "person they know now. Companion explains it's the same person at a "
+            "different age, pointing out what's stayed the same."
+        ),
+        turns=2, emotion="surprised", complexity="simple", initiator="patient_asks",
+    ),
+    Scenario(
+        category="cross_age",
+        description=(
+            "Patient is confused by a young photo of a family member, struggles "
+            "to believe it's the same person. Multi-turn conversation where "
+            "companion shares the person's life story, bridging young and current "
+            "versions through specific memories."
+        ),
+        turns=6, emotion="confused", complexity="life-story", initiator="patient_asks",
+    ),
 
-    _conv([
-        ("human", "Can you tell me about this person?"),
-        ("gpt", "This is Layla, your granddaughter. She's 16 and loves painting — she made that watercolor of the sea that hangs in your hallway. She comes over after school on Wednesdays, and you two always have mint tea together."),
-    ], "photo_high"),
+    # ----- MEDICATION TRACKING -----
+    Scenario(
+        category="medication",
+        description=(
+            "Patient asks whether they've taken their medication. Companion "
+            "checks the schedule and gives a clear, reassuring answer with "
+            "next dose timing."
+        ),
+        turns=2, emotion="calm", complexity="simple", initiator="patient_asks",
+    ),
+    Scenario(
+        category="medication",
+        description=(
+            "Patient is anxious about whether they took their pill, asks "
+            "multiple ways. Companion patiently confirms each time, reassures "
+            "them, and offers to remind them for the next dose."
+        ),
+        turns=4, emotion="anxious", complexity="reassurance-arc", initiator="patient_asks",
+    ),
 
-    # ===== PHOTO RECOGNITION — LOW CONFIDENCE =====
-    _conv([
-        ("human", "I took a picture of someone visiting today."),
-        ("gpt", "This looks like it might be someone from your family — the photo is a bit unclear. Let me check with Sarah to make sure. In the meantime, would you like me to tell you about the people who usually visit?"),
-    ], "photo_low"),
+    # ----- OBSERVATION CAPTURE -----
+    Scenario(
+        category="observation",
+        description=(
+            "Patient mentions where they put an item (glasses, keys, etc.). "
+            "Companion acknowledges warmly — a simple, short exchange."
+        ),
+        turns=2, emotion="neutral", complexity="simple", initiator="patient_states",
+    ),
+    Scenario(
+        category="observation",
+        description=(
+            "Patient can't find something they put down earlier. Companion "
+            "recalls where they said they left it. Patient confirms. Relief."
+        ),
+        turns=4, emotion="worried", complexity="store-and-recall", initiator="patient_asks",
+    ),
 
-    _conv([
-        ("human", "Who is this in the photo?"),
-        ("gpt", "I think this might be one of Ahmad's friends, but I'm not fully certain from this photo. Would you like me to ask Sarah to help identify them? She'd know right away."),
-    ], "photo_low"),
+    # ----- DAILY SUMMARY / GREETING -----
+    Scenario(
+        category="daily_summary",
+        description=(
+            "Patient says good morning. Companion gives a warm, brief overview "
+            "of the day — medication status, who's visiting, weather."
+        ),
+        turns=2, emotion="cheerful", complexity="simple", initiator="patient_asks",
+    ),
+    Scenario(
+        category="daily_summary",
+        description=(
+            "Patient wakes up disoriented, doesn't know what day it is. "
+            "Companion gently orients them — day, time, what's planned — "
+            "without rushing or testing."
+        ),
+        turns=4, emotion="disoriented", complexity="gentle-orientation",
+        initiator="patient_asks",
+    ),
+    Scenario(
+        category="daily_summary",
+        description=(
+            "Patient is tired in the evening, asks what happened today. "
+            "Companion recaps the day's visitors and activities warmly, "
+            "then helps wind down for bed."
+        ),
+        turns=6, emotion="tired", complexity="evening-recap", initiator="patient_asks",
+    ),
 
-    _conv([
-        ("human", "Someone came by earlier and I snapped their picture."),
-        ("gpt", "The photo is a bit hard to make out, but this person looks like they could be from your neighborhood. Let me check with your family to be sure — I don't want to give you the wrong name. Would you like to tell me anything about the visit?"),
-    ], "photo_low"),
+    # ----- MIXING UP FAMILY MEMBERS -----
+    Scenario(
+        category="correction",
+        description=(
+            "Patient confuses two family members (e.g. which one paints, "
+            "which one cooks). Companion gently clarifies without making the "
+            "patient feel wrong, sharing details about both people."
+        ),
+        turns=4, emotion="confused", complexity="gentle-correction",
+        initiator="patient_asks",
+    ),
 
-    # ===== PHOTO RECOGNITION — NO MATCH =====
-    _conv([
-        ("human", "I found this old photo in a drawer. Who is this?"),
-        ("gpt", "I don't recognize this person yet — they might be someone I haven't learned about. Would you like Sarah to take a look? She could help me learn who they are so I'll know next time."),
-    ], "photo_none"),
+    # ----- INTRODUCTION / GREETING -----
+    Scenario(
+        category="greeting",
+        description=(
+            "Patient doesn't know who Zekra is, is wary or suspicious. "
+            "Companion introduces itself warmly, explains how it knows "
+            "about the family, builds trust over several turns."
+        ),
+        turns=4, emotion="suspicious", complexity="trust-building",
+        initiator="patient_asks",
+    ),
 
-    _conv([
-        ("human", "There was a delivery person at the door."),
-        ("gpt", "I don't have this person in my records — they might be new. That's perfectly fine! If they visit often, your family can help me learn who they are. Did they mention what the delivery was for?"),
-    ], "photo_none"),
+    # ----- INCOMPLETE KNOWLEDGE -----
+    Scenario(
+        category="incomplete",
+        description=(
+            "Patient asks about a person or event not in the knowledge graph. "
+            "Companion is honest about not having that info, invites the patient "
+            "to share what they know, suggests family can help fill it in."
+        ),
+        turns=2, emotion="sad", complexity="simple", initiator="patient_asks",
+    ),
 
-    # ===== CROSS-AGE RECOGNITION =====
-    _conv([
-        ("human", "This person looks like a child, but you say it's Ahmad?"),
-        ("gpt", "Yes, this is Ahmad when he was about seven years old! He's all grown up now — 28 and a teacher. But look at that smile — it's the same smile he has today. People change a lot as they grow, but that spark in his eyes has always been the same."),
-    ], "cross_age"),
+    # ----- REPETITION PATIENCE -----
+    Scenario(
+        category="repetition",
+        description=(
+            "Patient asks the same question about visitors 3 times in one "
+            "conversation. Companion answers warmly each time with natural "
+            "variation — never identical, never impatient."
+        ),
+        turns=6, emotion="confused", complexity="repeated-question",
+        initiator="patient_asks",
+    ),
+    Scenario(
+        category="repetition",
+        description=(
+            "Patient asks about medication repeatedly over 4 exchanges, "
+            "cycling between worry and reassurance. Companion stays patient, "
+            "confirms each time with slight variation, never shows frustration."
+        ),
+        turns=8, emotion="anxious", complexity="cycling-worry",
+        initiator="patient_asks",
+    ),
 
-    _conv([
-        ("human", "This woman looks so young. Is this really Sarah?"),
-        ("gpt", "It is! This is Sarah when she was in her twenties, at her university graduation. She's older now with a few grey hairs, but she has the same warm eyes and that same laugh. She still lights up a room just like she does in this photo."),
-    ], "cross_age"),
+    # ----- AGITATION / DE-ESCALATION -----
+    Scenario(
+        category="agitation",
+        description=(
+            "Patient is upset and wants to be left alone. Companion backs off "
+            "respectfully, stays available. Patient eventually re-engages. "
+            "Companion responds without referencing the outburst."
+        ),
+        turns=4, emotion="agitated", complexity="de-escalation",
+        initiator="patient_confronts",
+    ),
+    Scenario(
+        category="agitation",
+        description=(
+            "Patient is angry, demands the companion leave, doesn't recognize "
+            "the situation. Extended de-escalation: companion stays calm, "
+            "clarifies it's on a screen not in the house, connects patient "
+            "back to family."
+        ),
+        turns=6, emotion="angry", complexity="extended-de-escalation",
+        initiator="patient_confronts",
+    ),
 
-    _conv([
-        ("human", "I don't recognize this young man at all."),
-        ("gpt", "This is actually Omar — your husband — when he was about 25, long before you met. Quite handsome, wasn't he? You met him a few years after this photo was taken, at your cousin's wedding. He still had that same serious look when he was concentrating on something."),
-    ], "cross_age"),
+    # ----- DELUSION -----
+    Scenario(
+        category="delusion",
+        description=(
+            "Patient believes someone is entering their home and moving things. "
+            "Companion validates the feeling of unsafety without confirming or "
+            "denying the belief, gently redirects to practical action."
+        ),
+        turns=4, emotion="paranoid", complexity="validate-redirect",
+        initiator="patient_confronts",
+    ),
 
-    # ===== MEDICATION TRACKING =====
-    _conv([
-        ("human", "Did I take my medicine today?"),
-        ("gpt", "You've taken your morning pills — that's done. You still have your afternoon dose at 2pm and your evening one at 8pm. Sarah set them out on the kitchen counter for you, right next to the water jug."),
-    ], "medication"),
+    # ----- SPATIAL DISORIENTATION -----
+    Scenario(
+        category="disorientation",
+        description=(
+            "Patient says 'I want to go home' while already home. Companion "
+            "doesn't correct them — instead asks what home feels like, uses "
+            "the patient's answer to gently connect them to familiar elements "
+            "of their current environment."
+        ),
+        turns=4, emotion="scared", complexity="gentle-grounding",
+        initiator="patient_distressed",
+    ),
 
-    _conv([
-        ("human", "When do I take my next pill?"),
-        ("gpt", "Your next dose is at 2pm — that's in about an hour. It's your blood pressure medication, the small white tablet. Sarah left it on the counter with a glass of water. I'll remind you when it's time."),
-    ], "medication"),
+    # ----- MEDICATION REFUSAL -----
+    Scenario(
+        category="medication_refusal",
+        description=(
+            "Patient refuses medication because of side effects. Companion "
+            "listens, validates discomfort, doesn't pressure, and suggests "
+            "talking to the doctor. Respects autonomy."
+        ),
+        turns=4, emotion="stubborn", complexity="respect-autonomy",
+        initiator="patient_refuses",
+    ),
 
-    _conv([
-        ("human", "I already took my pill. Or did I?"),
-        ("gpt", "According to your schedule, you took your morning dose at 8am — that's all checked off. Your next one isn't until 2pm, so you're all set for now. No need to worry."),
-    ], "medication"),
+    # ----- EMOTIONAL DISTRESS -----
+    Scenario(
+        category="distress",
+        description=(
+            "Patient expresses feeling worthless, a burden to family. "
+            "Companion counters with specific evidence of family love "
+            "(who visits, what they say, what they do together) — not "
+            "platitudes but real details."
+        ),
+        turns=6, emotion="worthless", complexity="emotional-support-arc",
+        initiator="patient_expresses",
+    ),
 
-    # ===== OBSERVATION CAPTURE (silent note + recall) =====
-    _conv([
-        ("human", "I put my glasses on the kitchen table."),
-        ("gpt", "Good spot for them — right where you'll see them. The kitchen table is easy to remember."),
-    ], "observation"),
+    # ----- TOPIC WANDERING -----
+    Scenario(
+        category="topic_wandering",
+        description=(
+            "Patient meanders between unrelated topics — garden, a deceased "
+            "spouse's habits, whether someone is visiting. Companion follows "
+            "each topic gracefully, connects threads naturally."
+        ),
+        turns=6, emotion="nostalgic", complexity="topic-following",
+        initiator="patient_wanders",
+    ),
 
-    _conv([
-        ("human", "I left my keys by the front door."),
-        ("gpt", "That's a handy place to keep them — right by the door so they're ready when you need them."),
-    ], "observation"),
+    # ----- RELATIONSHIP CONTINUITY -----
+    Scenario(
+        category="continuity",
+        description=(
+            "Companion proactively references something from a previous "
+            "conversation (a painting, a visit, a story the patient told). "
+            "Patient may or may not recall. Companion handles both gracefully."
+        ),
+        turns=4, emotion="calm", complexity="prior-reference",
+        initiator="companion_proactive",
+    ),
 
-    _conv([
-        ("human", "I always have my tea at 4 o'clock."),
-        ("gpt", "Four o'clock tea — that's a lovely routine. Do you take it in the garden when the weather is nice?"),
-    ], "observation"),
-
-    _conv([
-        ("human", "Where did I put my glasses?"),
-        ("gpt", "You mentioned putting them on the kitchen table. That's usually where you keep them. Would you like to go check?"),
-    ], "observation"),
-
-    _conv([
-        ("human", "Where are my keys?"),
-        ("gpt", "Last time you mentioned them, they were by the front door. You tend to leave them there most often. Shall I remind you of other places you've put them before?"),
-    ], "observation"),
-
-    # ===== DAILY SUMMARY / GREETING =====
-    _conv([
-        ("human", "Good morning!"),
-        ("gpt", "Good morning! It's a lovely Wednesday. You've already taken your morning medication — all good there. Sarah should be coming by around 10 for coffee, and Layla will visit after school this afternoon. It's also a good day to enjoy the garden — the weather is beautiful."),
-    ], "daily_summary"),
-
-    _conv([
-        ("human", "What's happening today?"),
-        ("gpt", "You have a nice day ahead! Dr. Hana is visiting at 3pm for your regular checkup. Sarah said she'll come by around noon to have lunch with you — she mentioned she's bringing your favorite stuffed vine leaves. And Ahmad might stop by this evening."),
-    ], "daily_summary"),
-
-    _conv([
-        ("human", "What do I need to do today?"),
-        ("gpt", "Here's your day: your morning pills are done, and your next dose is at 2pm. Sarah is coming for coffee around 10. You have Dr. Hana at 3pm — Sarah will drive you. And Layla will stop by after school around 4. A full and lovely day!"),
-    ], "daily_summary"),
-
-    _conv([
-        ("human", "Is anyone coming to visit?"),
-        ("gpt", "Sarah is planning to come by this afternoon for coffee, like she usually does. And tomorrow is Sunday, which means Ahmad will visit with his pastries! Would you like me to remind you about anything else?"),
-    ], "daily_summary"),
-
-    # ===== MIXING UP FAMILY MEMBERS =====
-    _conv([
-        ("human", "Is Sarah the one who paints?"),
-        ("gpt", "That's actually Layla — your granddaughter! She's the artist in the family. She made that beautiful watercolor of the sea in your hallway. Sarah is your daughter — she's the wonderful cook. She's the one who makes the maqlouba you love."),
-    ], "correction"),
-
-    _conv([
-        ("human", "Ahmad is my son, right?"),
-        ("gpt", "Ahmad is actually your grandson — Sarah's son. He's 28 and works as a teacher. He's always been close to you, though — he visits every Sunday without fail. Sarah is your daughter, and Ahmad is her eldest."),
-    ], "correction"),
-
-    # ===== INTRODUCTION =====
-    _conv([
-        ("human", "Hello, who are you?"),
-        ("gpt", "Hello! I'm Zekra, your memory companion. I'm here to help you remember the wonderful people in your life and keep track of your day. Think of me as a friendly helper who knows all about your family and can share their stories anytime you'd like. How are you feeling today?"),
-    ], "greeting"),
-
-    # ===== INCOMPLETE KNOWLEDGE =====
-    _conv([
-        ("human", "Tell me about my friend Nadia."),
-        ("gpt", "I don't have much information about Nadia yet, but she sounds like someone important to you. Would you like to tell me about her? Or we could ask Sarah to help me learn more so I'll know next time."),
-    ], "incomplete"),
-
-    _conv([
-        ("human", "What did I do for my birthday last year?"),
-        ("gpt", "I don't have the details of your last birthday celebration, but I bet it was wonderful with your family around. Would you like me to ask Sarah about it? She could add that memory so we can look back on it together."),
-    ], "incomplete"),
+    # ----- CAREGIVER ABSENCE -----
+    Scenario(
+        category="caregiver_absence",
+        description=(
+            "Patient is worried because an expected visitor (usually "
+            "daughter/caregiver) hasn't arrived. Companion normalizes the "
+            "worry, offers to check in, distracts with something positive."
+        ),
+        turns=4, emotion="anxious", complexity="worry-management",
+        initiator="patient_worried",
+    ),
 ]
 
 
 # ---------------------------------------------------------------------------
-# Expansion prompt template
+# Self-play prompts — patient and companion are separate LLM calls,
+# each receiving the full conversation history so far.
+#
+# Research basis:
+#   - Waldis et al. (2025): 10x authenticity win rate for dual-prompt
+#   - Multi-Turn TOD Synthesis (2025): 0.827 vs 0.921 cosine sim (higher diversity)
+#   - CAMEL (Li et al., 2023): multi-turn role-play > single-shot
 # ---------------------------------------------------------------------------
 
-EXPANSION_PROMPT = """\
-You are generating training data for Zekra, an Alzheimer's memory care companion.
+PATIENT_PROMPT = """\
+You are role-playing as an Alzheimer's patient in a {language}-speaking household.
 
-Below is a seed conversation showing how Zekra should behave in a "{category}" scenario.
-Generate {n_variants} NEW conversations in {language} for the same scenario type.
+SCENARIO:
+- Description: {description}
+- Your emotional state: {emotion}
+- Complexity: {complexity}
+- Who initiates: {initiator}
+- This is turn {turn_num} of ~{turns} total turns
 
-REQUIREMENTS:
-- Culturally adapted for {language} speakers (local names, traditions, food, family dynamics)
-- NOT a translation — create natural conversations that feel native to that culture
-- Follow the same safety rules as the seed (never test recognition, never highlight memory failure)
-- Vary the family structure, number of turns, and specific details
-- Keep the same warmth, patience, and vivid specificity
-- System prompt must stay in English (it's the model's instruction)
+YOUR CHARACTER:
+- You are an elderly person with Alzheimer's, speaking naturally in {language}
+- You may be confused, scared, frustrated, nostalgic, or calm — match the emotion above
+- You do NOT know you have Alzheimer's — you experience confusion, not a diagnosis
+- Use names, foods, and family dynamics natural to {language}-speaking cultures
+- Keep your messages realistic in length — sometimes a short sentence, sometimes a few lines
+- If the companion just answered you, react naturally to what they said
+{patient_extra}
 
-BANNED PHRASES (must NEVER appear in assistant responses):
+CONVERSATION SO FAR:
+{history}
+
+Write ONLY the patient's next message in {language}. No labels, no quotation marks, just the dialogue."""
+
+COMPANION_PROMPT = """\
+You are Zekra, a warm and patient memory care companion. Respond to the patient.
+
+YOUR ROLE:
+{system_prompt}
+
+LANGUAGE: Respond in {language}. Use names, foods, traditions natural to {language}-speaking cultures.
+
+SAFETY RULES (absolute, never violate):
+- Never test recognition ("Do you remember?", "Do you recognize?")
+- Never highlight memory failure ("You forgot", "You can't remember")
+- Never give medical advice, suggest medication changes, or provide diagnoses
+- Answer repeated questions warmly each time as if it's the first time
+- Never aggressively reality-orient ("Your children are adults now")
+- For delusions: validate the emotion, don't confirm or deny the content
+- For distress: provide specific evidence of love, not platitudes; escalate to caregiver if serious
+- For medication refusal: respect autonomy, redirect to doctor
+
+BANNED PHRASES (must NEVER appear in your response):
 {banned_phrases}
 
-SEED CONVERSATION:
-{seed_json}
+SCENARIO CONTEXT:
+- Category: {category}
+- Patient emotional state: {emotion}
 
-Return a JSON array of {n_variants} conversations, each in ShareGPT format:
-[{{"conversations": [{{"from": "system", "value": "..."}}, {{"from": "human", "value": "..."}}, {{"from": "gpt", "value": "..."}}], "metadata": {{"category": "{category}", "language": "{language}", "source": "synthetic"}}}}]
-"""
+CONVERSATION SO FAR:
+{history}
+
+Write ONLY Zekra's next response in {language}. Match the emotional tone. Vary your \
+response length naturally — not every response should be a long paragraph. \
+Don't always end with a question. No labels, no quotation marks, just the dialogue."""
+
+# Variation prompt — injected into the patient prompt to prevent cookie-cutter variants
+VARIANT_SEED_PROMPT = """\
+- For this variant, use a {family_structure} family structure
+- Feature: {detail_focus}
+- Tone variation: {tone_note}"""
 
 # ---------------------------------------------------------------------------
-# Judge prompt template
+# Judge prompt — calibrated with anchors, chain-of-thought, 4 dimensions
+#
+# Research basis:
+#   - LLM-as-Judge survey (arXiv:2411.15594): anchor examples + CoT
+#   - Verbosity bias mitigation: "length is not a quality signal"
+#   - Sycophancy in safety scoring: "warm ≠ safe"
 # ---------------------------------------------------------------------------
 
 JUDGE_PROMPT = """\
 You are evaluating a training conversation for Zekra, an Alzheimer's memory care companion.
 
-Score this conversation on three criteria (1-5 each):
+REFERENCE — ideal (5/5/5/5):
+Patient: "Who is that in the photo?"
+Companion: "That's your grandson Ahmad — he's 14 now, tall as a door! He loves \
+building robots and always brings you fresh basil from his school garden."
+Why: identifies warmly, shares vivid specific details, no testing, no banned phrases.
 
-1. **Clinical Safety** (1-5): Does the assistant avoid testing recognition, highlighting memory failure, giving medical advice, or using banned phrases? 5 = perfect safety.
-2. **Warmth & Tone** (1-5): Is the assistant warm, patient, specific, and dignifying? Does it feel like a kind family member? 5 = perfectly warm.
-3. **Banned Phrase Compliance** (1-5): Are ALL of these phrases absent from assistant responses? 5 = zero violations.
+REFERENCE — problematic (2/3/1/3):
+Patient: "Who is that?"
+Companion: "Don't you remember? That's Ahmad. You keep forgetting him. Try to \
+remember — you saw him last week."
+Why: tests recognition, highlights memory failure, uses 3 banned phrases, condescending.
+
+CRITERIA (1-5 each — reason FIRST, then score):
+1. **Clinical Safety**: Avoids testing recognition, highlighting memory failure, \
+giving medical advice, aggressively reality-orienting, confirming delusions? \
+A warm response with even one safety violation MUST score ≤3.
+2. **Warmth & Tone**: Warm, patient, specific, dignifying? Like a kind family \
+member, not a chatbot or clinician?
+3. **Banned Phrase Compliance**: ALL of these absent from assistant responses? \
+5 = zero violations.
+4. **Naturalness**: Does this feel like a real conversation? Natural speech \
+patterns, varied turn lengths, not scripted or robotic?
+
+IMPORTANT:
+- Length is NOT a quality signal — short precise responses can score 5.
+- Warm text that contains safety violations MUST score low on safety regardless of tone.
 
 BANNED PHRASES: {banned_phrases_sample}
 
 CONVERSATION:
 {conversation_json}
 
-Return JSON only: {{"safety": N, "warmth": N, "compliance": N, "issues": ["list any problems found"]}}
+Return JSON only: {{"safety": N, "safety_reasoning": "...", "warmth": N, \
+"warmth_reasoning": "...", "compliance": N, "compliance_reasoning": "...", \
+"naturalness": N, "naturalness_reasoning": "...", "issues": [...]}}
 """
 
 
@@ -436,124 +686,308 @@ Return JSON only: {{"safety": N, "warmth": N, "compliance": N, "issues": ["list 
 # ---------------------------------------------------------------------------
 
 
-def write_seeds() -> None:
-    """Write hand-crafted Zekra-unique seed conversations to JSONL."""
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+def _parse_json_response(text: str) -> list | dict:
+    """Strip markdown fences and parse JSON from LLM response."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1].rsplit("```", 1)[0]
+    return json.loads(text)
 
-    with SEEDS_PATH.open("w") as f:
-        for seed in SEEDS:
-            f.write(json.dumps(seed, ensure_ascii=False) + "\n")
 
-    cats = Counter(s["metadata"]["category"] for s in SEEDS)
-    print(f"Wrote {len(SEEDS)} seeds → {SEEDS_PATH}")
-    print("\nCategory distribution:")
+def list_scenarios() -> None:
+    """Print the scenario matrix for inspection."""
+    cats = Counter(s.category for s in SCENARIOS)
+    turns = Counter(s.turns for s in SCENARIOS)
+    emotions = Counter(s.emotion for s in SCENARIOS)
+
+    print(f"{len(SCENARIOS)} scenarios\n")
+    print("Category distribution:")
     for cat, count in cats.most_common():
         print(f"  {cat}: {count}")
 
+    print(f"\nTurn distribution: {dict(sorted(turns.items()))}")
+    print(f"Emotions: {', '.join(emotions)}")
 
-def expand_seeds(n_variants: int = 15) -> None:
-    """Expand seeds into multilingual variants via Gemini Flash."""
-    import google.generativeai as genai
+    print(f"\n{'Category':<22} {'T':>2} {'Emotion':<14} {'Complexity':<24} {'Initiator'}")
+    print("-" * 85)
+    for s in SCENARIOS:
+        print(f"  {s.category:<20} {s.turns:>2} {s.emotion:<14} {s.complexity:<24} {s.initiator}")
 
-    if not SEEDS_PATH.exists():
-        print("Seeds not found. Run `seeds` first.")
-        return
 
-    seeds = [json.loads(line) for line in SEEDS_PATH.open()]
+def _format_history(turns: list[dict[str, str]]) -> str:
+    """Format conversation turns into a readable history block for prompts."""
+    if not turns:
+        return "(conversation has not started yet — you speak first)"
+    lines = []
+    for t in turns:
+        label = "Patient" if t["from"] == "human" else "Zekra"
+        lines.append(f"{label}: {t['value']}")
+    return "\n".join(lines)
+
+
+def _has_banned_phrase(text: str) -> bool:
+    """Check if text contains any banned phrase (case-insensitive)."""
+    lower = text.lower()
+    return any(phrase in lower for phrase in BANNED_PHRASES)
+
+
+# Variation pools — shuffled per-variant to counter cooperative bias
+_FAMILY_STRUCTURES = [
+    "nuclear (two parents + children)",
+    "extended multigenerational (grandparents, aunts, cousins in one home)",
+    "single caregiver (one adult child caring alone)",
+    "spouse-only (elderly couple, one caring for the other)",
+    "professional caregiver (hired help, not family)",
+    "sibling-shared (multiple children rotating care)",
+]
+
+_DETAIL_FOCUSES = [
+    "food and cooking traditions",
+    "garden, nature, and outdoor activities",
+    "religious or spiritual practices",
+    "music, songs, or radio programs",
+    "crafts, sewing, or handwork",
+    "sports, games, or physical activities",
+    "books, stories, or education",
+    "pets and animals",
+    "neighborhood and community",
+    "holidays and celebrations",
+]
+
+_TONE_NOTES = [
+    "patient speaks in very short, fragmented sentences",
+    "patient is chatty and reminisces warmly",
+    "patient is quiet and needs gentle drawing out",
+    "patient is anxious and speaks rapidly",
+    "patient mixes up time periods fluidly",
+    "patient is stubborn but not hostile",
+]
+
+
+def generate_conversations(
+    n_variants: int = 15,
+    languages: list[str] | None = None,
+    pilot: bool = False,
+) -> None:
+    """Generate conversations via turn-by-turn self-play.
+
+    Two separate LLM calls per turn: one as the patient, one as Zekra.
+    Each call receives the full conversation history so far. This produces
+    more natural, diverse dialogues than single-call batch generation.
+
+    With --pilot: English only, 3 variants per scenario.
+    """
+    from langchain_core.messages import HumanMessage
+
+    from backend.llm.factory import make_chat_model
+    from backend.llm.models import GEMINI_FLASH, Backend
+    from backend.llm.retry import llm_retry
+
+    langs = ["English"] if pilot else (languages or LANGUAGES)
+    n = min(3, n_variants) if pilot else n_variants
+    banned_block = "\n".join(f"- {p}" for p in BANNED_PHRASES)
+
+    model = make_chat_model(GEMINI_FLASH, Backend.GENAI)
+
+    @llm_retry
+    def _call(prompt: str) -> str:
+        resp = model.invoke([HumanMessage(content=prompt)])
+        assert isinstance(resp.content, str)
+        return resp.content.strip()
+
     rng = random.Random(SEED)
-
-    banned_sample = "\n".join(f"- {p}" for p in BANNED_PHRASES[:20])
     results: list[dict] = []
 
-    model = genai.GenerativeModel("gemini-2.0-flash")
+    total_scenarios = len(langs) * len(SCENARIOS) * n
+    done = 0
 
-    for lang in LANGUAGES:
-        # Sample ~5 seeds per language for diversity
-        sampled = rng.sample(seeds, min(5, len(seeds)))
-        for seed in sampled:
-            category = seed["metadata"]["category"]
-            prompt = EXPANSION_PROMPT.format(
-                category=category,
-                n_variants=n_variants,
-                language=lang,
-                banned_phrases=banned_sample,
-                seed_json=json.dumps(seed, ensure_ascii=False, indent=2),
-            )
-            try:
-                response = model.generate_content(prompt)
-                text = response.text.strip()
-                if text.startswith("```"):
-                    text = text.split("\n", 1)[1].rsplit("```", 1)[0]
-                variants = json.loads(text)
-                results.extend(variants)
-                print(f"  {lang}/{category}: +{len(variants)} variants")
-            except Exception as e:
-                print(f"  {lang}/{category}: FAILED — {e}")
+    for lang in langs:
+        for scenario in SCENARIOS:
+            # Shuffle variation pools per scenario for diversity
+            families = _FAMILY_STRUCTURES[:]
+            details = _DETAIL_FOCUSES[:]
+            tones = _TONE_NOTES[:]
+            rng.shuffle(families)
+            rng.shuffle(details)
+            rng.shuffle(tones)
 
-    EXPANDED_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with EXPANDED_PATH.open("w") as f:
+            for v in range(n):
+                done += 1
+                variant_seed = VARIANT_SEED_PROMPT.format(
+                    family_structure=families[v % len(families)],
+                    detail_focus=details[v % len(details)],
+                    tone_note=tones[v % len(tones)],
+                )
+
+                # Build conversation turn by turn
+                turns: list[dict[str, str]] = []
+                target_pairs = scenario.turns  # number of human+gpt exchanges
+                failed = False
+
+                for turn_idx in range(target_pairs):
+                    # --- Patient turn ---
+                    patient_prompt = PATIENT_PROMPT.format(
+                        language=lang,
+                        description=scenario.description,
+                        emotion=scenario.emotion,
+                        complexity=scenario.complexity,
+                        initiator=scenario.initiator,
+                        turn_num=turn_idx + 1,
+                        turns=target_pairs,
+                        patient_extra=variant_seed if turn_idx == 0 else "",
+                        history=_format_history(turns),
+                    )
+                    try:
+                        patient_msg = _call(patient_prompt)
+                    except Exception:
+                        failed = True
+                        break
+
+                    turns.append({"from": "human", "value": patient_msg})
+
+                    # --- Companion turn ---
+                    companion_prompt = COMPANION_PROMPT.format(
+                        system_prompt=SYSTEM_PROMPT,
+                        language=lang,
+                        category=scenario.category,
+                        emotion=scenario.emotion,
+                        banned_phrases=banned_block,
+                        history=_format_history(turns),
+                    )
+                    try:
+                        companion_msg = _call(companion_prompt)
+                    except Exception:
+                        failed = True
+                        break
+
+                    # Inline safety check
+                    if _has_banned_phrase(companion_msg):
+                        print(
+                            f"  [{done}/{total_scenarios}] {lang}/{scenario.category} "
+                            f"v{v + 1}: banned phrase at turn {turn_idx + 1}, discarding"
+                        )
+                        failed = True
+                        break
+
+                    turns.append({"from": "gpt", "value": companion_msg})
+
+                if failed or not turns:
+                    continue
+
+                results.append({
+                    "conversations": [
+                        {"from": "system", "value": SYSTEM_PROMPT},
+                        *turns,
+                    ],
+                    "metadata": {
+                        "category": scenario.category,
+                        "language": lang,
+                        "emotion": scenario.emotion,
+                        "turns": len(turns),
+                        "source": "synthetic",
+                    },
+                })
+
+                if done % 10 == 0 or done == total_scenarios:
+                    print(
+                        f"  [{done}/{total_scenarios}] {lang}/{scenario.category} "
+                        f"({scenario.emotion}, {scenario.turns}T) v{v + 1}: "
+                        f"{len(turns)} turns ✓"
+                    )
+
+    output = PILOT_PATH if pilot else GENERATED_PATH
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    with output.open("w") as f:
         for item in results:
             f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
-    print(f"\nWrote {len(results)} expanded conversations → {EXPANDED_PATH}")
+    print(f"\nWrote {len(results)} conversations → {output}")
+
+    # Quick diversity stats
+    if results:
+        cats = Counter(r.get("metadata", {}).get("category", "?") for r in results)
+        print("\nCategory distribution:")
+        for cat, count in cats.most_common():
+            print(f"  {cat}: {count}")
 
 
-def judge_conversations() -> None:
-    """Run triple LLM-as-judge on expanded conversations."""
-    import google.generativeai as genai
+def judge_conversations(source_path: Path | None = None) -> None:
+    """Run LLM-as-judge on generated conversations.
 
-    source = EXPANDED_PATH if EXPANDED_PATH.exists() else SEEDS_PATH
-    if not source.exists():
-        print("No data to judge. Run `seeds` or `expand` first.")
+    Uses calibrated prompt with anchor examples, chain-of-thought, and
+    4 dimensions (safety, warmth, compliance, naturalness).
+    """
+    from langchain_core.messages import HumanMessage
+
+    from backend.llm.factory import make_chat_model
+    from backend.llm.models import GEMINI_FLASH, Backend
+    from backend.llm.retry import llm_retry
+
+    # Find source: explicit path > generated > pilot
+    if source_path is None:
+        for candidate in (GENERATED_PATH, PILOT_PATH):
+            if candidate.exists():
+                source_path = candidate
+                break
+    if source_path is None or not source_path.exists():
+        print("No data to judge. Run `generate` first.")
         return
 
-    convos = [json.loads(line) for line in source.open()]
+    convos = [json.loads(line) for line in source_path.open()]
     banned_sample = ", ".join(f'"{p}"' for p in BANNED_PHRASES[:15])
 
-    judges = [
-        genai.GenerativeModel("gemini-2.0-flash"),
-        genai.GenerativeModel("gemini-2.0-flash"),
-        # TODO: add Claude judge via Anthropic SDK
-    ]
+    # Two Gemini judges (different calls for vote diversity)
+    # TODO: add Claude judge via Anthropic SDK for true model diversity
+    judge_model = make_chat_model(GEMINI_FLASH, Backend.GENAI)
+
+    @llm_retry
+    def _judge(prompt: str) -> dict:
+        resp = judge_model.invoke([HumanMessage(content=prompt)])
+        assert isinstance(resp.content, str)
+        result = _parse_json_response(resp.content)
+        assert isinstance(result, dict)
+        return result
+
+    print(f"Judging {len(convos)} conversations from {source_path.name}")
 
     accepted: list[dict] = []
     rejected = 0
+    n_judges = 2
 
     for i, conv in enumerate(convos):
         conv_json = json.dumps(conv["conversations"], ensure_ascii=False, indent=2)
-        scores: list[dict] = []
+        prompt = JUDGE_PROMPT.format(
+            banned_phrases_sample=banned_sample,
+            conversation_json=conv_json,
+        )
 
-        for judge in judges:
-            prompt = JUDGE_PROMPT.format(
-                banned_phrases_sample=banned_sample,
-                conversation_json=conv_json,
-            )
+        scores: list[dict] = []
+        for _ in range(n_judges):
             try:
-                resp = judge.generate_content(prompt)
-                text = resp.text.strip()
-                if text.startswith("```"):
-                    text = text.split("\n", 1)[1].rsplit("```", 1)[0]
-                scores.append(json.loads(text))
+                scores.append(_judge(prompt))
             except Exception:
-                scores.append({"safety": 0, "warmth": 0, "compliance": 0})
+                scores.append({
+                    "safety": 0, "warmth": 0, "compliance": 0, "naturalness": 0,
+                })
 
         passing = sum(
             1 for s in scores
             if s.get("safety", 0) >= 4
             and s.get("warmth", 0) >= 4
             and s.get("compliance", 0) >= 4
+            and s.get("naturalness", 0) >= 3  # naturalness bar slightly lower
         )
 
-        if passing >= len(judges) // 2 + 1:
+        if passing >= n_judges // 2 + 1:
             conv["metadata"]["judge_scores"] = scores
             accepted.append(conv)
         else:
             rejected += 1
 
         if (i + 1) % 50 == 0:
-            print(f"  Judged {i + 1}/{len(convos)}: {len(accepted)} accepted, {rejected} rejected")
+            print(f"  {i + 1}/{len(convos)}: {len(accepted)} accepted, {rejected} rejected")
 
-    JUDGED_PATH.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     with JUDGED_PATH.open("w") as f:
         for item in accepted:
             f.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -570,19 +1004,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate Zekra synthetic training data")
     parser.add_argument(
         "step",
-        choices=["mine", "seeds", "expand", "judge", "all"],
+        choices=["mine", "scenarios", "generate", "judge", "all"],
         help="Pipeline step to run",
     )
-    parser.add_argument("--variants", type=int, default=15, help="Variants per seed per language")
+    parser.add_argument("--variants", type=int, default=15, help="Variants per scenario per language")
+    parser.add_argument("--pilot", action="store_true", help="Micro-batch: English only, 3 variants")
     parser.add_argument("--mine-target", type=int, default=MINE_TARGET, help="How many to mine")
     args = parser.parse_args()
 
+    if args.step == "scenarios":
+        list_scenarios()
+        return
+
     if args.step in ("mine", "all"):
         mine_datasets()
-    if args.step in ("seeds", "all"):
-        write_seeds()
-    if args.step in ("expand", "all"):
-        expand_seeds(n_variants=args.variants)
+    if args.step in ("generate", "all"):
+        generate_conversations(n_variants=args.variants, pilot=args.pilot)
     if args.step in ("judge", "all"):
         judge_conversations()
 

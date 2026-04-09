@@ -708,3 +708,34 @@ From JMIR Aging 2025 study on culturally relevant Alzheimer's AI:
 - Terms of endearment for elders are culture-specific and should feel native, not translated
 
 The expansion prompt should include per-language cultural context blocks rather than a generic "culturally adapted" instruction.
+
+## 2026-04-08: Self-play turn-by-turn generation replaces single-call batch
+
+### Decision
+Replaced single-call batch generation (one LLM call returns N full conversations) with turn-by-turn self-play (alternating patient/companion calls, building each conversation one message at a time).
+
+### Why
+Research shows turn-by-turn generation produces significantly better synthetic dialogues:
+- **Waldis et al. (2025)**: 10x higher win rate on authenticity vs single-prompt. Held across GPT-4o and Llama 3.3 70B.
+- **Multi-Turn TOD Synthesis (2025)**: cosine similarity between dialogues dropped from 0.921 → 0.827 (= higher diversity).
+- **CAMEL (Li et al., 2023)**: multi-turn role-play outperformed single-shot on task completion quality.
+
+The core insight: when a model writes an entire conversation at once, it's writing a screenplay — planned, formulaic, with later variants degrading. Turn-by-turn, the model is *living* the conversation — each response reacts to what was actually said.
+
+### Tradeoff
+~6x more API calls (each turn is a separate call instead of one call per N conversations). Acceptable with Gemini Flash pricing at our scale (~4,500 conversations).
+
+### Known risks to mitigate
+- **Cooperative bias**: LLM playing both sides tends to be too agreeable. Counter with scenario specs that explicitly set patient emotion (agitated, confused, suspicious) and require the patient agent to stay in character.
+- **Mode collapse**: vary temperature across variants, use the scenario matrix for structural diversity.
+
+### How it works
+1. Patient agent generates next patient message (given scenario + conversation history)
+2. Companion agent generates Zekra's response (given system prompt + conversation history, as if it *is* Zekra)
+3. Alternate until target turn count reached
+4. Each gpt turn is validated inline for banned phrases — bail early if safety fails
+
+Sources:
+- Waldis et al. (2025): https://arxiv.org/abs/2502.18650v1
+- CAMEL (2023): https://arxiv.org/abs/2303.17760
+- Multi-Turn TOD Synthesis (2025): https://arxiv.org/html/2602.23610

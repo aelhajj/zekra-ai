@@ -433,3 +433,32 @@ These teach the communication *patterns* we need: empathy, validation, active li
 - Prioritize samples involving: confusion, repetition, validation, patience, cognitive support, elderly/aging
 - Filter out: clinical diagnosis, medication advice, confrontational therapy techniques
 - Weight empathetic + validating responses higher than analytical/diagnostic ones
+
+## Synthetic Data Generation — Prompting & Evaluation Research
+
+### Synthetic Data Best Practices
+- **COLM 2024 "Best Practices and Lessons Learned on Synthetic Data"**: https://arxiv.org/abs/2404.07503 — Comprehensive survey. Key findings: LLMs have typicality bias (mode collapse), iterative refinement beats one-shot generation, synthetic data can propagate hallucinations. 3-5 few-shot examples is the sweet spot.
+- **WizardLM Evol-Instruct**: https://arxiv.org/abs/2304.12244 — Evolve seed instructions through 5 dimensions (add constraints, deepen, concretize, increase reasoning steps, complicate input) for diversity without quality loss.
+- **Verbalized Sampling (ACL 2025)**: https://arxiv.org/abs/2510.01171 — Ask model for distribution of responses instead of single response. 1.6-2.1x diversity improvement, training-free, model-agnostic.
+- **MetaSynth Agentic Scaffolds (Findings of ACL 2025)**: https://arxiv.org/abs/2504.12563 — Meta-LLM orchestrating expert agents for domain-specific synthetic data. 25M tokens adapted Mistral-7B to specialized domains.
+- **OpenAI Cookbook — Synthetic Data Generation**: https://developers.openai.com/cookbook/examples/sdg1 — Embed generated data → K-means clustering → identify underrepresented clusters → generate more for gaps.
+- **IBM Prompting-Based SDG**: https://arxiv.org/abs/2405.09335 — Few-shot structure: include one "bad" example with explanation to constrain generation.
+
+### Self-Play / Turn-by-Turn Dialogue Generation
+- **Waldis et al. (2025) "Dual-Prompt vs Single-Prompt Dialogue Generation"**: https://arxiv.org/abs/2502.18650v1 — Direct head-to-head comparison. Dual-prompt (turn-by-turn, two separate LLM roles) achieved win rate up to 10x higher than single-prompt on authenticity judgments. Held across GPT-4o and Llama 3.3 70B. Tradeoff: ~6x token cost.
+- **CAMEL (Li et al., 2023)**: https://arxiv.org/abs/2303.17760 — Inception-prompted role-playing where two LLM agents alternate turns. Ablation: multi-turn role-play outperformed single-shot generation on task completion quality.
+- **LLM-Driven Multi-Turn TOD Synthesis (2025)**: https://arxiv.org/html/2602.23610 — Turn-by-turn generation with separate user/assistant agents. Lower cosine similarity between dialogues (0.827 vs 0.921 for baselines) = higher diversity. 70% of dialogues had unique topics.
+- **SPIN — Self-Play Fine-Tuning (Chen et al., 2024)**: https://arxiv.org/abs/2401.01335 — Different use case (iterative fine-tuning via self-play, not data generation), but demonstrates self-play can beat DPO with GPT-4 preference data.
+
+### LLM-as-Judge
+- **Comprehensive Survey on LLM-as-a-Judge (arXiv 2024)**: https://arxiv.org/abs/2411.15594 — Pairwise comparison > absolute scoring. Known biases: verbosity, self-preference, position, sycophancy in safety scoring. Diverse model ensembles outperform same-model judges.
+- **LLM-Jury Ensemble**: https://www.emergentmind.com/topics/llm-jury-filtering — Ensemble open-source models achieved 65.1% win rate on AlpacaEval vs GPT-4's 57.5%. Majority vote with 3+ judges, different model families.
+- **Kinde Practical Guide — LLM-as-Judge Done Right**: https://www.kinde.com/learn/ai-for-software-engineering/best-practice/llm-as-a-judge-done-right-calibrating-guarding-debiasing-your-evaluators/ — Gold standard calibration set (30-50 examples), temperature=0 for judges, counter-prompts for bias.
+
+### Healthcare / Elder Care Dialogue & Safety
+- **Systematic Review: CAs for Older Adults (arXiv 2025)**: https://arxiv.org/html/2503.23153v1 — Elderly prefer user-initiated interactions, novelty wear-off by 12 months, need for ongoing relationship depth.
+- **MindTalker (CHI 2024)**: https://dl.acm.org/doi/10.1145/3613904.3642538 — Empowerment over assistance framing, 8-participant pilot for dementia-focused conversational agent.
+- **Culturally Relevant Alzheimer's AI (JMIR Aging 2025)**: https://aging.jmir.org/2025/1/e60566 — Cultural adaptation requires: family hierarchy dynamics, living arrangements, communication styles, attitudes toward memory loss. Black American caregiver study: absent cultural context risks bias and harm.
+- **Red Teaming in Healthcare (PMC 2025)**: https://pmc.ncbi.nlm.nih.gov/articles/PMC11889229/ — Multi-turn stress tests reveal 2-3x higher error rates than single-turn. 50% error rate for advice queries in multi-turn.
+- **Chatbot Red-Teaming Protocol (Nature 2026)**: https://www.nature.com/articles/s41598-026-45719-3 — Systematic adversarial testing protocol for safety-critical conversational agents.
+- **Model Collapse in Synthetic Data**: https://arxiv.org/html/2510.16657v1 — Risks of recursive synthetic data training, quality degradation over generations.
