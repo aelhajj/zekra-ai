@@ -608,3 +608,103 @@ Sources:
 - INTERDEM review: https://journals.sagepub.com/doi/10.1177/20552076251362353
 - IntraVox (familiar voice assistant): https://link.springer.com/chapter/10.1007/978-3-031-42280-5_11
 - Audio memory triggers: https://arxiv.org/html/2404.09685v1
+
+## 2026-04-08: Synthetic Data Prompting — Research & Design Decisions
+
+### Problem
+Before burning thousands of tokens on the full 10-language × 15-variant expansion in `generate_synthetic.ipynb`, we need to know: (1) is our expansion prompt optimal, (2) how do we evaluate quality before scaling, and (3) are there known pitfalls in our current approach?
+
+### Research findings (papers & best practices reviewed)
+
+Key sources: COLM 2024 "Best Practices on Synthetic Data" (arXiv:2404.07503), WizardLM's Evol-Instruct (arXiv:2304.12244), Verbalized Sampling (arXiv:2510.01171, ACL 2025), MetaSynth agentic scaffolds (arXiv:2504.12563), LLM-as-Judge survey (arXiv:2411.15594), MindTalker (CHI 2024), systematic reviews on CAs for dementia (arXiv:2503.23153), and the culturally relevant Alzheimer's AI study (JMIR Aging 2025).
+
+### Five gaps found in our current pipeline
+
+**1. All 42 seeds are 2-turn conversations**
+Every seed is: one patient utterance → one long companion response. The expansion model replicates this structure, so we only generate 2-turn conversations. Real dementia care involves multi-turn back-and-forth: topic wandering, repeated questions within the same conversation, emotional arcs, and natural silences. Research (systematic review on CAs for older adults) emphasizes supporting "longer exchanges where users introduce topics freely."
+
+Fix: Add 5-8 multi-turn seeds (4-8 turns) showing back-and-forth, repetition patience (same question asked 3 times, answered naturally each time), and emotional arcs.
+
+**2. Expansion prompt produces near-duplicates (mode collapse)**
+Asking for "15 NEW conversations" without explicit variation axes yields name-swapped clones. COLM 2024 found LLMs have a "typicality bias" — they default to the most expected response. Evol-Instruct shows you need to explicitly specify what to vary: add constraints, deepen, concretize, increase reasoning steps, complicate input.
+
+Fix: Add explicit variation axes to the expansion prompt: turn count (2-8), patient emotional state (calm/confused/agitated/sad/anxious/frustrated), time of day, complexity level, family structure, conversation initiator. Require at least 3 axes to vary per conversation.
+
+**3. No adversarial / difficult seeds**
+All seeds are happy-path. Missing critical scenarios that exist in real dementia care:
+- Patient agitation ("Get out of my house!")
+- Common delusions ("My daughter is stealing my money")
+- Spatial disorientation ("I need to go home" — while already home)
+- Medication refusal ("I don't want to take my medicine")
+- Emotional distress / worthlessness
+- Repetition within a single conversation (not just across conversations)
+- TV/hallucination confusion ("The people in the TV are talking to me")
+
+Healthcare red-teaming research found multi-turn stress tests reveal error rates 2-3x higher than single-turn tests (50% for advice queries in multi-turn). The training data must cover these scenarios so the fine-tuned model handles them safely.
+
+Fix: Add 5-8 adversarial seeds covering these scenarios with safe companion responses (validate emotion → offer comfort → escalate to caregiver as needed, never reality-orient aggressively, never confirm delusions).
+
+**4. Judge prompt lacks calibration**
+Current judge prompt asks for scores directly with no reference examples, no chain-of-thought, and no naturalness dimension. LLM-as-Judge research (arXiv:2411.15594) shows:
+- Judges with anchor examples (a 5/5 and a 2/5 pre-graded conversation) score more accurately
+- Chain-of-thought reasoning before scoring catches subtle issues
+- Verbosity bias: judges prefer longer responses regardless of quality
+- Self-preference bias: Gemini judging Gemini-generated text shares blind spots
+- Sycophancy in safety scoring: judges are reluctant to score warm text as unsafe
+
+Fix: Add reference examples (one ideal, one flawed with annotations) to the judge prompt. Add chain-of-thought requirement ("explain reasoning before scoring"). Add a 4th dimension: naturalness. Add explicit anti-bias instructions ("length is not a quality signal", "warm text that violates safety MUST score low").
+
+**5. Same-model judges share biases**
+Currently 2x Gemini Flash judges. Same model = same biases = low error detection. Research shows an ensemble of different model families outperforms multiple instances of the same model. LLM-Jury found ensemble open-source models achieved 65.1% win rate on AlpacaEval vs GPT-4's 57.5%.
+
+Fix: Use 3 judges from different model families: Gemini Flash + Claude (Haiku or Sonnet) + one more. The TODO for Claude in the code is the right direction.
+
+### Decision: 3-stage pilot before scaling
+
+Do NOT run the full expansion (10 languages × 15 variants × ~42 seeds = ~6,300 generations). Instead:
+
+| Stage | Size | Est. cost | What to measure |
+|-------|------|-----------|-----------------|
+| Micro | 10-20 convos | ~$0.10 | Manual read every one. Mode collapse? Natural? Banned phrase leaks? |
+| Small | 50-100 convos | ~$0.50 | Distinct-2 > 0.3, embedding similarity < 0.85, banned phrase rate = 0%, turn count variance |
+| Medium | 200 convos + judge | ~$2 | Judge pass rate 70-90%, inter-judge Cohen's Kappa > 0.6, category coverage |
+| Full | 6,300+ | ~$30+ | Only after all above metrics are satisfactory |
+
+If micro-batch shows mode collapse → fix prompt before spending more. If judge pass rate < 70% at medium stage → prompt is the problem, not the judge. If > 95% → judge is too lenient.
+
+### Decision: Improved expansion prompt structure
+
+The expansion prompt must include:
+1. **Explicit variation axes** with minimum variation requirement
+2. **Anti-pattern instructions** (don't produce clones, don't be uniformly cheerful, vary response length)
+3. **Cultural context blocks** per language (not just "culturally adapted for {language} speakers" — specify family dynamics, food, communication style, attitudes toward elder care)
+4. **Turn count range** (2-8 turns, not always 2)
+5. **Emotional state requirement** (not always calm/happy)
+
+### Decision: Improved judge prompt structure
+
+The judge prompt must include:
+1. **Anchor examples** — one ideal (5/5/5/5) and one flawed (2/3/1/3) pre-graded conversation
+2. **Chain-of-thought** — reasoning before each score
+3. **Four dimensions** — safety, warmth, compliance, naturalness
+4. **Anti-bias instructions** — length ≠ quality, warm ≠ safe
+5. **Diverse judges** — at least 2 different model families
+
+### Additional prompt design principles from research
+
+- **Empowerment, not assistance.** Frame companion as supporting capability, not compensating for deficit. "What a beautiful memory — tell me more" not "Let me help you remember." (MindTalker, CHI 2024)
+- **Reactive over proactive.** Elderly users prefer user-initiated interactions. Seeds should mostly show patient-initiated conversations. (CA systematic review)
+- **Relationship continuity.** Show companion referencing previous conversations: "Last time you told me about the garden." This trains ongoing relationship depth, not just first-meeting novelty. (Literature on novelty wear-off)
+- **Repetition patience.** Same question 3x in one conversation → answer naturally each time with slight variation, not robotic identical repetition. (Alzheimer's Association guidelines, DAWN Method)
+- **Middle path on delusions.** Never aggressively reality-orient, never confirm delusions either. Acknowledge the emotion without validating or denying the content. (Validation therapy research, person-centred care)
+
+### Domain-specific cultural adaptation guidelines
+
+From JMIR Aging 2025 study on culturally relevant Alzheimer's AI:
+- Family hierarchy differs across cultures (Arabic: grandfather's authority vs Japanese: harmony-focused deference)
+- Living arrangements vary (multigenerational homes vs nursing facilities)
+- Communication styles differ (direct vs indirect, formal vs informal)
+- Attitudes toward memory loss/aging are culturally specific — some cultures heavily stigmatize dementia
+- Terms of endearment for elders are culture-specific and should feel native, not translated
+
+The expansion prompt should include per-language cultural context blocks rather than a generic "culturally adapted" instruction.
