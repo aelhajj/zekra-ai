@@ -39,16 +39,43 @@ class Person(BaseModel):
 
 
 class Photo(BaseModel):
-    """A photo of a person, potentially at different ages."""
+    """A raw uploaded image. A photo may contain zero, one, or many detected faces.
+
+    Face-level attributes (embedding, bbox, age_era) live on FaceDetection — a single
+    photo can contain multiple people at different life stages, so those can't be
+    photo-level fields.
+    """
 
     id: str
-    person_id: str
-    file_path: str = Field(description="Relative path to the image file")
-    label: str = Field(description="Short description, e.g. 'Ahmad age 5 at the park'")
-    date_taken: dt.date | None = None
+    file_path: str = Field(description="Relative path to the image file on disk")
+    label: str = Field(description="Caregiver-provided caption, e.g. 'Family Eid 2023'")
+    date_taken: dt.date | None = Field(
+        default=None, description="EXIF capture date if available"
+    )
+    uploaded_at: dt.datetime = Field(
+        default_factory=dt.datetime.now,
+        description="Server clock at ingest; distinct from EXIF date_taken",
+    )
+
+
+class FaceDetection(BaseModel):
+    """A single detected face within a Photo.
+
+    One Photo can have many FaceDetections (group photos). Each face carries its
+    own age_era because people in the same photo can be at different life stages.
+    The 512-d embedding and 4-d bbox live in the Kuzu schema as FLOAT[N] columns,
+    not on this Pydantic model — see backend/graph/schema.py.
+    """
+
+    id: str
+    photo_id: str = Field(description="Parent Photo id; persisted as HAS_FACE edge")
+    detection_score: float = Field(description="InsightFace detector confidence (0..1)")
     age_era: str | None = Field(
         default=None,
-        description="Life stage: child, teen, young_adult, adult, middle_aged, elderly",
+        description="Life stage inferred for this face: child, teen, young_adult, adult, middle_aged, elderly",
+    )
+    thumbnail_path: str = Field(
+        description="Cropped face thumbnail on disk, for caregiver review UI"
     )
 
 

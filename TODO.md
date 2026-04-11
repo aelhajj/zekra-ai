@@ -5,9 +5,9 @@
 > - **[FE]** frontend (React, Vite, components, UI)
 > - **[ML]** fine-tuning / data work (Unsloth, LoRA, dataset prep)
 > - **[Mobile]** Flutter / on-device
-> - **[BE+FE]** needs coordination — typically an API contract freeze first
+> - **[BE+FE]** needs coordination — full-stack smoke once both sides are in
 >
-> Rule of thumb: FE can start any [FE] item against a mocked `lib/api.ts` as soon as the endpoint shape is agreed — no need to wait for BE implementation. Coordinate on schema in `backend/models/` + endpoint shapes before parallel work kicks off.
+> Rule of thumb: **BE-first for now.** Schemas and endpoint shapes are still in flux, so FE work follows real BE endpoints rather than mocks. Revisit when the surface stabilizes.
 
 ## Phase 0: Research & Design (done)
 - [x] Project setup — pyproject.toml, directory structure, deps
@@ -55,83 +55,133 @@
 - [x] Threshold calibration — 0.4/0.7 validated: 0.4 catches all true matches, 0.7 rarely triggers (most cross-age scores land 0.4–0.65)
 - [x] `tests/test_vision.py` — embedder (path, bytes, batch, determinism), search_by_vector, get_candidate_context
 
-## Phase 2.5: Group photo support + batch onboarding (blocks e2e test)
-> Breaks the "1 photo = 1 person" assumption. Adds face clustering for caregiver bootstrap flow: dump a folder → label clusters → KG populated.
+## Phase 2.5: LangGraph photo ingestion pipeline
+> Breaks the "1 photo = 1 person" assumption. One LangGraph ingestion graph handles any batch size (1 to N photos), same code path. Face clustering is ephemeral graph state, never a KG entity. One mutation endpoint (`POST /ingest`) drives the entire flow: detect → match → auto-assign → cluster → interrupt for caregiver review → apply labels → discard unlabeled. No migration — delete `packs/` and re-seed.
 
-### Local LLM setup (prerequisite — unblocks e2e test) — [BE]
+### Local LLM setup (prerequisite) — [BE]
 - [ ] Pull Gemma 4 E2B via Ollama (`ollama pull gemma4:e2b`) — verify the tag exists on Ollama registry first
 - [ ] Document `ollama serve` as a prerequisite for running the backend
 - [ ] Smoke-test: backend chat endpoint works against local Ollama
 
-### Schema refactor — FaceDetection + Cluster nodes — [BE]
-> Blocks FE cluster review UI: FE can build against the API contract (see `API endpoints` below) with mocked responses, but cannot smoke-test until schema lands.
-- [ ] Add `FaceDetection` Pydantic model `{id, photo_id, bbox, det_score, age_era, thumbnail_path}`
-- [ ] Add `FaceDetection` node table to `graph/schema.py` with `FLOAT[512]` embedding and `FLOAT[4]` bbox — requires a small special case in `_TYPE_MAP` / `NodeTable.ddl()` so bbox isn't serialized as a JSON string like other `list[float]` fields
-- [ ] Move HNSW vector index from `Photo` → `FaceDetection` (one-time drop+recreate during migration; index persists normally afterward — data dir is gitignored, rebuild cost is seconds on our scale)
-- [ ] Drop `person_id` and `age_era` from `Photo` model — `Photo` becomes a raw-image node (file_path, label, date_taken, EXIF metadata only). `age_era` moves to `FaceDetection` because in group photos people can be at different life stages
-- [ ] Add `HAS_FACE` rel (`Photo` → `FaceDetection`) and `OF_PERSON` rel (`FaceDetection` → `Person`)
-- [ ] Add `Cluster` Pydantic model `{id, created_at, date_range_start, date_range_end, representative_face_ids, status}` where `status` ∈ {unlabeled, labeled}
-- [ ] Add `Cluster` node table and `IN_CLUSTER` rel (`FaceDetection` → `Cluster`)
-- [ ] **Search-time filter for `identify_person`**: HNSW query over `FaceDetection` must resolve via `OF_PERSON` — unlabeled faces in the vector index must not surface as identification matches (post-filter in the Cypher query)
-- [ ] Update `graph_builder.py` to produce `FaceDetection` nodes from JSONL
-- [ ] Update `vision/search.py` — `search_by_vector()` queries `FaceDetection`, resolves via `OF_PERSON`, filters out unlabeled
-- [ ] Update `pipelines/ingest.py` persist step for new schema
-- [ ] Update agent tools that query `Photo` (`get_person_profile`, `identify_person`)
-- [ ] Update tests (`test_graph.py`, `test_vision.py` fixtures) + new `tests/test_clustering.py` covering over-split behavior, co-occurrence filter correctness, merge ranking, and Cluster lifecycle (create → merge → label → delete)
-- [ ] Adapt guardrail tests (`test_guardrails.py`) for new schema — tool result sanitization still scrubs correctly when `Photo` no longer carries `person_id`
+### Dependencies — [BE]
+- [ ] Add `langgraph-checkpoint-sqlite` to `pyproject.toml` (SqliteSaver ships separately from langgraph)
+- [ ] Add `scikit-learn` to `pyproject.toml` (DBSCAN)
 
-### Vision: multi-face detection + EXIF — [BE]
-- [ ] `FaceEmbedder.detect_all()` — return all faces with bbox, det_score, embedding (not just largest)
-- [ ] `vision/exif.py` — extract `date_taken`, GPS from Pillow `_getexif()` (pre-fill metadata)
-- [ ] Save cropped face thumbnails to disk for cluster preview UI
+### Schema rewrite — [BE]
+> No migration path. `rm -rf packs/ && uv run python scripts/seed_demo.py && uv run python scripts/eval_faces.py` is the dev loop.
 
-### Clustering — two-stage design — [BE]
-> Over-split first with tight DBSCAN, then suggest merges using non-image signals. Avoids the "sister merge" failure mode by using co-occurrence as a hard constraint.
+**Models (`backend/models/graph.py`):**
+- [ ] Rewrite `Photo`: `{id, file_path, label, date_taken: date | None, uploaded_at: datetime}`. Drop `person_id`, `age_era`, and any embedding field. `uploaded_at` is server-set (distinct from EXIF `date_taken`).
+- [ ] New `FaceDetection`: `{id, photo_id, detection_score: float, age_era: str | None, thumbnail_path: str}`. `embedding` and `bounding_box` live as schema extras, not model fields.
+- [ ] **No `Cluster` model.** Clusters are ephemeral state inside the LangGraph run, not a persistent entity.
 
-#### Stage 1 — tight DBSCAN (over-split intentionally)
-- [ ] Add `scikit-learn` to deps
-- [ ] `vision/clustering.py` — DBSCAN on **L2-normalized** embeddings (cosine metric, `eps=0.30`, `min_samples=2`); InsightFace embeddings are not normalized by default
-- [ ] Err toward over-splitting: cross-age photos of same person may land in different clusters (fixed in stage 2)
-- [ ] `pick_representatives()` — N faces closest to cluster centroid for preview
-- [ ] Persist DBSCAN output as `Cluster` nodes with `IN_CLUSTER` edges from each `FaceDetection`; `date_range` computed from member faces' photo dates
+**Schema (`backend/graph/schema.py`):**
+- [ ] Rewrite `PHOTO` `NodeTable` — no more `embedding` extra column
+- [ ] New `FACE_DETECTION` `NodeTable` with `extra_columns={"embedding": "FLOAT[512]", "bounding_box": "FLOAT[4]"}` and `drop_fields=("photo_id",)` (embedding and bounding_box aren't on the Pydantic model, so only photo_id needs dropping)
+- [ ] Delete `HAS_PHOTO` rel, add `HAS_FACE` (`Photo` → `FaceDetection`)
+- [ ] Add `OF_PERSON` rel (`FaceDetection` → `Person`)
+- [ ] Move HNSW index: `CREATE_VECTOR_INDEX('FaceDetection', 'face_embedding_index', 'embedding', metric := 'cosine')`
 
-#### Stage 2 — merge suggestions with non-image signals
-- [ ] Co-occurrence as hard constraint: **any two clusters with faces in the same Photo cannot merge** (one group photo proves they're different people — solves sister ambiguity)
-- [ ] Concrete merge scoring formula (starting point, calibrate on FG-NET cross-age pairs):
-  - Hard filter: reject pair entirely if co-occurrence detected
-  - Base score: `cosine_sim(centroid_A, centroid_B)`, must be ≥ 0.45 to surface
-  - Temporal bonus: +0.15 if date ranges non-overlapping with ≥ 2yr gap (else 0)
-  - Final rank: `base + bonus`, return top 10 pairs for caregiver review
-- [ ] `propose_merges()` — enumerate cluster pairs, apply filter, rank by formula above
-- [ ] Return type carries face thumbnail pairs so Phase 4 Adapter 2 (VLM verification) is a bolt-on, not a refactor
-- [ ] Re-cluster strategy: on `POST /faces/cluster`, delete all `Cluster` nodes with `status=unlabeled` and rerun DBSCAN over all `FaceDetection`s not linked via `OF_PERSON`. Labeled clusters (if kept) and assigned faces are untouched. Cluster IDs are ephemeral between runs — frontend treats them as session-scoped.
+### Vision layer — [BE]
+- [ ] `FaceEmbedder.detect_all(image) -> list[DetectedFace]` — return every face with bounding_box, detection_score, embedding (not just the largest)
+- [ ] `backend/vision/exif.py` — `extract_metadata(path) -> {date_taken, gps?}` via Pillow `_getexif()`
+- [ ] Save cropped face thumbnails to `data/thumbnails/{face_id}.jpg` at detect time (for caregiver review UI)
+- [ ] Rewrite `backend/vision/search.py`:
+  - [ ] `search_by_vector()` queries `FaceDetection` via `face_embedding_index`, resolves `OF_PERSON` → `Person`
+  - [ ] `labeled_only: bool = True` parameter — unlabeled faces in the HNSW index must never surface as candidates
+  - [ ] Separate thresholds as distinct constants: `CONFIDENCE_HIGH` / `CONFIDENCE_LOW` (patient `/identify` path) and `AUTO_ASSIGN_HIGH` (ingestion auto-assign — tighter, since it matches against the full labeled set rather than one profile photo per subject)
 
-### API endpoints — [BE] (contract freeze first, then FE unblocks)
-> **FE can start Batch Onboarding page as soon as request/response shapes are agreed.** Lock the JSON shape in `lib/api.ts` first, BE implements against it. Put draft Pydantic schemas in `backend/api/routes/` as a contract even before the endpoints work.
-- [ ] `POST /photos/batch` — multi-file upload → detect all faces → store `Photo` + `FaceDetection` nodes
-- [ ] `POST /faces/cluster` — drop existing unlabeled `Cluster` nodes, tight DBSCAN on unassigned detections, persist new `Cluster` nodes + `IN_CLUSTER` edges → return cluster previews with sample crops
-- [ ] `GET /clusters/merge-suggestions` — returns ranked merge candidates with score breakdown + reason ("same time period", "no co-occurrence", cosine sim, temporal bonus)
-- [ ] `POST /clusters/{cluster_id}/merge` — body: `{target_cluster_id}`; rewrites `IN_CLUSTER` edges from source to target, recomputes `date_range` and `representative_face_ids` on target, deletes source cluster
-- [ ] `POST /clusters/{cluster_id}/label` — body: `{name, relationship, ...}`; creates `Person`, adds `OF_PERSON` edges from all member `FaceDetection`s to the new `Person`, marks cluster `status=labeled` (or deletes it — decide during impl)
-- [ ] `GET /faces/unclustered` — faces classified as noise (one-off appearances)
-- [ ] `GET /clusters/{cluster_id}/faces` — full face list for a cluster
-- [ ] `DELETE /clusters/{cluster_id}/faces/{face_id}` — remove a misclustered face back to noise pool (recovery for DBSCAN false-merges of strangers into family clusters); drops the `IN_CLUSTER` edge, recomputes cluster stats
+### Clustering — pure function — [BE]
+> `backend/vision/clustering.py` — pure functions over in-memory dataclasses. No Kuzu queries. Called from the graph node, not from an API endpoint.
 
-### Frontend: batch onboarding page — [FE]
-> Unblocked as soon as the API contract above is frozen. Build against mocked responses in `lib/api.ts`; swap to real endpoints once BE ships them.
-- [ ] Add page routing to `App.tsx` (state-based toggle, no react-router needed)
-- [ ] Header nav: "Chat" / "Setup" buttons
-- [ ] `BatchUpload.tsx` — drag-drop multi-file upload, progress bar
-- [ ] `Clusters.tsx` — grid of cluster cards (3 sample crops each, name + relationship inputs)
-- [ ] `lib/api.ts` — typed fetch wrappers for new endpoints
+- [ ] `dbscan_with_co_occurrence(detections, eps=0.30)` — L2-normalize embeddings, DBSCAN with cosine metric and `min_samples=2`, co-occurrence mask so faces from the same `Photo` can never share a cluster, post-hoc promote noise points to singleton clusters so every detection lands in exactly one cluster
+- [ ] `pick_representatives(cluster, n=3)` — N faces closest to the cluster centroid for preview thumbnails
+- [ ] `propose_merges(clusters, min_cosine=0.45, temporal_bonus=0.15)` — enumerate cluster pairs, reject any pair with co-occurrence as hard filter, score remaining pairs by `cosine_sim(centroid_A, centroid_B) + temporal_bonus` (bonus applied when date ranges non-overlapping with ≥2yr gap), return top 10
+- [ ] Return types carry face thumbnail paths so Phase 4 Adapter 2 (VLM verification) is a bolt-on, not a refactor
 
-### End-to-end validation — [BE+FE]
-- [ ] **[BE]** Tune DBSCAN `eps` on 29 personal photos + FG-NET cross-age pairs as sanity check
-- [ ] **[BE]** Verify group photos yield multiple face detections
-- [ ] **[BE]** Verify cross-age clustering (2012 vs 2025 photos of same person)
-- [ ] **[BE]** **Re-run `scripts/eval_faces.py` under new schema** — confirm no regression from the 70% top-1 baseline after FaceDetection split
-- [ ] **[BE+FE]** Test agent `/chat` with populated KG on real family (full stack smoke)
-- [ ] **[BE]** Update `docs/decisions.md` with: (a) Photo/FaceDetection split rationale, (b) Cluster node vs `cluster_id` column (graph-native merge, date_range + representatives have a home on the node), (c) co-occurrence-as-hard-constraint for merge, (d) merge scoring formula + starting thresholds, (e) bbox as `FLOAT[4]` not JSON string
+### LangGraph ingestion pipeline — [BE]
+> Rewrite of `backend/pipelines/ingest.py` as the graph described below. Each KG-writing step is its own node so LangGraph checkpoints it and does not re-run it on resume (node re-run on resume is a real gotcha — see `reference_langgraph_patterns`).
+
+**State (`IngestState` TypedDict):**
+- [ ] Fields: `photos_in`, `photo_ids`, `detections`, `matches`, `auto_assigned`, `clusters`, `merge_hints`, `labels`. All JSON-serializable (no numpy arrays — convert embeddings to `list[float]` before they enter state)
+- [ ] `matches` shape: `dict[face_id, list[Candidate]]` — top-k (default k=3) candidates per face sorted desc by score, so `await_review` can surface suggestions for mid-confidence clusters
+
+**Nodes (small, single-responsibility):**
+- [ ] `ingest` — save files, set `uploaded_at`, create `Photo` nodes, populate `state["photo_ids"]`
+- [ ] `detect` — multi-face detection + EXIF, create `FaceDetection` nodes with thumbnails, populate `state["detections"]`; if a photo yields zero faces, delete the `Photo` + file (this node is already side-effectful, owning its own cleanup keeps responsibilities local)
+- [ ] `match` — HNSW search per face against labeled KG (`labeled_only=True`, `top_k=3`), populate `state["matches"][face_id]` with the ranked candidate list (each entry: `{person_id, person_name, score}`)
+- [ ] `auto_assign` — for each face whose top-1 candidate scores above `AUTO_ASSIGN_HIGH`, write `OF_PERSON` edge (use `MERGE` for idempotency), add face_id to `state["auto_assigned"]`
+- [ ] `group` — compute `pending = [d for d in state["detections"] if d.face_id not in state["auto_assigned"]]`, call `dbscan_with_co_occurrence(pending)`, populate `state["clusters"]`. **Reads from state, not from the KG** — this is what scopes the run to the current batch and keeps unrelated paused sessions invisible
+- [ ] `suggest` — call `propose_merges(state["clusters"])`, populate `state["merge_hints"]`
+- [ ] `route_after_suggest` — conditional edge: if `len(state["clusters"]) == 0`, go straight to END; otherwise → `await_review`
+- [ ] `await_review` — **pure read, no side effects**: aggregate per-cluster suggestions from `state["matches"]` (for each cluster, collect candidates across its faces, dedupe by `person_id` keeping max score, drop anything below `CONFIDENCE_LOW`, keep top 3), then call `interrupt({clusters: [{id, face_ids, thumbnails, suggested_persons: [{person_id, person_name, score}, ...]}], merge_hints: [...]})`. The resume payload (`Command(resume={"labels": [...]})`) becomes `state["labels"]`. Never wrap `interrupt()` in `try/except`
+- [ ] `apply_labels` — iterate `state["labels"]`, `MERGE (f)-[:OF_PERSON]->(p)` for each face in the labeled clusters, create new `Person` nodes where the payload carries `{new: {...}}`. Idempotent — resume-safe
+- [ ] `discard_unlabeled` — compute `to_discard = [c for c in state["clusters"] if c.id not in labeled_ids]`, `DETACH DELETE` those `FaceDetection` nodes, prune any `Photo` that lost all its faces, `unlink(missing_ok=True)` on file paths. Idempotent
+
+**Compile:**
+- [ ] `backend/llm/checkpointer.py` — factory that returns a `SqliteSaver` at `packs/checkpoints.sqlite`; exposes a helper to list paused threads by walking the saver's backing table (verify the exact table/column names at implementation time — see `reference_langgraph_patterns` memory for the pattern)
+- [ ] `backend/pipelines/ingest.py` exports `get_ingest_graph()` — compiles the `StateGraph` with the checkpointer, caches the compiled graph (it's expensive to rebuild)
+
+### API — [BE]
+> Three endpoints total. Only `POST /ingest` mutates; the other two are reads.
+
+- [ ] `POST /api/v1/ingest` — body: `{photos: [files], thread_id?, resume_with?}`. If `thread_id` present → resume via `Command(resume=resume_with)`; otherwise → start a new run with a fresh thread_id. Response: `{thread_id, status: "interrupted" | "done", interrupt_payload?, state}` where `status` is derived from `state.tasks and any(t.interrupts for t in state.tasks)`
+- [ ] `GET /api/v1/ingest/sessions` — read over the checkpointer backing store: list thread_ids whose latest checkpoint has pending interrupts, with `{thread_id, created_at, num_photos, num_pending, preview_thumbnails}`. Frontend uses this to let the caregiver resume a session they forgot about
+- [ ] `POST /api/v1/identify` — patient flow, update `search_by_vector` call site to match new signature, otherwise unchanged
+- [ ] Delete `backend/api/v1/photos.py` — single-photo upload is subsumed by `/ingest` (a batch of 1 is a batch)
+- [ ] Delete the old `backend/pipelines/ingest.py` body (keep the file, full rewrite)
+- [ ] **No discard/abandon endpoint.** Abandoning a session is `POST /ingest` with `resume_with={"labels": []}` — `discard_unlabeled` drops every face. Same code path as partial labeling
+
+### Agent tool updates — [BE]
+- [ ] `backend/agent/tools.py:get_person_profile` — old query traversed `HAS_PHOTO->Photo` and read `age_era`, `date_taken`; rewrite either as a two-hop traversal `Person <-[:OF_PERSON]- FaceDetection -[:HAS_FACE]- Photo` or (preferred) drop photo metadata from the profile output entirely and let `identify_person` be the only vision-touching agent tool
+- [ ] `backend/agent/tools.py:identify_person` — update to use the new `search_by_vector` signature; behavior unchanged from patient perspective
+
+### Seed + eval rewrite — [BE]
+- [ ] Rewrite `scripts/seed_demo.py` — emit `Photo` + `FaceDetection` + `OF_PERSON` under the new schema; keep the same FG-NET family mapping
+- [ ] Rewrite `scripts/eval_faces.py` — evaluate against the new schema; target remains ≥70% top-1, 0 FP on held-out FG-NET cross-age pairs
+
+### Tests — [BE]
+- [ ] Rewrite `tests/test_graph.py` fixtures for the new schema (Photo without `person_id`, FaceDetection, HAS_FACE, OF_PERSON)
+- [ ] Rewrite `tests/test_vision.py` — `search_by_vector` against FaceDetection, `labeled_only` flag behavior, `AUTO_ASSIGN_HIGH` vs `CONFIDENCE_HIGH` separation
+- [ ] New `tests/test_clustering.py` — pure tests on `dbscan_with_co_occurrence` and `propose_merges` (no Kuzu): over-split behavior, co-occurrence mask correctness, singleton promotion, merge ranking
+- [ ] New `tests/test_ingest_graph.py` — drive the compiled graph end-to-end with `InMemorySaver`:
+  - [ ] 1 photo / empty graph (interrupt → label → END)
+  - [ ] 1 photo / populated graph / confident match (no interrupt, straight to END)
+  - [ ] 1 photo / populated graph / no match (interrupt → label → END)
+  - [ ] Batch / mixed confidence (partial auto-assign + partial cluster-and-label + partial discard in one resume)
+  - [ ] Resume after interrupt: reinvoke with `Command(resume=...)`, verify correct continuation
+  - [ ] Idempotency: force `apply_labels` and `discard_unlabeled` to re-run, verify no duplicate `OF_PERSON` edges and no errors on already-deleted faces/files
+- [ ] Fix the stale TODO reference to `tests/test_guardrails.py` — the actual file is `tests/test_validation.py`; verify sanitization still works under the new schema
+
+### Frontend — [FE]
+> Starts once BE `/ingest` endpoint is stable. All mutations flow through one endpoint; all validation is client-side before submit.
+
+- [ ] Page routing in `App.tsx` (state-based toggle)
+- [ ] Header nav: "Chat" / "Setup"
+- [ ] `BatchUpload.tsx` — drag-drop multi-file upload (size 1 to N), POST to `/ingest`, capture returned `thread_id`
+- [ ] `Review.tsx` — renders the interrupted state: cluster cards with thumbnails, label inputs (existing Person autocomplete OR new-person mini-form), merge hint suggestions
+- [ ] **Local validation before submit:** diff the label draft against `state.clusters`; if any are unlabeled, modal "X of Y faces unlabeled and will be permanently deleted — continue?"; on confirm, POST to `/ingest` with `{thread_id, resume_with: {labels}}`; the backend's `discard_unlabeled` handles the rest
+- [ ] `Sessions.tsx` — lists paused threads from `GET /ingest/sessions`, clicking one resumes into `Review.tsx`
+- [ ] `lib/api.ts` — typed wrappers for `/ingest`, `/ingest/sessions`, `/identify`
+
+### Acceptance gate — [BE]
+- [ ] `rm -rf packs/ && uv run python scripts/seed_demo.py` runs clean
+- [ ] `uv run python scripts/eval_faces.py` reports ≥70% top-1, 0 FP on FG-NET
+- [ ] All ingest graph scenarios pass (`test_ingest_graph.py`)
+- [ ] Manual smoke: 1 photo / batch / resume / partial-label-with-discard flows all work end-to-end through `POST /ingest`
+
+### Docs — [BE]
+- [ ] Update `docs/decisions.md` with:
+  - Photo / FaceDetection split rationale
+  - LangGraph as source of truth for workflow state — no `Cluster` node, no `status` fields, clusters live in the graph checkpoint
+  - One-graph / one-state-per-run principle; batch size is data, not architecture
+  - Co-occurrence as a hard constraint inside DBSCAN (not a stage-2 merge filter)
+  - Noise promotion to singleton clusters (rationale over `min_samples=1`)
+  - `labeled_only=True` on every vector search; stranded faces from paused sessions must not surface as candidates
+  - `AUTO_ASSIGN_HIGH` vs `CONFIDENCE_HIGH` threshold separation
+  - bounding_box as `FLOAT[4]` not JSON string
+  - Discard-via-absence in resume payload (no separate abandon endpoint)
+  - SqliteSaver checkpointer location and why one graph beats endpoint splitting
 
 ## Phase 3: Memory Layer & Reminders
 

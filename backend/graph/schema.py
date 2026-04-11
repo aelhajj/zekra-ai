@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from backend.logging import logger
 from backend.models.graph import (
     Event,
+    FaceDetection,
     MedLog,
     MedSchedule,
     Memory,
@@ -92,8 +93,12 @@ class RelTable:
 # --- Registry ---
 
 PERSON = NodeTable("Person", Person)
-PHOTO = NodeTable(
-    "Photo", Photo, extra_columns={"embedding": "FLOAT[512]"}, drop_fields=("person_id",)
+PHOTO = NodeTable("Photo", Photo)
+FACE_DETECTION = NodeTable(
+    "FaceDetection",
+    FaceDetection,
+    extra_columns={"embedding": "FLOAT[512]", "bounding_box": "FLOAT[4]"},
+    drop_fields=("photo_id",),  # photo_id becomes a HAS_FACE relationship
 )
 MEMORY = NodeTable("Memory", Memory, drop_fields=("people_ids",))
 EVENT = NodeTable("Event", Event, drop_fields=("person_id",))
@@ -102,10 +107,21 @@ MEMORY_ENTRY = NodeTable("MemoryEntry", MemoryEntry)
 MED_SCHEDULE = NodeTable("MedSchedule", MedSchedule)
 MED_LOG = NodeTable("MedLog", MedLog)
 
-NODE_TABLES = [PERSON, PHOTO, MEMORY, EVENT, REMINDER, MEMORY_ENTRY, MED_SCHEDULE, MED_LOG]
+NODE_TABLES = [
+    PERSON,
+    PHOTO,
+    FACE_DETECTION,
+    MEMORY,
+    EVENT,
+    REMINDER,
+    MEMORY_ENTRY,
+    MED_SCHEDULE,
+    MED_LOG,
+]
 
 RELATED_TO = RelTable("RELATED_TO", "Person", "Person")
-HAS_PHOTO = RelTable("HAS_PHOTO", "Person", "Photo")
+HAS_FACE = RelTable("HAS_FACE", "Photo", "FaceDetection")
+OF_PERSON = RelTable("OF_PERSON", "FaceDetection", "Person")
 HAS_MEMORY = RelTable("HAS_MEMORY", "Person", "Memory")
 SHARED_MEMORY = RelTable("SHARED_MEMORY", "Memory", "Person")
 HAS_EVENT = RelTable("HAS_EVENT", "Person", "Event")
@@ -114,7 +130,8 @@ MED_LOG_FOR = RelTable("MED_LOG_FOR", "MedLog", "MedSchedule")
 
 REL_TABLES = [
     RELATED_TO,
-    HAS_PHOTO,
+    HAS_FACE,
+    OF_PERSON,
     HAS_MEMORY,
     SHARED_MEMORY,
     HAS_EVENT,
@@ -136,10 +153,10 @@ def init_schema(conn: kuzu.Connection) -> None:
     for rel in REL_TABLES:
         conn.execute(rel.ddl())
 
-    # Vector index for face embeddings
+    # Vector index for face embeddings — lives on FaceDetection, not Photo
     try:
         conn.execute(
-            "CALL CREATE_VECTOR_INDEX('Photo', 'photo_emb_idx', 'embedding', metric := 'cosine')"
+            "CALL CREATE_VECTOR_INDEX('FaceDetection', 'face_embedding_index', 'embedding', metric := 'cosine')"
         )
     except RuntimeError as e:
         if "already exists" not in str(e).lower():
