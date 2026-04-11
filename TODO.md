@@ -46,6 +46,69 @@
 - [x] Threshold calibration — 0.4/0.7 validated: 0.4 catches all true matches, 0.7 rarely triggers (most cross-age scores land 0.4–0.65)
 - [x] `tests/test_vision.py` — embedder (path, bytes, batch, determinism), search_by_vector, get_candidate_context
 
+## Phase 2.5: Group photo support + batch onboarding (blocks e2e test)
+> Breaks the "1 photo = 1 person" assumption. Adds face clustering for caregiver bootstrap flow: dump a folder → label clusters → KG populated.
+
+### Schema refactor — FaceDetection node
+- [ ] Add `FaceDetection` Pydantic model `{id, photo_id, bbox, det_score}`
+- [ ] Add `FaceDetection` node table to `graph/schema.py` with `FLOAT[512]` embedding
+- [ ] Move HNSW vector index from `Photo` → `FaceDetection`
+- [ ] Drop `person_id` from `Photo` model; `Photo` becomes raw-image-only
+- [ ] Add `HAS_FACE` rel (`Photo` → `FaceDetection`) and `OF_PERSON` rel (`FaceDetection` → `Person`)
+- [ ] Update `graph_builder.py` to produce `FaceDetection` nodes from JSONL
+- [ ] Update `vision/search.py` — `search_by_vector()` queries `FaceDetection`, resolves via `OF_PERSON`
+- [ ] Update `pipelines/ingest.py` persist step for new schema
+- [ ] Update agent tools that query `Photo` (`get_person_profile`, `identify_person`)
+- [ ] Update tests (`test_graph.py`, `test_vision.py` fixtures)
+
+### Vision: multi-face detection + EXIF
+- [ ] `FaceEmbedder.detect_all()` — return all faces with bbox, det_score, embedding (not just largest)
+- [ ] `vision/exif.py` — extract `date_taken`, GPS from Pillow `_getexif()` (pre-fill metadata)
+- [ ] Save cropped face thumbnails to disk for cluster preview UI
+
+### Clustering — two-stage design
+> Over-split first with tight DBSCAN, then suggest merges using non-image signals. Avoids the "sister merge" failure mode by using co-occurrence as a hard constraint.
+
+#### Stage 1 — tight DBSCAN (over-split intentionally)
+- [ ] Add `scikit-learn` to deps
+- [ ] `vision/clustering.py` — DBSCAN on normalized embeddings (cosine metric, `eps=0.30`, `min_samples=2`)
+- [ ] Err toward over-splitting: cross-age photos of same person may land in different clusters (fixed in stage 2)
+- [ ] `pick_representatives()` — N faces closest to cluster centroid for preview
+
+#### Stage 2 — merge suggestions with non-image signals
+- [ ] Co-occurrence as hard constraint: **any two clusters with faces in the same Photo cannot merge** (one group photo proves they're different people — solves sister ambiguity)
+- [ ] Temporal signal: non-overlapping photo date ranges are evidence for "same person, different ages"
+- [ ] Centroid distance scoring: closer clusters ranked higher as merge candidates
+- [ ] `propose_merges()` — for each cluster pair, apply co-occurrence filter, then rank by combined score
+- [ ] Future (Phase 4 Adapter 2): add VLM verification for borderline pairs — currently stubbed out
+
+### API endpoints
+- [ ] `POST /photos/batch` — multi-file upload → detect all faces → store `Photo` + `FaceDetection` nodes
+- [ ] `POST /faces/cluster` — tight DBSCAN on unassigned detections → return cluster previews with sample crops
+- [ ] `GET /clusters/merge-suggestions` — returns ranked merge candidates with confidence + reason ("same time period", "no co-occurrence", etc.)
+- [ ] `POST /clusters/{cluster_id}/merge` — merge two clusters (caregiver confirms or triggers)
+- [ ] `POST /clusters/{cluster_id}/label` — create `Person` + assign all faces in cluster
+- [ ] `GET /faces/unclustered` — faces classified as noise (one-off appearances)
+- [ ] `GET /clusters/{cluster_id}/faces` — full face list for a cluster
+
+### Frontend: batch onboarding page
+- [ ] Add page routing to `App.tsx` (state-based toggle, no react-router needed)
+- [ ] Header nav: "Chat" / "Setup" buttons
+- [ ] `BatchUpload.tsx` — drag-drop multi-file upload, progress bar
+- [ ] `Clusters.tsx` — grid of cluster cards (3 sample crops each, name + relationship inputs)
+- [ ] `lib/api.ts` — typed fetch wrappers for new endpoints
+
+### Local LLM setup
+- [ ] Pull Gemma 4 E2B via Ollama (`ollama pull gemma4:e2b`)
+- [ ] Document `ollama serve` as a prerequisite for running the backend
+- [ ] Smoke-test: backend chat endpoint works against local Ollama
+
+### End-to-end validation
+- [ ] Tune DBSCAN `eps` on 29 personal photos
+- [ ] Verify group photos yield multiple face detections
+- [ ] Verify cross-age clustering (2012 vs 2025 photos of same person)
+- [ ] Test agent `/chat` with populated KG on real family
+
 ## Phase 3: Memory Layer & Reminders
 
 ### Memory entries — topic-based with occurrence tracking

@@ -20,6 +20,7 @@ dependencies = [
     "onnxruntime>=1.24.4",
     "kuzu>=0.11.3",
     "langchain-google-genai>=2.1",
+    "google-api-core>=2.30.2",
 ]
 
 [dependency-groups]

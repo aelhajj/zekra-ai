@@ -22,12 +22,25 @@ def make_chat_model(config: ModelConfig, backend: Backend) -> BaseChatModel:
             return ChatOllama(model=config.ollama_tag)
 
         case Backend.HF:
-            from langchain_huggingface import ChatHuggingFace
+            import os
 
-            kwargs: dict[str, Any] = {"model": config.hf_repo}
-            if config.provider:
-                kwargs["provider"] = config.provider
-            return ChatHuggingFace(**kwargs)
+            from huggingface_hub import InferenceClient
+            from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
+
+            llm = HuggingFaceEndpoint(
+                model=config.hf_repo,
+                repo_id=config.hf_repo,
+                task="text-generation",
+                max_new_tokens=config.max_tokens,
+                huggingfacehub_api_token=os.environ.get("HF_TOKEN"),
+            )
+            # Override the default client to use 'together' provider
+            # (default 'novita' has aggressive rate limits)
+            llm.client = InferenceClient(
+                token=os.environ.get("HF_TOKEN"),
+                provider=config.provider or "together", # type: ignore
+            )
+            return ChatHuggingFace(llm=llm, model_id=config.hf_repo)
 
         case Backend.GENAI:
             from langchain_google_genai import ChatGoogleGenerativeAI

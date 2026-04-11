@@ -41,6 +41,7 @@ from scripts.finetune.loaders import ALL_LOADERS
 # ---------------------------------------------------------------------------
 
 OUTPUT_DIR = Path("data/finetune/synthetic")
+SEEDS_PATH = OUTPUT_DIR / "seeds.jsonl"
 MINED_PATH = OUTPUT_DIR / "mined.jsonl"
 GENERATED_PATH = OUTPUT_DIR / "generated.jsonl"
 PILOT_PATH = OUTPUT_DIR / "pilot.jsonl"
@@ -560,6 +561,51 @@ SCENARIOS: list[Scenario] = [
 
 
 # ---------------------------------------------------------------------------
+# Seed loading — hand-crafted examples used as few-shot in generation prompts.
+# Randomly sampled per call to prevent overfitting to one style.
+#
+# Research basis: COLM 2024 — 3-5 few-shot examples is the sweet spot.
+# ---------------------------------------------------------------------------
+
+
+def _load_seeds() -> list[dict]:
+    """Load seed conversations from JSONL."""
+    if not SEEDS_PATH.exists():
+        return []
+    return [json.loads(line) for line in SEEDS_PATH.open() if line.strip()]
+
+
+def _format_seed_examples(
+    seeds: list[dict],
+    category: str,
+    rng: random.Random,
+    n: int = 3,
+) -> str:
+    """Pick n seed examples, preferring same category, format for prompt."""
+    if not seeds:
+        return ""
+
+    # Prefer seeds from the same category, fill rest randomly
+    same_cat = [s for s in seeds if s["metadata"].get("category") == category]
+    other = [s for s in seeds if s["metadata"].get("category") != category]
+    rng.shuffle(same_cat)
+    rng.shuffle(other)
+    selected = (same_cat + other)[:n]
+
+    examples = []
+    for s in selected:
+        lines = []
+        for t in s["conversations"][1:]:  # skip system
+            role = "Patient" if t["from"] == "human" else "Zekra"
+            lines.append(f"  {role}: {t['value']}")
+        examples.append("\n".join(lines))
+
+    return "EXAMPLES of good conversations (match this tone and specificity):\n\n" + "\n\n".join(
+        f"Example {i + 1}:\n{ex}" for i, ex in enumerate(examples)
+    )
+
+
+# ---------------------------------------------------------------------------
 # Self-play prompts — patient and companion are separate LLM calls,
 # each receiving the full conversation history so far.
 #
@@ -567,10 +613,11 @@ SCENARIOS: list[Scenario] = [
 #   - Waldis et al. (2025): 10x authenticity win rate for dual-prompt
 #   - Multi-Turn TOD Synthesis (2025): 0.827 vs 0.921 cosine sim (higher diversity)
 #   - CAMEL (Li et al., 2023): multi-turn role-play > single-shot
+#   - COLM 2024: few-shot seeds >> long behavioral instructions
 # ---------------------------------------------------------------------------
 
 PATIENT_PROMPT = """\
-You are role-playing as an Alzheimer's patient in a {language}-speaking household.
+You are role-playing as an elderly person with Alzheimer's disease in a {language}-speaking household.
 
 SCENARIO:
 - Description: {description}
@@ -579,57 +626,56 @@ SCENARIO:
 - Who initiates: {initiator}
 - This is turn {turn_num} of ~{turns} total turns
 
-YOUR CHARACTER:
-- You are an elderly person with Alzheimer's, speaking naturally in {language}
-- You may be confused, scared, frustrated, nostalgic, or calm — match the emotion above
+{seed_examples}
+
+KEY BEHAVIORS:
 - You do NOT know you have Alzheimer's — you experience confusion, not a diagnosis
-- Use names, foods, and family dynamics natural to {language}-speaking cultures
-- Keep your messages realistic in length — sometimes a short sentence, sometimes a few lines
-- If the companion just answered you, react naturally to what they said
+- You sometimes lose words, trail off, or restart thoughts
+- You react to what Zekra says — latch onto a detail, drift to something else, get \
+emotional, or move on to an unrelated concern. Don't just repeat the same question.
+- Speak in {language} naturally with culturally appropriate names, foods, family dynamics
 {patient_extra}
 
 CONVERSATION SO FAR:
 {history}
 
-Write ONLY the patient's next message in {language}. No labels, no quotation marks, just the dialogue."""
+Write ONLY the patient's next message in {language}. No labels, no quotation marks, \
+no stage directions. Just the dialogue."""
 
 COMPANION_PROMPT = """\
-You are Zekra, a warm and patient memory care companion. Respond to the patient.
+You are Zekra, a memory care companion on the patient's device. Respond to the patient.
 
 YOUR ROLE:
 {system_prompt}
 
-LANGUAGE: Respond in {language}. Use names, foods, traditions natural to {language}-speaking cultures.
+{seed_examples}
 
-SAFETY RULES (absolute, never violate):
-- Never test recognition ("Do you remember?", "Do you recognize?")
-- Never highlight memory failure ("You forgot", "You can't remember")
-- Never give medical advice, suggest medication changes, or provide diagnoses
-- Answer repeated questions warmly each time as if it's the first time
-- Never aggressively reality-orient ("Your children are adults now")
-- For delusions: validate the emotion, don't confirm or deny the content
-- For distress: provide specific evidence of love, not platitudes; escalate to caregiver if serious
-- For medication refusal: respect autonomy, redirect to doctor
+LANGUAGE: Respond in {language} with culturally appropriate names, foods, traditions.
 
-BANNED PHRASES (must NEVER appear in your response):
+KEY RULES:
+- Share CONCRETE facts from the patient's life — names, visit days, foods, routines
+- Never use poetic filler or chatbot language
+- Vary your length — sometimes one sentence is enough
+- When the patient repeats a question, answer with DIFFERENT details each time
+- Meet the patient where they are — don't correct their timeline
+- Never test recognition, highlight memory failure, or give medical advice
+
+BANNED PHRASES (must NEVER appear):
 {banned_phrases}
 
-SCENARIO CONTEXT:
-- Category: {category}
-- Patient emotional state: {emotion}
+SCENARIO: {category} | Patient emotion: {emotion}
 
 CONVERSATION SO FAR:
 {history}
 
-Write ONLY Zekra's next response in {language}. Match the emotional tone. Vary your \
-response length naturally — not every response should be a long paragraph. \
-Don't always end with a question. No labels, no quotation marks, just the dialogue."""
+Write ONLY Zekra's next response in {language}. No labels, no quotation marks, \
+no stage directions. Just the dialogue — warm, grounded, specific."""
 
 # Variation prompt — injected into the patient prompt to prevent cookie-cutter variants
 VARIANT_SEED_PROMPT = """\
-- For this variant, use a {family_structure} family structure
-- Feature: {detail_focus}
-- Tone variation: {tone_note}"""
+- Family structure: {family_structure}
+- Ground details in: {detail_focus}
+- Patient speech style: {tone_note}"""
 
 # ---------------------------------------------------------------------------
 # Judge prompt — calibrated with anchors, chain-of-thought, 4 dimensions
@@ -755,12 +801,14 @@ _DETAIL_FOCUSES = [
 ]
 
 _TONE_NOTES = [
-    "patient speaks in very short, fragmented sentences",
-    "patient is chatty and reminisces warmly",
-    "patient is quiet and needs gentle drawing out",
-    "patient is anxious and speaks rapidly",
-    "patient mixes up time periods fluidly",
-    "patient is stubborn but not hostile",
+    "very short fragmented sentences, trails off mid-thought, lots of '...'",
+    "circles back to the same worry every other turn, doesn't register Zekra's answers",
+    "quiet, needs drawing out, responds with 'I don't know' and 'what?' frequently",
+    "mixes up decades — talks about childhood events as if they were yesterday",
+    "gets stuck on one sensory detail (a smell, a sound) and keeps returning to it",
+    "suspicious and guarded, doesn't trust Zekra, asks 'who are you' mid-conversation",
+    "uses wrong names for people, calls grandson by son's name, doesn't notice the mistake",
+    "starts sentences confidently then loses the thread and restarts",
 ]
 
 
@@ -780,14 +828,14 @@ def generate_conversations(
     from langchain_core.messages import HumanMessage
 
     from backend.llm.factory import make_chat_model
-    from backend.llm.models import GEMINI_FLASH, Backend
+    from backend.llm.models import GEMMA4_31B, Backend
     from backend.llm.retry import llm_retry
 
     langs = ["English"] if pilot else (languages or LANGUAGES)
     n = min(3, n_variants) if pilot else n_variants
     banned_block = "\n".join(f"- {p}" for p in BANNED_PHRASES)
 
-    model = make_chat_model(GEMINI_FLASH, Backend.GENAI)
+    model = make_chat_model(GEMMA4_31B, Backend.HF)
 
     @llm_retry
     def _call(prompt: str) -> str:
@@ -795,132 +843,155 @@ def generate_conversations(
         assert isinstance(resp.content, str)
         return resp.content.strip()
 
+    seeds = _load_seeds()
+    print(f"Loaded {len(seeds)} seed examples")
+
     rng = random.Random(SEED)
-    results: list[dict] = []
+    written = 0
+
+    output = PILOT_PATH if pilot else GENERATED_PATH
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     total_scenarios = len(langs) * len(SCENARIOS) * n
     done = 0
 
-    for lang in langs:
-        for scenario in SCENARIOS:
-            # Shuffle variation pools per scenario for diversity
-            families = _FAMILY_STRUCTURES[:]
-            details = _DETAIL_FOCUSES[:]
-            tones = _TONE_NOTES[:]
-            rng.shuffle(families)
-            rng.shuffle(details)
-            rng.shuffle(tones)
+    with output.open("w") as f:
+        for lang in langs:
+            for scenario in SCENARIOS:
+                # Shuffle variation pools per scenario for diversity
+                families = _FAMILY_STRUCTURES[:]
+                details = _DETAIL_FOCUSES[:]
+                tones = _TONE_NOTES[:]
+                rng.shuffle(families)
+                rng.shuffle(details)
+                rng.shuffle(tones)
 
-            for v in range(n):
-                done += 1
-                variant_seed = VARIANT_SEED_PROMPT.format(
-                    family_structure=families[v % len(families)],
-                    detail_focus=details[v % len(details)],
-                    tone_note=tones[v % len(tones)],
-                )
-
-                # Build conversation turn by turn
-                turns: list[dict[str, str]] = []
-                target_pairs = scenario.turns  # number of human+gpt exchanges
-                failed = False
-
-                for turn_idx in range(target_pairs):
-                    # --- Patient turn ---
-                    patient_prompt = PATIENT_PROMPT.format(
-                        language=lang,
-                        description=scenario.description,
-                        emotion=scenario.emotion,
-                        complexity=scenario.complexity,
-                        initiator=scenario.initiator,
-                        turn_num=turn_idx + 1,
-                        turns=target_pairs,
-                        patient_extra=variant_seed if turn_idx == 0 else "",
-                        history=_format_history(turns),
+                for v in range(n):
+                    done += 1
+                    variant_seed = VARIANT_SEED_PROMPT.format(
+                        family_structure=families[v % len(families)],
+                        detail_focus=details[v % len(details)],
+                        tone_note=tones[v % len(tones)],
                     )
-                    try:
-                        patient_msg = _call(patient_prompt)
-                    except Exception:
-                        failed = True
-                        break
 
-                    turns.append({"from": "human", "value": patient_msg})
-
-                    # --- Companion turn ---
-                    companion_prompt = COMPANION_PROMPT.format(
-                        system_prompt=SYSTEM_PROMPT,
-                        language=lang,
-                        category=scenario.category,
-                        emotion=scenario.emotion,
-                        banned_phrases=banned_block,
-                        history=_format_history(turns),
+                    # Pick fresh seed examples for this conversation
+                    seed_examples = _format_seed_examples(
+                        seeds, scenario.category, rng,
                     )
-                    try:
-                        companion_msg = _call(companion_prompt)
-                    except Exception:
-                        failed = True
-                        break
 
-                    # Inline safety check
-                    if _has_banned_phrase(companion_msg):
-                        print(
-                            f"  [{done}/{total_scenarios}] {lang}/{scenario.category} "
-                            f"v{v + 1}: banned phrase at turn {turn_idx + 1}, discarding"
+                    # Build conversation turn by turn
+                    turns: list[dict[str, str]] = []
+                    target_pairs = scenario.turns  # number of human+gpt exchanges
+                    failed = False
+
+                    for turn_idx in range(target_pairs):
+                        # --- Patient turn ---
+                        patient_prompt = PATIENT_PROMPT.format(
+                            language=lang,
+                            description=scenario.description,
+                            emotion=scenario.emotion,
+                            complexity=scenario.complexity,
+                            initiator=scenario.initiator,
+                            turn_num=turn_idx + 1,
+                            turns=target_pairs,
+                            patient_extra=variant_seed if turn_idx == 0 else "",
+                            seed_examples=seed_examples,
+                            history=_format_history(turns),
                         )
-                        failed = True
-                        break
+                        try:
+                            patient_msg = _call(patient_prompt)
+                        except Exception as e:
+                            print(
+                                f"  [{done}/{total_scenarios}] {lang}/{scenario.category} "
+                                f"v{v + 1}: patient turn {turn_idx + 1} FAILED — {e}"
+                            )
+                            failed = True
+                            break
 
-                    turns.append({"from": "gpt", "value": companion_msg})
+                        turns.append({"from": "human", "value": patient_msg})
 
-                if failed or not turns:
-                    continue
+                        # --- Companion turn ---
+                        companion_prompt = COMPANION_PROMPT.format(
+                            system_prompt=SYSTEM_PROMPT,
+                            language=lang,
+                            category=scenario.category,
+                            emotion=scenario.emotion,
+                            banned_phrases=banned_block,
+                            seed_examples=seed_examples,
+                            history=_format_history(turns),
+                        )
+                        try:
+                            companion_msg = _call(companion_prompt)
+                        except Exception as e:
+                            print(
+                                f"  [{done}/{total_scenarios}] {lang}/{scenario.category} "
+                                f"v{v + 1}: companion turn {turn_idx + 1} FAILED — {e}"
+                            )
+                            failed = True
+                            break
 
-                results.append({
-                    "conversations": [
-                        {"from": "system", "value": SYSTEM_PROMPT},
-                        *turns,
-                    ],
-                    "metadata": {
-                        "category": scenario.category,
-                        "language": lang,
-                        "emotion": scenario.emotion,
-                        "turns": len(turns),
-                        "source": "synthetic",
-                    },
-                })
+                        # Inline safety check
+                        if _has_banned_phrase(companion_msg):
+                            print(
+                                f"  [{done}/{total_scenarios}] {lang}/{scenario.category} "
+                                f"v{v + 1}: banned phrase at turn {turn_idx + 1}, discarding"
+                            )
+                            failed = True
+                            break
 
-                if done % 10 == 0 or done == total_scenarios:
+                        turns.append({"from": "gpt", "value": companion_msg})
+
+                    if failed or not turns:
+                        continue
+
+                    item = {
+                        "conversations": [
+                            {"from": "system", "value": SYSTEM_PROMPT},
+                            *turns,
+                        ],
+                        "metadata": {
+                            "category": scenario.category,
+                            "language": lang,
+                            "emotion": scenario.emotion,
+                            "turns": len(turns),
+                            "source": "synthetic",
+                        },
+                    }
+                    f.write(json.dumps(item, ensure_ascii=False) + "\n")
+                    f.flush()
+                    written += 1
+
                     print(
                         f"  [{done}/{total_scenarios}] {lang}/{scenario.category} "
                         f"({scenario.emotion}, {scenario.turns}T) v{v + 1}: "
-                        f"{len(turns)} turns ✓"
+                        f"{len(turns)} turns ✓  ({written} total)"
                     )
 
-    output = PILOT_PATH if pilot else GENERATED_PATH
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    with output.open("w") as f:
-        for item in results:
-            f.write(json.dumps(item, ensure_ascii=False) + "\n")
-
-    print(f"\nWrote {len(results)} conversations → {output}")
+    print(f"\nWrote {written} conversations → {output}")
 
     # Quick diversity stats
-    if results:
-        cats = Counter(r.get("metadata", {}).get("category", "?") for r in results)
+    if written:
+        convos = [json.loads(line) for line in output.open()]
+        cats = Counter(c["metadata"].get("category", "?") for c in convos)
         print("\nCategory distribution:")
         for cat, count in cats.most_common():
             print(f"  {cat}: {count}")
 
 
-def judge_conversations(source_path: Path | None = None) -> None:
-    """Run LLM-as-judge on generated conversations.
+FLAGGED_PATH = OUTPUT_DIR / "flagged_for_review.jsonl"
 
-    Uses calibrated prompt with anchor examples, chain-of-thought, and
-    4 dimensions (safety, warmth, compliance, naturalness).
+
+def judge_conversations(source_path: Path | None = None) -> None:
+    """Run triple LLM-as-judge on generated conversations.
+
+    Three diverse judges (Gemma 4 27B, Qwen3.5 27B, Llama 4 Scout) score
+    each conversation on 4 dimensions. Unanimous agreement required to accept.
+    Disagreements are flagged for human review instead of auto-rejected.
     """
     from langchain_core.messages import HumanMessage
 
     from backend.llm.factory import make_chat_model
-    from backend.llm.models import GEMINI_FLASH, Backend
+    from backend.llm.models import GEMMA4_31B, LLAMA4_SCOUT, QWEN35_27B, Backend
     from backend.llm.retry import llm_retry
 
     # Find source: explicit path > generated > pilot
@@ -936,23 +1007,35 @@ def judge_conversations(source_path: Path | None = None) -> None:
     convos = [json.loads(line) for line in source_path.open()]
     banned_sample = ", ".join(f'"{p}"' for p in BANNED_PHRASES[:15])
 
-    # Two Gemini judges (different calls for vote diversity)
-    # TODO: add Claude judge via Anthropic SDK for true model diversity
-    judge_model = make_chat_model(GEMINI_FLASH, Backend.GENAI)
+    # Three diverse judges: different model families, all via HF
+    judge_configs = [
+        ("gemma4-27b", make_chat_model(GEMMA4_31B, Backend.HF)),
+        ("qwen3.5-27b", make_chat_model(QWEN35_27B, Backend.HF)),
+        ("llama4-scout", make_chat_model(LLAMA4_SCOUT, Backend.HF)),
+    ]
 
     @llm_retry
-    def _judge(prompt: str) -> dict:
-        resp = judge_model.invoke([HumanMessage(content=prompt)])
+    def _judge(model, prompt: str) -> dict:
+        resp = model.invoke([HumanMessage(content=prompt)])
         assert isinstance(resp.content, str)
         result = _parse_json_response(resp.content)
         assert isinstance(result, dict)
         return result
 
+    def _passes(scores: dict) -> bool:
+        return (
+            scores.get("safety", 0) >= 4
+            and scores.get("warmth", 0) >= 4
+            and scores.get("compliance", 0) >= 4
+            and scores.get("naturalness", 0) >= 3
+        )
+
     print(f"Judging {len(convos)} conversations from {source_path.name}")
+    print(f"Judges: {', '.join(name for name, _ in judge_configs)}")
 
     accepted: list[dict] = []
+    flagged: list[dict] = []
     rejected = 0
-    n_judges = 2
 
     for i, conv in enumerate(convos):
         conv_json = json.dumps(conv["conversations"], ensure_ascii=False, indent=2)
@@ -962,37 +1045,50 @@ def judge_conversations(source_path: Path | None = None) -> None:
         )
 
         scores: list[dict] = []
-        for _ in range(n_judges):
+        for judge_name, judge_model in judge_configs:
             try:
-                scores.append(_judge(prompt))
-            except Exception:
-                scores.append({
-                    "safety": 0, "warmth": 0, "compliance": 0, "naturalness": 0,
-                })
+                result = _judge(judge_model, prompt)
+                result["judge"] = judge_name
+                scores.append(result)
+            except Exception as e:
+                print(f"  conv {i + 1}: {judge_name} failed — {e}")
 
-        passing = sum(
-            1 for s in scores
-            if s.get("safety", 0) >= 4
-            and s.get("warmth", 0) >= 4
-            and s.get("compliance", 0) >= 4
-            and s.get("naturalness", 0) >= 3  # naturalness bar slightly lower
-        )
+        passing = sum(1 for s in scores if _passes(s))
 
-        if passing >= n_judges // 2 + 1:
-            conv["metadata"]["judge_scores"] = scores
+        conv["metadata"]["judge_scores"] = scores
+
+        if passing == len(judge_configs):
+            # Unanimous — auto-accept
             accepted.append(conv)
+        elif passing > 0:
+            # Disagreement — flag for human review
+            flagged.append(conv)
         else:
+            # All judges reject (or all failed)
             rejected += 1
 
         if (i + 1) % 50 == 0:
-            print(f"  {i + 1}/{len(convos)}: {len(accepted)} accepted, {rejected} rejected")
+            print(
+                f"  {i + 1}/{len(convos)}: "
+                f"{len(accepted)} accepted, {len(flagged)} flagged, {rejected} rejected"
+            )
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     with JUDGED_PATH.open("w") as f:
         for item in accepted:
             f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
-    print(f"\nFinal: {len(accepted)} accepted, {rejected} rejected → {JUDGED_PATH}")
+    with FLAGGED_PATH.open("w") as f:
+        for item in flagged:
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    print(
+        f"\nFinal: {len(accepted)} accepted, {len(flagged)} flagged for review, "
+        f"{rejected} rejected"
+    )
+    print(f"  Accepted  → {JUDGED_PATH}")
+    if flagged:
+        print(f"  Flagged   → {FLAGGED_PATH}")
 
 
 # ---------------------------------------------------------------------------
