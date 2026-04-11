@@ -10,8 +10,11 @@ from backend.logging import logger
 from backend.models.graph import Person
 
 # Cosine similarity thresholds (from docs/decisions.md guardrail 2)
-CONFIDENCE_HIGH = 0.7  # present match warmly
-CONFIDENCE_LOW = 0.4  # hedge — "this might be someone from your family"
+CONFIDENCE_HIGH = 0.7  # patient /identify path: present match warmly
+CONFIDENCE_LOW = 0.4  # patient /identify path: hedge — "this might be someone from your family"
+AUTO_ASSIGN_HIGH = 0.75  # ingestion auto_assign: tighter than CONFIDENCE_HIGH because
+# ingestion matches against the full labeled face set (not a single profile photo per
+# subject), so a false positive would silently mislabel a face with no caregiver review
 
 
 @dataclass

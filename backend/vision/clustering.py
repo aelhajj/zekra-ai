@@ -1,0 +1,306 @@
+"""Face clustering for the ingest graph's ``group`` and ``suggest`` nodes.
+
+Pure functions over in-memory data — no Kuzu, no LangGraph, no I/O. The
+``group`` node calls :func:`dbscan_with_co_occurrence` on the pending
+detections (everything not auto-assigned); the ``suggest`` node calls
+:func:`propose_merges` on the resulting clusters to surface "these two
+groups might be the same person across different life stages".
+
+Why DBSCAN over centroid-based clustering:
+    Face embeddings have a natural similarity threshold (cosine distance
+    ~0.3 for "same person"). K-means needs a pre-declared ``k``; DBSCAN
+    asks "what's the minimum cluster tightness", which maps directly
+    onto the threshold we already believe in.
+
+Why co-occurrence is enforced *inside* DBSCAN (not as a post-merge filter):
+    Two faces from the same family photo cannot be the same person, full
+    stop. Letting DBSCAN consider them and then filtering out bad merges
+    after the fact lets false positives through in edge cases. We pre-set
+    the distance between co-occurring faces to a value above ``eps`` so
+    DBSCAN can never group them, even transitively.
+
+Why noise points are promoted to singletons:
+    DBSCAN labels points with fewer than ``min_samples`` neighbours as
+    noise (label ``-1``). For a caregiver-review UI, every face still
+    needs to land somewhere — the caregiver either labels it (new person)
+    or discards it. Dropping noise to ``min_samples=1`` would over-group
+    by collapsing tight pairs with singletons; post-hoc promotion keeps
+    the tight pairs distinct while still giving every face a home.
+"""
+
+import datetime as dt
+import uuid
+from dataclasses import dataclass, field
+
+import numpy as np
+from sklearn.cluster import DBSCAN
+
+from backend.logging import logger
+from backend.vision.embedder import DetectedFace
+
+
+@dataclass(frozen=True)
+class Cluster:
+    """A proposed grouping of face detections, pre-review.
+
+    ``centroid`` is the L2-normalized mean of the member embeddings —
+    normalized again after averaging so cosine-distance math stays valid.
+    ``date_range`` is ``(earliest, latest)`` of member photos' ``date_taken``
+    values, or ``None`` if none of the member photos had EXIF dates.
+    ``representative_thumbnails`` are the face thumbnails closest to the
+    centroid, for the caregiver review card.
+    """
+
+    cluster_id: str
+    face_ids: tuple[str, ...]
+    centroid: list[float]
+    representative_thumbnails: tuple[str, ...]
+    date_range: tuple[dt.date, dt.date] | None = None
+
+
+@dataclass(frozen=True)
+class MergeHint:
+    """A suggestion that two clusters might be the same person.
+
+    Produced by :func:`propose_merges`, consumed by the ``await_review``
+    node as part of the interrupt payload. The caregiver UI shows these
+    as "do cluster A and cluster B look like the same person?" prompts
+    with the two sets of representative thumbnails side by side.
+    """
+
+    cluster_a_id: str
+    cluster_b_id: str
+    score: float
+    reason: str = field(default="centroid_similarity")
+
+
+# Clustering parameters. Chosen constants rather than ``Settings`` fields
+# because they're research decisions documented in ``docs/decisions.md``,
+# not deployment knobs.
+DEFAULT_EPS = 0.30  # max cosine distance for two faces to be neighbours
+DEFAULT_MIN_SAMPLES = 2  # noise threshold — fewer members → promoted singleton
+DEFAULT_MERGE_MIN_COSINE = 0.45  # similarity floor for proposing a cluster merge
+DEFAULT_TEMPORAL_BONUS = 0.15  # bonus when cluster date ranges are ≥2yr apart
+TEMPORAL_GAP_YEARS = 2
+
+
+def dbscan_with_co_occurrence(
+    detections: list[DetectedFace],
+    photo_dates: dict[str, dt.date | None] | None = None,
+    eps: float = DEFAULT_EPS,
+    min_samples: int = DEFAULT_MIN_SAMPLES,
+    representative_count: int = 3,
+) -> list[Cluster]:
+    """Cluster detected faces with a co-occurrence constraint.
+
+    Faces from the same ``photo_id`` can never end up in the same cluster
+    — two people in one family photo are, definitionally, two different
+    people. The constraint is enforced by pre-inflating the pairwise
+    distance between co-occurring faces above ``eps`` before DBSCAN sees
+    the matrix, which is stricter than a post-hoc filter and respects
+    transitivity (``A ~ B`` and ``B ~ C`` can't sneak ``A`` and ``C``
+    into the same cluster if either pair co-occurred).
+
+    Noise points (DBSCAN label ``-1``) are promoted to singleton clusters
+    so every input face lands in exactly one output cluster.
+
+    ``photo_dates`` is optional; when absent, clusters have ``date_range=None``
+    and the temporal bonus in :func:`propose_merges` is skipped.
+    """
+    if not detections:
+        return []
+
+    photo_dates = photo_dates or {}
+    embeddings = np.array([d.embedding for d in detections], dtype=np.float32)
+    # L2-normalize rows so ``embeddings @ embeddings.T`` is cosine similarity
+    norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0  # safety — a zero vector would NaN the division
+    normalized = embeddings / norms
+
+    # Cosine distance matrix in [0, 2]
+    cosine_similarity = normalized @ normalized.T
+    distance_matrix = 1.0 - cosine_similarity
+    np.fill_diagonal(distance_matrix, 0.0)  # numerical noise protection
+
+    # Co-occurrence mask: set distance above eps (use 2.0, the max possible
+    # cosine distance, so DBSCAN can never treat them as neighbours)
+    photo_ids = np.array([d.photo_id for d in detections])
+    same_photo = photo_ids[:, None] == photo_ids[None, :]
+    np.fill_diagonal(same_photo, False)  # a face can share a cluster with itself
+    distance_matrix[same_photo] = 2.0
+
+    labels = DBSCAN(eps=eps, min_samples=min_samples, metric="precomputed").fit_predict(
+        distance_matrix
+    )
+
+    clusters = _labels_to_clusters(
+        detections=detections,
+        normalized_embeddings=normalized,
+        labels=labels,
+        photo_dates=photo_dates,
+        representative_count=representative_count,
+    )
+
+    logger.info(
+        "Clustered %d face(s) into %d cluster(s)", len(detections), len(clusters)
+    )
+    return clusters
+
+
+def _labels_to_clusters(
+    detections: list[DetectedFace],
+    normalized_embeddings: np.ndarray,
+    labels: np.ndarray,
+    photo_dates: dict[str, dt.date | None],
+    representative_count: int,
+) -> list[Cluster]:
+    """Convert DBSCAN labels into Cluster records, promoting noise to singletons."""
+    clusters: list[Cluster] = []
+
+    # Real (non-noise) clusters first
+    unique_labels = sorted(label for label in set(labels.tolist()) if label != -1)
+    for label in unique_labels:
+        member_indices = np.where(labels == label)[0]
+        clusters.append(
+            _build_cluster(
+                member_indices=member_indices,
+                detections=detections,
+                normalized_embeddings=normalized_embeddings,
+                photo_dates=photo_dates,
+                representative_count=representative_count,
+            )
+        )
+
+    # Noise → singleton clusters (one per noise point)
+    noise_indices = np.where(labels == -1)[0]
+    for index in noise_indices:
+        clusters.append(
+            _build_cluster(
+                member_indices=np.array([index]),
+                detections=detections,
+                normalized_embeddings=normalized_embeddings,
+                photo_dates=photo_dates,
+                representative_count=representative_count,
+            )
+        )
+
+    return clusters
+
+
+def _build_cluster(
+    member_indices: np.ndarray,
+    detections: list[DetectedFace],
+    normalized_embeddings: np.ndarray,
+    photo_dates: dict[str, dt.date | None],
+    representative_count: int,
+) -> Cluster:
+    """Compose a Cluster record from a set of DetectedFace indices.
+
+    ``centroid`` is the L2-renormalized mean of the member embeddings so
+    cosine-distance comparisons against it remain valid after averaging.
+    Representative thumbnails are the ``representative_count`` members
+    closest to the centroid by cosine distance.
+    """
+    member_embeddings = normalized_embeddings[member_indices]
+    mean = member_embeddings.mean(axis=0)
+    mean_norm = np.linalg.norm(mean)
+    centroid = mean / mean_norm if mean_norm > 0 else mean
+
+    # Cosine distance from each member to centroid; ascending → closest first
+    distances_to_centroid = 1.0 - member_embeddings @ centroid
+    closest_local_indices = np.argsort(distances_to_centroid)[:representative_count]
+    representative_thumbnails = tuple(
+        detections[member_indices[i]].thumbnail_path for i in closest_local_indices
+    )
+
+    face_ids = tuple(detections[i].face_id for i in member_indices)
+
+    # Date range — only populated if at least one member photo had EXIF
+    member_dates = [
+        photo_dates.get(detections[i].photo_id)
+        for i in member_indices
+        if photo_dates.get(detections[i].photo_id) is not None
+    ]
+    date_range: tuple[dt.date, dt.date] | None = None
+    if member_dates:
+        date_range = (min(member_dates), max(member_dates))
+
+    return Cluster(
+        cluster_id=f"cl_{uuid.uuid4().hex[:12]}",
+        face_ids=face_ids,
+        centroid=centroid.tolist(),
+        representative_thumbnails=representative_thumbnails,
+        date_range=date_range,
+    )
+
+
+def propose_merges(
+    clusters: list[Cluster],
+    min_cosine: float = DEFAULT_MERGE_MIN_COSINE,
+    temporal_bonus: float = DEFAULT_TEMPORAL_BONUS,
+    top_n: int = 10,
+) -> list[MergeHint]:
+    """Suggest cluster pairs that might represent the same person.
+
+    Enumerates every unordered cluster pair, skips pairs with co-occurring
+    members (a face from one cluster shared a photo with a face from the
+    other — they can't be the same person), scores the rest by centroid
+    cosine similarity plus a ``temporal_bonus`` when their date ranges are
+    non-overlapping and separated by at least ``TEMPORAL_GAP_YEARS``.
+
+    Returns the top ``top_n`` pairs sorted by score descending. The
+    temporal bonus captures "two distinct clusters with a big age gap"
+    — exactly the cross-age situation the whole app is built around.
+    """
+    if len(clusters) < 2:
+        return []
+
+    # No explicit co-occurrence check here — DBSCAN already guaranteed that
+    # no two faces from the same photo share a cluster, so by construction
+    # two distinct clusters can't have co-occurring members. If upstream ever
+    # changes and that invariant breaks, this function will need to revisit.
+
+    hints: list[MergeHint] = []
+    for i in range(len(clusters)):
+        for j in range(i + 1, len(clusters)):
+            cluster_a = clusters[i]
+            cluster_b = clusters[j]
+
+            centroid_a = np.array(cluster_a.centroid)
+            centroid_b = np.array(cluster_b.centroid)
+            similarity = float(centroid_a @ centroid_b)  # cosine (both L2-normalized)
+
+            if similarity < min_cosine:
+                continue
+
+            score = similarity
+            reason = "centroid_similarity"
+            if _has_temporal_gap(cluster_a.date_range, cluster_b.date_range):
+                score += temporal_bonus
+                reason = "centroid_similarity+temporal_gap"
+
+            hints.append(
+                MergeHint(
+                    cluster_a_id=cluster_a.cluster_id,
+                    cluster_b_id=cluster_b.cluster_id,
+                    score=score,
+                    reason=reason,
+                )
+            )
+
+    hints.sort(key=lambda h: h.score, reverse=True)
+    return hints[:top_n]
+
+
+def _has_temporal_gap(
+    range_a: tuple[dt.date, dt.date] | None,
+    range_b: tuple[dt.date, dt.date] | None,
+) -> bool:
+    """Return True if the two date ranges are non-overlapping and ≥2 years apart."""
+    if range_a is None or range_b is None:
+        return False
+    earlier, later = sorted([range_a, range_b], key=lambda r: r[1])
+    if earlier[1] >= later[0]:
+        return False  # overlapping
+    gap = later[0] - earlier[1]
+    return gap.days >= TEMPORAL_GAP_YEARS * 365

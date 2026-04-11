@@ -5,19 +5,57 @@ Same structure as EmbeddingClient: private backend, clean public interface.
 Pipeline: image → SCRFD detection → affine alignment (112x112) → ArcFace embedding (512-dim).
 Model: buffalo_sc (~12 MB, cached in ~/.insightface/). Same ONNX weights Flutter uses.
 
+Two public entry points:
+
+- ``embed`` / ``embed_bytes`` — single-face convenience. Returns the 512-d
+  vector of the largest detected face. Used by the patient ``/identify`` path.
+- ``detect_all`` — multi-face ingestion. Returns every detected face as a
+  ``DetectedFace`` record (score + bounding box + embedding + thumbnail path)
+  and writes cropped thumbnails to disk. Used by the ``detect`` node of the
+  ingest graph — a single family photo produces many ``DetectedFace`` rows.
+
 Usage::
 
     embedder = FaceEmbedder()
-    vec = embedder.embed("data/photos/p_123/ph_abc.jpg")    # 512-dim list or None
-    vecs = embedder.embed_batch(["path1.jpg", "path2.jpg"]) # {path: vec}
+    vec = embedder.embed("data/photos/p_123/ph_abc.jpg")    # largest face, 512-d or None
+    faces = embedder.detect_all(                            # every face as records
+        "data/photos/p_123/ph_abc.jpg",
+        photo_id="ph_abc",
+        thumbnail_dir=Path("data/thumbnails"),
+    )
 """
 
+import uuid
+from dataclasses import dataclass
 from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 from backend.logging import logger
+
+
+@dataclass(frozen=True)
+class DetectedFace:
+    """One face detected in a Photo, ready to be persisted as a FaceDetection node.
+
+    Produced by :meth:`FaceEmbedder.detect_all`; consumed by the ``detect``
+    node (which writes it to Kuzu with a ``HAS_FACE`` edge) and by
+    ``backend/vision/clustering.py`` (which groups unlabeled faces into
+    proto-clusters for caregiver review).
+
+    ``bounding_box`` is ``(x1, y1, x2, y2)`` in pixel coordinates on the
+    original image, not normalized — matches InsightFace's native output and
+    the Kuzu ``FLOAT[4]`` column.
+    """
+
+    face_id: str
+    photo_id: str
+    detection_score: float
+    bounding_box: tuple[float, float, float, float]
+    embedding: list[float]
+    thumbnail_path: str
 
 
 def _load_bgr(image_path: str) -> "np.ndarray | None":
@@ -90,3 +128,72 @@ class FaceEmbedder:
     def embed_batch(self, image_paths: list[str]) -> dict[str, list[float]]:
         """Embed multiple images. Returns {path: embedding} for paths where a face was found."""
         return {path: vec for path in image_paths if (vec := self.embed(path)) is not None}
+
+    def detect_all(
+        self,
+        image_path: str,
+        photo_id: str,
+        thumbnail_dir: Path,
+    ) -> list[DetectedFace]:
+        """Detect every face in an image, write thumbnails, return DetectedFace records.
+
+        Unlike :meth:`embed` (which keeps only the largest face), this returns
+        one record per detected face — a single family photo with five people
+        in it yields five ``DetectedFace`` records, each with its own face_id
+        and thumbnail on disk.
+
+        Thumbnails are JPEGs written to ``thumbnail_dir / {face_id}.jpg``. The
+        directory is created if missing. Degenerate bounding boxes (zero or
+        negative area after clipping to image bounds) are dropped.
+
+        Returns an empty list if the image can't be loaded or no faces are
+        detected — callers (the ``detect`` node) treat this as "delete the
+        Photo, it contributed nothing".
+        """
+        img = _load_bgr(image_path)
+        if img is None:
+            return []
+
+        insightface_faces = self._get_app().get(img)
+        if not insightface_faces:
+            logger.warning("No face detected in %s", image_path)
+            return []
+
+        thumbnail_dir.mkdir(parents=True, exist_ok=True)
+        image_height, image_width = img.shape[:2]
+        detected: list[DetectedFace] = []
+
+        for face in insightface_faces:
+            bbox_raw = face.bbox
+            x1 = max(0, int(bbox_raw[0]))
+            y1 = max(0, int(bbox_raw[1]))
+            x2 = min(image_width, int(bbox_raw[2]))
+            y2 = min(image_height, int(bbox_raw[3]))
+            if x2 <= x1 or y2 <= y1:
+                continue  # degenerate bbox after clipping
+
+            face_id = f"fd_{uuid.uuid4().hex[:12]}"
+            thumbnail_path = thumbnail_dir / f"{face_id}.jpg"
+
+            crop_bgr = img[y1:y2, x1:x2]
+            crop_rgb = crop_bgr[:, :, ::-1]  # BGR → RGB for PIL
+            Image.fromarray(crop_rgb).save(thumbnail_path, "JPEG", quality=85)
+
+            detected.append(
+                DetectedFace(
+                    face_id=face_id,
+                    photo_id=photo_id,
+                    detection_score=float(face.det_score),
+                    bounding_box=(
+                        float(bbox_raw[0]),
+                        float(bbox_raw[1]),
+                        float(bbox_raw[2]),
+                        float(bbox_raw[3]),
+                    ),
+                    embedding=face.embedding.tolist(),
+                    thumbnail_path=str(thumbnail_path),
+                )
+            )
+
+        logger.info("Detected %d face(s) in %s", len(detected), image_path)
+        return detected
