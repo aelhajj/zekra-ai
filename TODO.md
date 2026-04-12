@@ -144,6 +144,13 @@
 - [x] Download face verification datasets:
   - [x] FG-NET — 1,002 images, 82 subjects, cross-age pairs (positives)
   - [x] FIW (Families in the Wild) — 58K images, 980 families, 8 relationship types (hard negatives)
+- [ ] **[ML]** Download pose/occlusion face datasets:
+  - [ ] CFP-FP (Celebrities in Frontal-Profile) — 500 identities, 7K images, frontal-profile pairs
+  - [ ] CPLFW (Cross-Pose LFW) — 3K positive pairs with deliberate pose variation
+  - [ ] RMFRD (Real-World Masked Face Recognition) — 525 identities, 5K masked + 90K unmasked
+  - [ ] MLFW (Masked LFW) — 3K pairs with synthetic mask augmentation
+  - [ ] WebFace-OCC — 804K images, 10K subjects, paired clean/occluded (request access)
+  - [ ] Kaggle combined pack: AgeDB-30 + CALFW + CPLFW + LFW (aligned 112x112, one download)
 - [x] Document all datasets with sources, licenses, local paths in `docs/resources.md`
 
 ### Adapter 1: Care dialogue
@@ -169,7 +176,16 @@
   - [x] Hard negatives: family members who look alike (FIW) — 2,000
   - [x] Easy negatives: unrelated people (cross-subject) — 500
   - [x] Format as visual QA: image pair + "are these the same person?" (5K pairs, 4.5K train + 500 val)
+- [ ] **[ML]** Add pose/occlusion pairs to `prepare_faces.py`:
+  - [ ] Cross-pose positives: same person frontal vs profile (CFP-FP, CPLFW) — ~2K pairs
+  - [ ] Occlusion positives: same person with/without mask (RMFRD, MLFW) — ~1K pairs
+  - [ ] Expand total dataset: ~5K existing + ~3K pose/occlusion = ~8K pairs
 - [ ] Train face verification LoRA adapter via Unsloth on Kaggle T4 (base: `unsloth/gemma-4-E2B-it`)
+
+### Embedding model upgrade
+- [ ] **[BE]** Upgrade InsightFace model: `buffalo_sc` (MobileFaceNet) → `buffalo_l` (ResNet100) for better pose tolerance
+- [ ] **[BE]** Re-run face eval (`scripts/eval_faces.py`) with `buffalo_l` and compare accuracy
+- [ ] **[BE]** Encourage multiple reference photos per person in caregiver UX (different angles)
 
 ### Training infrastructure (per-adapter Kaggle notebooks)
 > Why not local: Unsloth is CUDA-only (Triton, bitsandbytes). Unsloth's own MLX training support is "coming soon" as of April 2026. Community `mlx-tune` is unofficial, risky for hackathon timeline. Kaggle T4 x1 (16 GB) runs E2B VLM LoRA comfortably via stock Unsloth.

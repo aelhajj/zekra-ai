@@ -779,3 +779,44 @@ Sources:
 - Waldis et al. (2025): https://arxiv.org/abs/2502.18650v1
 - CAMEL (2023): https://arxiv.org/abs/2303.17760
 - Multi-Turn TOD Synthesis (2025): https://arxiv.org/html/2602.23610
+
+## 2026-04-12: Face Recognition — Pose & Occlusion Robustness
+
+### The problem
+ArcFace MobileFaceNet (`buffalo_sc`) works well for near-frontal aligned faces but degrades significantly on side profiles, partially occluded faces (sunglasses, masks), and extreme pose variation. The 5-point landmark alignment that ArcFace relies on fails when landmarks are missing or distorted.
+
+### Current limitations observed
+- Side profiles: landmarks (eyes, nose, mouth corners) are partially invisible → alignment fails → embedding quality degrades
+- Group photos: people not looking at camera → same issue
+- Occlusion (sunglasses, masks): covered facial features reduce discriminative signal in the 512-d embedding
+- These are exactly the conditions that a real-world Alzheimer's care app will encounter — family photos are rarely studio-quality
+
+### Improvement plan
+
+**1. Upgrade embedding model (`buffalo_sc` → `buffalo_l`)**
+- MobileFaceNet (current, `buffalo_sc`) → ResNet100 (larger, `buffalo_l` or `antelopev2`)
+- ResNet100 has better pose tolerance due to larger receptive fields and deeper feature extraction
+- One-line change in `FaceEmbedder`, model downloads automatically
+- Tradeoff: ~50MB vs ~12MB model, slower inference, but accuracy matters more for this use case
+
+**2. Expand Adapter 2 training data with pose/occlusion pairs**
+Current training data (FG-NET positives + FIW hard negatives) is predominantly frontal. Need to add:
+- **Cross-pose pairs**: same person from frontal vs side profile (CFP-FP, CPLFW)
+- **Occlusion pairs**: same person with/without masks/sunglasses (RMFRD, MLFW)
+- These train the Gemma 4 VLM adapter to reason about identity despite visual noise
+
+**3. Multiple reference embeddings per person**
+Store embeddings from different angles per person in the KG. Vector search already returns the best match across all embeddings — more coverage = better recall on difficult poses.
+
+### Datasets identified for pose/occlusion training
+- **CFP-FP** (Celebrities in Frontal-Profile): 500 identities, 7K images, frontal-profile pairs
+- **CPLFW** (Cross-Pose LFW): 3K positive pairs with deliberate pose variation
+- **RMFRD** (Real-World Masked Face Recognition): 525 identities, 5K masked + 90K unmasked faces
+- **WebFace-OCC**: 804K images, 10K subjects, every identity has clean + occluded versions (largest)
+- **MLFW** (Masked LFW): LFW renovation with synthetic mask augmentation, 3K pairs
+- **ROF** (Real World Occluded Faces): 180 subjects, real sunglasses + masks
+- **MaskTheFace**: augmentation tool — generates synthetic masks on any face dataset (not a dataset itself)
+- **Kaggle combined pack**: LFW + CALFW + CPLFW + AgeDB-30 pre-aligned 112x112, one download
+
+### Decision
+Pursue all three improvements. Model upgrade is zero-effort. Training data expansion requires dataset download + pair construction in `prepare_faces.py`. Multiple reference photos is a UX/workflow change (encourage caregivers to upload varied photos).

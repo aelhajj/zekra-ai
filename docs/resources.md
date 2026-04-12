@@ -345,11 +345,48 @@ Critical for Zekra: the KG is full of family members who share genetics. The mod
 |---------|--------|------|---------|-------|
 | **KinFaceW-I & II** | [kinfacew.com](https://www.kinfacew.com/download.html) | I: 533 pairs, II: 1,000 pairs | Non-commercial research | 4 relation types: Father-Son, Father-Daughter, Mother-Son, Mother-Daughter. Smaller but focused. May not be needed given FIW coverage. |
 
+### Category 1c: Cross-Pose & Occlusion Face Datasets
+
+> Addressing the main weakness: ArcFace MobileFaceNet degrades on side profiles, sunglasses, masks. These datasets provide paired identities under difficult conditions for Adapter 2 training.
+
+#### Cross-Pose (frontal vs side profile)
+
+| Dataset | Source | Size | License | Notes |
+|---------|--------|------|---------|-------|
+| **CFP-FP** (Celebrities in Frontal-Profile) | [cfpw.io](http://www.cfpw.io/) / [Papers With Code](https://paperswithcode.com/dataset/cfp) | 500 identities, 7,000 images (10 frontal + 4 profile per person) | Research use | Purpose-built for frontal-vs-profile verification. 3,500 same-person pairs + 3,500 different-person pairs. [Paper](https://arxiv.org/abs/1605.05993) |
+| **CPLFW** (Cross-Pose LFW) | [whdeng.cn/CPLFW](http://www.whdeng.cn/CPLFW/index.html) / [Kaggle](https://www.kaggle.com/datasets/devvindan/crosspose-lfw-database-cplfw) | 3,000 positive + 3,000 negative pairs | Research use | LFW renovation — deliberately selects pairs with pose difference. Accuracy drops 10-17% vs LFW, reflecting real-world difficulty. [Paper](http://www.whdeng.cn/CPLFW/Cross-Pose-LFW.pdf) |
+| **CALFW** (Cross-Age LFW) | [whdeng.cn/CALFW](http://whdeng.cn/CALFW/index.html) | 3,000 positive + 3,000 negative pairs with age gaps | Research use | LFW renovation for age variation. Complementary to CPLFW. [Paper](https://arxiv.org/abs/1708.08197) |
+
+#### Occlusion (masks, sunglasses, partial coverage)
+
+| Dataset | Source | Size | License | Notes |
+|---------|--------|------|---------|-------|
+| **RMFRD** (Real-World Masked Face Recognition) | [GitHub](https://github.com/X-zhangyang/Real-World-Masked-Face-Dataset) / [Kaggle](https://www.kaggle.com/datasets/muhammeddalkran/masked-facerecognition) | 525 identities, 5,000 masked + 90,000 unmasked faces | Free for research & industry | Largest real-world masked face dataset. Same person with/without mask — perfect for occlusion pairs. [Paper](https://arxiv.org/abs/2003.09093) |
+| **MLFW** (Masked LFW) | [whdeng.cn/MLFW](http://whdeng.cn/MLFW/index.html) | 3,000 positive + 3,000 negative pairs with synthetic masks | Research use | LFW renovation with mask augmentation. Same evaluation protocol as LFW/CALFW/CPLFW. |
+| **MFR2** (Masked Faces in Real World) | [MaskTheFace](https://sites.google.com/view/masktheface/mfr2-dataset) | 53 identities, 269 images | Free | Small but real-world masked celebrity photos. Good for validation, not training. |
+| **WebFace-OCC** | [GitHub](https://github.com/Baojin-Huang/Webface-OCC) | 804,704 images, 10,575 subjects — equal clean/occluded per identity | Academic (request via email) | Largest paired occlusion dataset. Simulated glasses + masks with randomized attributes. Every identity has clean + occluded versions. |
+| **ROF** (Real World Occluded Faces) | [GitHub](https://github.com/ekremerakin/RealWorldOccludedFaces) | 5,559 images, 180 subjects (3,195 neutral, 1,686 sunglasses, 678 masked) | Free for research | Real-world sunglasses and mask occlusion with same identities across conditions. Good evaluation set. |
+
+#### Augmentation Tools
+
+| Tool | Source | Notes |
+|------|--------|-------|
+| **MaskTheFace** | [GitHub](https://github.com/aqeelanwar/MaskTheFace) | Applies synthetic masks (surgical, N95, cloth) to any face dataset, respecting face angle and landmarks. Can convert LFW, AgeDB, CFP into masked variants. |
+
+#### Convenient Combined Downloads
+
+| Pack | Source | Contents |
+|------|--------|----------|
+| **AgeDB-30 + CALFW + CPLFW + LFW (aligned 112x112)** | [Kaggle](https://www.kaggle.com/datasets/yakhyokhuja/agedb-30-calfw-cplfw-lfw-aligned-112x112) | Four evaluation benchmarks pre-aligned, one download. Includes pair annotation files. |
+
 #### Face Verification Training Data Strategy
 
 | Pair Type | Source | Label | Purpose |
 |-----------|--------|-------|---------|
 | Same person, different ages | FG-NET (82 subjects), CACD, LAG | Positive | Core task — "is this the same person?" |
+| Same person, different poses | CFP-FP (500 subjects), CPLFW (3K pairs) | Positive | Side profile robustness |
+| Same person, with/without occlusion | RMFRD (525 subjects), MLFW (3K pairs), WebFace-OCC (10K subjects), ROF (180 subjects) | Positive | Mask/sunglasses robustness |
+| Augmented occlusion | MaskTheFace on existing datasets | Positive | Synthetic mask generation from any face dataset |
 | Family members (look alike) | FIW (1K families), KinFaceW | Hard negative | Don't confuse mother for daughter |
 | Unrelated people | Cross-subject from any dataset | Easy negative | Baseline rejection |
 
