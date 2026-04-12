@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     packs_dir: Path = Path("packs")
     data_dir: Path = Path("data")
     photos_dir: Path = Path("data/photos")
+    thumbnails_dir: Path = Path("data/thumbnails")
 
     @computed_field
     @property

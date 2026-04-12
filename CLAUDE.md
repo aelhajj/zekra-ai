@@ -6,8 +6,11 @@ Alzheimer's care app using a Knowledge Graph of people through time + Gemma 4 mu
 
 - **Roadmap:** see TODO.md
 - **Competition:** Kaggle Gemma 4 Good Hackathon, deadline May 18 2026
+- **Local LLM prerequisite:** `ollama serve` must be running, with `ollama pull gemma4:e2b` and `ollama pull embeddinggemma`
+- **Seed demo KG:** `uv run python scripts/seed_demo.py` (requires FG-NET dataset in `data/datasets/fgnet/`)
 - **Run backend:** `uv run uvicorn backend.api.app:app --reload`
 - **Run frontend:** `cd frontend && npm run dev`
+- **Run tests:** `uv run pytest tests/ -v`
 
 ## Backend Conventions
 

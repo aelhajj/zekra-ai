@@ -26,8 +26,8 @@ def _safe_str(result: object) -> str:
         return "Error converting result to string"
 
 
-def make_tools(store: GraphStore) -> list:
-    """Create tools bound to a specific GraphStore."""
+def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
+    """Create tools bound to a specific GraphStore and optional FaceEmbedder."""
 
     @tool
     def find_person(name: str) -> str:
@@ -73,8 +73,9 @@ def make_tools(store: GraphStore) -> list:
                 return f"Person '{person_id}' not found. Use find_person to search first."
 
             photos = store.query(
-                "MATCH (p:Person {id: $id})-[:HAS_PHOTO]->(ph:Photo) "
-                "RETURN ph.label, ph.age_era, ph.date_taken "
+                "MATCH (fd:FaceDetection)-[:OF_PERSON]->(p:Person {id: $id}), "
+                "(ph:Photo)-[:HAS_FACE]->(fd) "
+                "RETURN DISTINCT ph.label, ph.date_taken "
                 "ORDER BY ph.date_taken",
                 params={"id": person_id},
             )
@@ -218,8 +219,8 @@ def make_tools(store: GraphStore) -> list:
             image_path: Path to the uploaded photo file.
         """
         try:
-            embedder = FaceEmbedder()
-            vec = embedder.embed(image_path)
+            _embedder = embedder or FaceEmbedder()
+            vec = _embedder.embed(image_path)
             if vec is None:
                 return "I couldn't detect a face in the photo. Could you try taking another photo with the person's face clearly visible?"
 

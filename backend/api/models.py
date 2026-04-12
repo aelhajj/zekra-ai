@@ -66,6 +66,43 @@ class PersonUpdate(BaseModel):
     memories: str | None = Field(default=None, max_length=5000)
 
 
+# --- Ingest ---
+
+
+class IngestRequest(BaseModel):
+    """Resume a paused ingest session with caregiver labels."""
+
+    thread_id: str
+    labels: dict[str, str] = Field(
+        description="Cluster labels from caregiver review. "
+        "Keys are cluster_ids; values are an existing person_id, "
+        "'new:<Name>' for new persons, or 'skip' to discard."
+    )
+
+
+class IngestResponse(BaseModel):
+    thread_id: str
+    status: str = Field(
+        description="'awaiting_review' (graph paused for caregiver input), "
+        "'done' (all faces resolved), or 'failed'"
+    )
+    photo_count: int
+    review_payload: dict | None = Field(
+        default=None,
+        description="Present when status='awaiting_review': clusters, "
+        "merge_hints, and per-cluster match candidates",
+    )
+
+
+class IngestSessionResponse(BaseModel):
+    thread_id: str
+    status: str
+    created_at: str
+    updated_at: str
+    photo_count: int
+    error: str | None = None
+
+
 # --- Medication ---
 
 

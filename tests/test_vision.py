@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from backend.graph.store import GraphStore
-from backend.models.graph import Memory, Person, Photo
+from backend.models.graph import FaceDetection, Memory, Person, Photo
 from backend.vision import FaceEmbedder
 from backend.vision.search import (
     CONFIDENCE_LOW,
@@ -85,15 +85,21 @@ class TestFaceEmbedder:
 
 
 def _build_test_store(store: GraphStore, embedder: FaceEmbedder) -> GraphStore:
-    """Populate a store with one person and one embedded photo."""
+    """Populate a store with one person, one photo, and one labeled FaceDetection."""
     person = Person(id="p_test", name="Ahmad", relationship="grandson", description="Loves football")
     store.create_node("Person", person)
 
-    photo = Photo(id="ph_test", person_id="p_test", file_path=FACE_GOOD, label="Ahmad age 22")
+    photo = Photo(id="ph_test", file_path=FACE_GOOD, label="Ahmad age 22")
+    store.create_node("Photo", photo)
+
     vec = embedder.embed(FACE_GOOD)
     assert vec is not None
-    store.create_node("Photo", photo, drop_fields=["person_id"], extra={"embedding": vec})
-    store.connect("HAS_PHOTO", "Person", "p_test", "Photo", "ph_test")
+    fd = FaceDetection(id="fd_test", photo_id="ph_test", detection_score=0.99,
+                       thumbnail_path="thumbs/fd_test.jpg")
+    store.create_node("FaceDetection", fd, drop_fields=["photo_id"],
+                      extra={"embedding": vec, "bounding_box": [0.0, 0.0, 112.0, 112.0]})
+    store.connect("HAS_FACE", "Photo", "ph_test", "FaceDetection", "fd_test")
+    store.connect("OF_PERSON", "FaceDetection", "fd_test", "Person", "p_test")
 
     return store
 

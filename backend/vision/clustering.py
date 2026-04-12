@@ -84,7 +84,7 @@ class MergeHint(BaseModel):
 # Clustering parameters. Chosen constants rather than ``Settings`` fields
 # because they're research decisions documented in ``docs/decisions.md``,
 # not deployment knobs.
-DEFAULT_EPS = 0.30  # max cosine distance for two faces to be neighbours
+DEFAULT_EPS = 0.45  # max cosine distance for two faces to be neighbours
 DEFAULT_MIN_SAMPLES = 2  # noise threshold — fewer members → promoted singleton
 DEFAULT_MERGE_MIN_COSINE = 0.45  # similarity floor for proposing a cluster merge
 DEFAULT_TEMPORAL_BONUS = 0.15  # bonus when cluster date ranges are ≥2yr apart

@@ -12,6 +12,7 @@ from backend.graph.store import GraphStore
 from backend.llm.client import LLMClient
 from backend.llm.embeddings import EmbeddingClient
 from backend.logging import logger
+from backend.pipelines.ingest import build_ingest_graph
 from backend.vision import FaceEmbedder
 
 
@@ -60,3 +61,14 @@ def get_embedding_client() -> EmbeddingClient:
 @lru_cache
 def get_face_embedder() -> FaceEmbedder:
     return FaceEmbedder()
+
+
+@lru_cache
+def get_ingest_graph() -> CompiledStateGraph:
+    """Build and cache the ingest pipeline graph."""
+    settings.thumbnails_dir.mkdir(parents=True, exist_ok=True)
+    return build_ingest_graph(
+        store=get_store(),
+        embedder=get_face_embedder(),
+        thumbnails_root=settings.thumbnails_dir,
+    )

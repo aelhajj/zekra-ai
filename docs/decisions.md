@@ -709,6 +709,46 @@ From JMIR Aging 2025 study on culturally relevant Alzheimer's AI:
 
 The expansion prompt should include per-language cultural context blocks rather than a generic "culturally adapted" instruction.
 
+## 2026-04-11: Phase 2.5 — LangGraph ingest pipeline
+
+### Decision
+Replace the 1-photo-1-person `POST /photos` endpoint with a batch ingest pipeline built as a single LangGraph StateGraph with human-in-the-loop via `interrupt()`.
+
+### Photo/FaceDetection schema split
+Old: `Photo` had embedding, person_id, age_era — one photo = one face = one person.
+New: `Photo` is a raw upload (file_path, label, date_taken). `FaceDetection` is a per-face record (embedding, bounding_box, thumbnail_path) linked to `Photo` via `HAS_FACE` and to `Person` via `OF_PERSON`. A group photo with five faces creates one `Photo` and five `FaceDetection` nodes. Embeddings and bbox live on `FaceDetection`, not `Photo`.
+
+Why: The old model couldn't handle multi-person photos — the core use case for a caregiver uploading family photos. The split also means `OF_PERSON` edges are the single source of truth for face identity, and unlabeled faces coexist in the HNSW index without contaminating search results (the `labeled_only` flag on `search_by_vector` filters by `OF_PERSON` existence).
+
+### One graph, one state per run
+Each `POST /ingest` is one LangGraph thread with `IngestState` TypedDict. State fields are JSON-compatible primitives (no Pydantic/dataclass instances) — LangGraph's msgpack serializer warns on unregistered types. Nodes hydrate domain objects on entry (`DetectedFace(**d)`) and dehydrate before returning (`asdict(d)` / `model_dump(mode="json")`).
+
+Graph: `START → ingest → detect → match → auto_assign → group → suggest → [route] → await_review → apply_labels → discard_unlabeled → END`. The conditional edge after `suggest` skips straight to `END` when all faces were auto-assigned.
+
+### Separate state keys per node
+Each node writes its own state key. `matches` (observation — what the HNSW search found) stays separate from `auto_assigned` (action — which faces were committed). Merging them into one dict would couple producer nodes and blur the observation/action boundary.
+
+### Co-occurrence constraint in DBSCAN
+Faces from the same photo can't belong to the same cluster — they are literally different people. The `dbscan_with_co_occurrence` function enforces this by setting same-photo pairwise distances to `inf` before clustering. This prevents tight-bbox group-photo faces from collapsing into one cluster.
+
+### Noise promotion to singletons
+DBSCAN assigns label `-1` to noise points (faces not close enough to any cluster). These are promoted to singleton clusters post-hoc so every pending face appears in the caregiver review UI. Alternative: lowering `min_samples` to 1 would over-group by collapsing tight pairs with unrelated singletons.
+
+### `AUTO_ASSIGN_HIGH` (0.75) vs `CONFIDENCE_HIGH` (0.7)
+The patient `/identify` path uses 0.7 as "high confidence." The ingest `auto_assign` node uses a tighter 0.75 because auto-assign commits an `OF_PERSON` edge without caregiver review. A false positive silently mislabels a face in the KG. The 5-point gap is a safety margin.
+
+### `labeled_only=True` on vector search
+The HNSW index on `FaceDetection.embedding` contains every face — labeled and unlabeled. Without filtering, a stranded face from a paused ingest session could surface as a match candidate. `labeled_only=True` requires an `OF_PERSON` edge, guaranteeing only caregiver-verified or auto-assigned faces are candidates.
+
+### Discard via absence
+Clusters the caregiver labels "skip" (or doesn't label at all) have their member `FaceDetection` nodes `DETACH DELETE`d. Photos that lose all `HAS_FACE` edges are also pruned. This is the cleanup path — no "rejected" flag, just absence from the KG.
+
+### SqliteSaver location
+LangGraph checkpoints live in `packs/checkpoints.sqlite` (same directory as `zekra.kuzu`). The session registry (`ingest_sessions` table) shares this sqlite file via a separate connection. Separating session state from LangGraph internals gives a stable hot path for `get_active_session()` without touching checkpoint tables.
+
+### Interrupt / resume flow
+`await_review` calls `interrupt(review_payload)` to park the graph. The caregiver UI renders cluster cards + merge hints + match candidates. On resume via `Command(resume=labels)`, the node writes labels to state. `apply_labels` creates `OF_PERSON` edges (or new `Person` nodes for `"new:<Name>"` labels); `discard_unlabeled` deletes skipped faces. Side effects before `interrupt()` are forbidden (idempotency requirement — nodes re-run from the beginning on resume).
+
 ## 2026-04-08: Self-play turn-by-turn generation replaces single-call batch
 
 ### Decision

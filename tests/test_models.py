@@ -2,7 +2,7 @@
 
 import datetime as dt
 
-from backend.models.graph import Event, Memory, Person, Photo, Reminder
+from backend.models.graph import Event, FaceDetection, Memory, Person, Photo, Reminder
 
 
 class TestPerson:
@@ -30,19 +30,29 @@ class TestPerson:
 
 class TestPhoto:
     def test_valid(self):
-        ph = Photo(id="ph1", person_id="ahmad", file_path="photos/ahmad/1.jpg", label="Young Ahmad")
-        assert ph.age_era is None
+        ph = Photo(id="ph1", file_path="photos/1.jpg", label="Family Eid")
+        assert ph.date_taken is None
 
-    def test_with_age_era(self):
+    def test_with_date_taken(self):
         ph = Photo(
             id="ph1",
-            person_id="ahmad",
-            file_path="photos/ahmad/1.jpg",
+            file_path="photos/1.jpg",
             label="Ahmad age 5",
-            age_era="child",
             date_taken=dt.date(2000, 6, 1),
         )
-        assert ph.age_era == "child"
+        assert ph.date_taken == dt.date(2000, 6, 1)
+
+
+class TestFaceDetection:
+    def test_valid(self):
+        fd = FaceDetection(
+            id="fd_1",
+            photo_id="ph1",
+            detection_score=0.95,
+            thumbnail_path="data/thumbnails/fd_1.jpg",
+        )
+        assert fd.photo_id == "ph1"
+        assert fd.age_era is None
 
 
 class TestMemory:

@@ -3,7 +3,9 @@
 Tests: can the pipeline identify younger photos of known people, and correctly
 reject photos of unknown people?
 
-Setup: seed_demo.py must have run first (1 profile photo per person in KG).
+Setup: seed_demo.py must have run first (1 profile photo per person in KG,
+stored as FaceDetection nodes with OF_PERSON edges).
+
 This script queries with ALL remaining FG-NET photos and checks accuracy.
 
 Usage:
@@ -34,9 +36,6 @@ KNOWN = {
     "020": "p_neighbor",
 }
 
-# Profile photos already in KG — skip these (they'd match at 1.0)
-PROFILE_AGES = {"001": 43, "002": 36, "003": 61, "010": 18, "020": 36}
-
 # Distractor subjects (NOT in the KG) — should return no match
 DISTRACTORS = ["004", "005", "006", "007", "008"]
 
@@ -46,6 +45,28 @@ def _parse_fgnet_filename(filename: str) -> tuple[str, int]:
     subject = stem[:3]
     age_str = stem[4:].rstrip("abcdefgh")
     return subject, int(age_str)
+
+
+def _get_profile_ages(store: GraphStore) -> dict[str, int]:
+    """Query the KG for each person's seeded profile photo age.
+
+    The seed script creates Photo ids like ``ph_001_43`` — the last segment
+    is the age. We parse it from the Photo label ("Ahmad at age 43") or
+    fall back to the id suffix.
+    """
+    ages: dict[str, int] = {}
+    for subject, person_id in KNOWN.items():
+        rows = store.query(
+            "MATCH (fd:FaceDetection)-[:OF_PERSON]->(p:Person {id: $id}), "
+            "(ph:Photo)-[:HAS_FACE]->(fd) RETURN ph.id",
+            params={"id": person_id},
+        )
+        if rows:
+            # ph_001_43 → 43
+            photo_id = rows[0]["id"]
+            age = int(photo_id.rsplit("_", 1)[-1])
+            ages[subject] = age
+    return ages
 
 
 def main() -> None:
@@ -59,6 +80,11 @@ def main() -> None:
     init_schema(conn)
     store = GraphStore(conn)
     embedder = FaceEmbedder()
+
+    profile_ages = _get_profile_ages(store)
+    if not profile_ages:
+        print("No profile photos found in KG. Run seed_demo.py first.")
+        return
 
     # --- Test known subjects (younger photos) ---
     print("=" * 60)
@@ -75,7 +101,11 @@ def main() -> None:
     known_by_gap: dict[int, list[tuple[bool, float]]] = {}
 
     for subject, person_id in KNOWN.items():
-        profile_age = PROFILE_AGES[subject]
+        profile_age = profile_ages.get(subject)
+        if profile_age is None:
+            print(f"  SKIP subject {subject} — no profile age found")
+            continue
+
         paths = sorted(FGNET_DIR.glob(f"{subject}A*.JPG"))
 
         for path in paths:

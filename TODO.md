@@ -67,16 +67,23 @@
 - [ ] Layer 3 — `IngestState` TypedDict + 10 nodes (`ingest` → `discard_unlabeled`) + `build_ingest_graph()` factory.
   - [x] `ingest` node — creates `Photo` nodes from `photos_in`
   - [x] `detect` node — EXIF + `FaceEmbedder.detect_all` → `FaceDetection` nodes + `HAS_FACE` edges; deletes zero-face photos
-  - [ ] `match` node — `search_by_vector(labeled_only=True)` per face → `matches`
-  - [ ] `auto_assign` node — `AUTO_ASSIGN_HIGH` threshold → `OF_PERSON` edges
-  - [ ] `group` node — `dbscan_with_co_occurrence` on pending faces → `clusters`
-  - [ ] `suggest` node — `propose_merges` → `merge_hints`
-  - [ ] `route_after_suggest` conditional edge + `await_review` interrupt node
-  - [ ] `apply_labels` + `discard_unlabeled` (resume path)
+  - [x] `match` node — `search_by_vector(labeled_only=True)` per face → `matches`
+  - [x] `auto_assign` node — `AUTO_ASSIGN_HIGH` threshold → `OF_PERSON` edges (idempotent via `MERGE`)
+  - [x] `group` node — `dbscan_with_co_occurrence` on `detections − auto_assigned`; fetches photo `date_taken` for cluster `date_range`; dehydrates via `model_dump(mode="json")`
+  - [x] `suggest` node — `propose_merges` on clusters → `merge_hints` (pure compute, no KG)
+  - [x] `route_after_suggest` conditional edge + `await_review` interrupt node
+  - [x] `apply_labels` + `discard_unlabeled` (resume path)
 - [ ] Layer 4 — `POST /ingest`, `GET /ingest/sessions`, `/identify` call site; agent tool fixes; seed + eval rewrite; delete `backend/api/v1/photos.py`
-- [ ] Layer 5 — tests (`test_clustering`, `test_ingest_graph`, schema-fix `test_graph` + `test_vision`)
-- [ ] Local LLM setup: `ollama pull gemma4:e2b`, document `ollama serve` prerequisite, smoke-test chat endpoint
-- [ ] Update `docs/decisions.md` with Phase 2.5 design rationale (Photo/FaceDetection split, one-graph-one-state, co-occurrence in DBSCAN, noise promotion, `labeled_only=True`, `AUTO_ASSIGN_HIGH` vs `CONFIDENCE_HIGH`, discard-via-absence, SqliteSaver location)
+  - [x] `POST /api/v1/ingest` — upload photos, start graph, return review payload or done
+  - [x] `POST /api/v1/ingest/review` — resume with caregiver labels
+  - [x] `GET /api/v1/ingest/sessions` — list recent sessions
+  - [x] `get_ingest_graph` dependency + `thumbnails_dir` config
+  - [x] Delete `backend/api/v1/photos.py` (replaced by ingest)
+  - [x] Agent tool fixes (`get_person_profile` HAS_PHOTO→OF_PERSON/HAS_FACE, `identify_person` reuse embedder)
+  - [x] Seed + eval script rewrite for new schema (Photo→HAS_FACE→FaceDetection→OF_PERSON→Person)
+- [x] Layer 5 — tests (`test_ingest_graph` 7 tests, schema-fix `test_graph` + `test_vision` + `test_models`; 95/95 passing)
+- [x] Local LLM setup: `gemma4:e2b` + `embeddinggemma` already pulled, documented in CLAUDE.md
+- [x] Update `docs/decisions.md` with Phase 2.5 design rationale (Photo/FaceDetection split, one-graph-one-state, co-occurrence in DBSCAN, noise promotion, `labeled_only=True`, `AUTO_ASSIGN_HIGH` vs `CONFIDENCE_HIGH`, discard-via-absence, SqliteSaver location)
 
 ### Frontend — [FE]
 > Starts once BE `/ingest` endpoint is stable. All mutations flow through one endpoint; all validation is client-side before submit.

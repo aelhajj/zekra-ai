@@ -3,6 +3,9 @@
 Only the MOST RECENT photo per subject goes into the KG (what a caregiver would upload).
 All younger photos are held out for evaluation — testing cross-age identification.
 
+Schema: Photo --HAS_FACE--> FaceDetection --OF_PERSON--> Person
+(the old HAS_PHOTO relationship is gone; Person ← FaceDetection is the link now)
+
 FG-NET naming: {subject_id}A{age}.JPG (e.g. 001A05.JPG = subject 1, age 5)
 
 Usage:
@@ -20,7 +23,7 @@ import kuzu
 from backend.config import settings
 from backend.graph.schema import init_schema
 from backend.graph.store import GraphStore
-from backend.models.graph import Memory, Person, Photo
+from backend.models.graph import FaceDetection, Memory, Person, Photo
 from backend.vision import FaceEmbedder
 
 FGNET_DIR = Path("data/datasets/fgnet/FGNET/images")
@@ -60,18 +63,6 @@ FAMILY = {
 }
 
 
-def _age_to_era(age: int) -> str:
-    if age <= 12:
-        return "child"
-    if age <= 19:
-        return "teen"
-    if age <= 30:
-        return "young_adult"
-    if age <= 50:
-        return "adult"
-    return "elderly"
-
-
 def _parse_fgnet_filename(filename: str) -> tuple[str, int]:
     """Parse '001A05.JPG' → ('001', 5)."""
     stem = Path(filename).stem
@@ -84,20 +75,27 @@ def main() -> None:
     if not FGNET_DIR.exists():
         print(f"FG-NET not found at {FGNET_DIR}")
         print(
-            "Run: KAGGLE_API_TOKEN=$(cat ~/.kaggle/tokens/default.token) kaggle datasets download -d aiolapo/fgnet-dataset -p data/datasets/fgnet --unzip"
+            "Run: KAGGLE_API_TOKEN=$(cat ~/.kaggle/tokens/default.token) "
+            "kaggle datasets download -d aiolapo/fgnet-dataset -p data/datasets/fgnet --unzip"
         )
         return
 
     # Fresh DB
     db_path = settings.packs_dir / "zekra.kuzu"
     if db_path.exists():
-        shutil.rmtree(db_path)
+        if db_path.is_dir():
+            shutil.rmtree(db_path)
+        else:
+            db_path.unlink()  # stale file from KGLite era
     settings.packs_dir.mkdir(parents=True, exist_ok=True)
     db = kuzu.Database(str(db_path))
     conn = kuzu.Connection(db)
     init_schema(conn)
     store = GraphStore(conn)
     embedder = FaceEmbedder()
+
+    thumbnails_dir = settings.thumbnails_dir
+    thumbnails_dir.mkdir(parents=True, exist_ok=True)
 
     # --- People ---
     people = [
@@ -152,7 +150,8 @@ def main() -> None:
             store.connect("HAS_MEMORY", "Person", pid, "Memory", mem.id)
             store.connect("SHARED_MEMORY", "Memory", mem.id, "Person", pid)
 
-    # --- Profile photos: only the MOST RECENT embeddable photo per person ---
+    # --- Profile photos: most recent embeddable photo per person ---
+    # Schema: Photo --HAS_FACE--> FaceDetection --OF_PERSON--> Person
     photo_count = 0
 
     for person_id, info in FAMILY.items():
@@ -163,23 +162,50 @@ def main() -> None:
 
         # Find the most recent photo with a detectable face
         for path, age in parsed:
-            vec = embedder.embed(str(path))
-            if vec is not None:
-                photo_id = f"ph_{subject}_{age:02d}"
-                photo = Photo(
-                    id=photo_id,
-                    person_id=person_id,
-                    file_path=str(path),
-                    label=f"{info['name']} at age {age}",
-                    age_era=_age_to_era(age),
-                )
-                store.create_node(
-                    "Photo", photo, drop_fields=["person_id"], extra={"embedding": vec}
-                )
-                store.connect("HAS_PHOTO", "Person", person_id, "Photo", photo_id)
-                photo_count += 1
-                print(f"  Profile: {info['name']} → {path.name} (age {age})")
-                break
+            detected = embedder.detect_all(
+                image_path=str(path),
+                photo_id=f"ph_{subject}_{age:02d}",
+                thumbnail_dir=thumbnails_dir,
+            )
+            if not detected:
+                continue
+
+            # Use the largest/best face (first in the list, sorted by score)
+            face = detected[0]
+            photo_id = f"ph_{subject}_{age:02d}"
+
+            # Create Photo node
+            photo = Photo(
+                id=photo_id,
+                file_path=str(path),
+                label=f"{info['name']} at age {age}",
+            )
+            store.create_node("Photo", photo)
+
+            # Create FaceDetection node with embedding
+            face_model = FaceDetection(
+                id=face.face_id,
+                photo_id=face.photo_id,
+                detection_score=face.detection_score,
+                thumbnail_path=face.thumbnail_path,
+            )
+            store.create_node(
+                "FaceDetection",
+                face_model,
+                drop_fields=["photo_id"],
+                extra={
+                    "embedding": face.embedding,
+                    "bounding_box": face.bounding_box,
+                },
+            )
+
+            # Wire relationships
+            store.connect("HAS_FACE", "Photo", photo_id, "FaceDetection", face.face_id)
+            store.connect("OF_PERSON", "FaceDetection", face.face_id, "Person", person_id)
+
+            photo_count += 1
+            print(f"  Profile: {info['name']} → {path.name} (age {age})")
+            break
         else:
             print(f"  WARNING: No embeddable photo for {info['name']}")
 
