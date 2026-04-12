@@ -35,7 +35,10 @@ class PersonCreate(BaseModel):
 class IdentifyCandidate(BaseModel):
     person_id: str
     person_name: str
-    photo_id: str
+    face_id: str = Field(
+        description="ID of the matched FaceDetection node, for traceability "
+        "(not the query face — the KG face this one was matched against)"
+    )
     score: float
     confidence: str = Field(
         description="Confidence tier: 'high' (score > 0.7), 'low' (0.4–0.7), or 'none' (< 0.4)",

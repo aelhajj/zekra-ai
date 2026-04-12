@@ -40,12 +40,11 @@ train = [
     "transformers>=4.52",
     "safetensors",
 ]
-train-mlx = [
-    "unsloth-mlx>=0.4",
-    "trl>=0.16",
-    "transformers>=4.52",
-    "safetensors",
-]
+# train-mlx removed: the upstream `unsloth-mlx` package was renamed to
+# `mlx-tune` (not an official Unsloth project), and Unsloth's own MLX
+# training support is "coming soon" as of April 2026. Face-verify
+# training runs on Kaggle T4 via the `train` extras instead —
+# see scripts/finetune/kaggle_face_verify.ipynb.
 
 [tool.ruff]
 target-version = "py313"

@@ -45,15 +45,17 @@ class DetectedFace:
     ``backend/vision/clustering.py`` (which groups unlabeled faces into
     proto-clusters for caregiver review).
 
-    ``bounding_box`` is ``(x1, y1, x2, y2)`` in pixel coordinates on the
-    original image, not normalized — matches InsightFace's native output and
-    the Kuzu ``FLOAT[4]`` column.
+    ``bounding_box`` is ``[x1, y1, x2, y2]`` in pixel coordinates on the
+    original image, not normalized — matches InsightFace's native output
+    and the Kuzu ``FLOAT[4]`` column. Kept as ``list[float]`` (not tuple)
+    so ``dataclasses.asdict`` round-trips cleanly through LangGraph's
+    JSON/msgpack state serialization.
     """
 
     face_id: str
     photo_id: str
     detection_score: float
-    bounding_box: tuple[float, float, float, float]
+    bounding_box: list[float]
     embedding: list[float]
     thumbnail_path: str
 
@@ -184,12 +186,12 @@ class FaceEmbedder:
                     face_id=face_id,
                     photo_id=photo_id,
                     detection_score=float(face.det_score),
-                    bounding_box=(
+                    bounding_box=[
                         float(bbox_raw[0]),
                         float(bbox_raw[1]),
                         float(bbox_raw[2]),
                         float(bbox_raw[3]),
-                    ),
+                    ],
                     embedding=face.embedding.tolist(),
                     thumbnail_path=str(thumbnail_path),
                 )

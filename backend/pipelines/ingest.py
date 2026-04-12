@@ -1,247 +1,262 @@
-"""Photo ingest pipeline — LangGraph DAG for batch photo processing.
+"""LangGraph photo ingestion pipeline.
 
-Flow:
-    photos → detect/embed → search KG → Gemma verifies uncertain
-        → PAUSE for caregiver review (single interrupt, full report)
-        → caregiver approves/corrects/names new people
-        → persist to KG
+One graph, one state per run. A caregiver uploads a batch of 1..N photos
+via ``POST /api/v1/ingest``; the graph walks them through face detection
+and (in future layers) matching, clustering, caregiver review via
+``interrupt()``, and label persistence.
 
-Not agentic — deterministic pipeline with one LLM step and one human-in-the-loop.
-Caregiver triggers this when bulk-uploading family photos.
+Each ``POST /ingest`` is one LangGraph thread. State is checkpointed
+between nodes, so a caregiver can walk away mid-review and resume the
+same thread later with ``Command(resume=...)``.
 
-Usage:
-    pipeline = create_ingest_pipeline(kg, embedder, llm_client)
-
-    # Phase 1: run up to the interrupt
-    state = pipeline.invoke({"photos": [{"path": "...", "label": "..."}]})
-
-    # State now contains the full report for caregiver review:
-    #   matched  — auto-assigned (high confidence)
-    #   verified — Gemma-verified (caregiver can override)
-    #   rejected — Gemma-rejected (caregiver assigns manually)
-    #   unmatched — no match (caregiver names new people)
-
-    # Phase 2: caregiver reviews, then resume with corrections
-    pipeline.invoke(state, config={"corrections": [...]})
+State serialization gotcha:
+    ``IngestState`` is a ``TypedDict`` of JSON-compatible primitives,
+    not dataclass/Pydantic instances. LangGraph's msgpack serializer
+    warns on unregistered types and silently coerces ``tuple`` →
+    ``list`` on reload. Nodes hydrate to domain objects on entry
+    (``DetectedFace(**d)``) and dehydrate before returning
+    (``asdict(d)``).
 """
 
+from dataclasses import asdict
 from pathlib import Path
 from typing import TypedDict
 
-from langchain_core.messages import HumanMessage
-from langgraph.graph import StateGraph
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from backend.errors import DuplicateNodeError
 from backend.graph.store import GraphStore
-from backend.llm.client import LLMClient
+from backend.llm.checkpointer import get_checkpointer
 from backend.logging import logger
-from backend.models.graph import Photo
-from backend.vision import FaceEmbedder
-from backend.vision.search import (
-    CONFIDENCE_HIGH,
-    FaceCandidate,
-    get_candidate_context,
-    search_by_vector,
-)
+from backend.models.graph import FaceDetection, Photo
+from backend.vision.embedder import FaceEmbedder
+from backend.vision.exif import extract_metadata
+from backend.vision.search import search_by_vector
 
-# --- State ---
+# --- State shape ---
 
 
 class IngestState(TypedDict, total=False):
-    """State for the ingest pipeline."""
+    """LangGraph state for one ingest run.
 
-    # Input
-    photos: list[dict]  # [{path, label, age_era, person_id?}]
+    Values are JSON-compatible primitives (``dict``, ``list``, ``str``,
+    ``int``, ``float``, ``bool``, ``None``). Domain objects like
+    ``DetectedFace`` are hydrated inside nodes from their serialized
+    dict form and dehydrated before being written back to state.
 
-    # After embed
-    embedded: list[dict]  # [{path, photo_id, embedding, label, age_era, person_id?}]
-
-    # After match + verify (presented to caregiver for review)
-    matched: list[dict]  # high confidence — auto-assigned
-    verified: list[dict]  # Gemma-verified from uncertain
-    rejected: list[dict]  # Gemma-rejected from uncertain
-    unmatched: list[dict]  # no match — new person
-
-    # After caregiver review (caregiver corrects, then pipeline resumes)
-    approved: list[dict]  # final list to persist [{photo_id, person_id, embedding, ...}]
-
-
-# --- Build the pipeline ---
-
-
-def create_ingest_pipeline(
-    store: GraphStore,
-    embedder: FaceEmbedder,
-    llm_client: LLMClient,
-) -> "CompiledStateGraph":
-    """Create the photo ingest LangGraph DAG with human-in-the-loop.
-
-    Dependencies are injected — node functions close over them.
-    The pipeline pauses after verify for caregiver review.
+    Fields are added to this TypedDict as the nodes that produce them
+    land — ``total=False`` means every field is optional, so a state
+    snapshot from an early node is a valid ``IngestState``.
     """
 
-    def embed_photos(state: IngestState) -> dict:
-        """Detect faces and generate embeddings for each photo."""
-        embedded = []
-        for photo in state["photos"]:
-            path = photo["path"]
-            vec = embedder.embed(path)
-            if vec is None:
-                logger.warning("No face detected in %s, skipping", path)
-                continue
-            embedded.append(
-                {
-                    **photo,
-                    "embedding": vec,
-                    "photo_id": f"ph_{Path(path).stem}",
-                }
+    #: Input from the API: ``[{"path": "/data/photos/...jpg", "label": "Eid 2023"}, ...]``
+    photos_in: list[dict]
+    #: Set by ``ingest``: IDs of the ``Photo`` nodes created in Kuzu for this run.
+    photo_ids: list[str]
+    #: Set by ``detect``: one serialized ``DetectedFace`` per face found across all photos.
+    detections: list[dict]
+    #: Set by ``match``: per-``face_id`` top-k ``FaceCandidate`` dicts, ordered by score desc.
+    #: Faces with zero candidates still get an entry (empty list) so downstream nodes can
+    #: tell "processed, no match" apart from "not processed yet".
+    matches: dict[str, list[dict]]
+
+
+# --- Nodes (closures built by ``build_ingest_graph`` so deps are injected) ---
+
+
+def _make_ingest_node(store: GraphStore):
+    """Build the ``ingest`` node: create ``Photo`` nodes in Kuzu from ``photos_in``.
+
+    The caller is expected to have already written image bytes to disk;
+    this node only creates the Kuzu records and records their IDs in
+    state. EXIF/``date_taken`` is deferred to the ``detect`` node because
+    the detect node has to open each image anyway — no point opening
+    twice.
+    """
+
+    def ingest_node(state: IngestState) -> dict:
+        photos_in = state.get("photos_in", [])
+        photo_ids: list[str] = []
+        for entry in photos_in:
+            file_path = entry["path"]
+            label = entry.get("label", "")
+            photo_id = f"ph_{Path(file_path).stem}"
+            photo = Photo(id=photo_id, file_path=file_path, label=label)
+            try:
+                store.create_node("Photo", photo)
+            except DuplicateNodeError:
+                # Resume safety: Photo already exists from a prior crashed
+                # run. LangGraph checkpoints normally prevent re-execution,
+                # but a mid-ingest crash can leave the node behind.
+                logger.debug("Photo %s already exists, skipping create", photo_id)
+            photo_ids.append(photo_id)
+
+        logger.info("ingest node: created %d Photo node(s)", len(photo_ids))
+        return {"photo_ids": photo_ids}
+
+    return ingest_node
+
+
+def _make_detect_node(
+    store: GraphStore,
+    embedder: FaceEmbedder,
+    thumbnails_root: Path,
+):
+    """Build the ``detect`` node: EXIF → detect all faces → persist ``FaceDetection``s.
+
+    For each ``Photo`` created by ``ingest``:
+
+    1. Extract EXIF ``date_taken`` (best effort) and ``SET`` it on the Photo.
+    2. Run :meth:`FaceEmbedder.detect_all` — one ``DetectedFace`` per face
+       plus a thumbnail on disk.
+    3. Persist each face as a ``FaceDetection`` node with a ``HAS_FACE``
+       edge to the Photo.
+    4. If a photo has zero faces, ``DETACH DELETE`` the Photo and
+       ``unlink`` its file — it contributed nothing and a zero-face
+       ``Photo`` just pollutes the KG.
+
+    Returns the detected faces in ``state["detections"]`` as dehydrated
+    dicts; downstream nodes rehydrate via ``DetectedFace(**d)``.
+    """
+
+    def detect_node(state: IngestState) -> dict:
+        photos_in = state.get("photos_in", [])
+        photo_ids = state.get("photo_ids", [])
+        detections: list[dict] = []
+
+        for entry, photo_id in zip(photos_in, photo_ids, strict=True):
+            file_path = entry["path"]
+
+            # Best-effort EXIF capture date — SET on the Photo if present,
+            # left NULL for screenshots / re-exports / anything stripped.
+            date_taken = extract_metadata(file_path).get("date_taken")
+            if date_taken is not None:
+                store.execute(
+                    "MATCH (p:Photo {id: $id}) SET p.date_taken = $date",
+                    {"id": photo_id, "date": date_taken.isoformat()},
+                )
+
+            detected_faces = embedder.detect_all(
+                image_path=file_path,
+                photo_id=photo_id,
+                thumbnail_dir=thumbnails_root,
             )
-        logger.info("Embedded %d/%d photos", len(embedded), len(state["photos"]))
-        return {"embedded": embedded}
 
-    def match_faces(state: IngestState) -> dict:
-        """Search KG for existing face matches, sort by confidence tier."""
-        matched, uncertain, unmatched = [], [], []
-
-        for item in state["embedded"]:
-            if item.get("person_id"):
-                matched.append({**item, "score": 1.0, "source": "caregiver"})
+            if not detected_faces:
+                # Empty photo — remove from KG and disk. Better a clean
+                # KG than a graveyard of face-less uploads.
+                store.execute(
+                    "MATCH (p:Photo {id: $id}) DETACH DELETE p",
+                    {"id": photo_id},
+                )
+                Path(file_path).unlink(missing_ok=True)
+                logger.info("detect node: discarded %s (0 faces)", photo_id)
                 continue
 
-            vec = embedder.embed(item["path"])
-            if vec is None:
-                continue
-
-            candidates = search_by_vector(store, vec)
-            if not candidates:
-                unmatched.append(item)
-            elif candidates[0].score >= CONFIDENCE_HIGH:
-                matched.append(
-                    {
-                        **item,
-                        "person_id": candidates[0].person_id,
-                        "person_name": candidates[0].person_name,
-                        "score": candidates[0].score,
-                        "source": "auto",
-                    }
+            for face in detected_faces:
+                face_model = FaceDetection(
+                    id=face.face_id,
+                    photo_id=face.photo_id,
+                    detection_score=face.detection_score,
+                    thumbnail_path=face.thumbnail_path,
                 )
-            else:
-                uncertain.append(
-                    {
-                        **item,
-                        "candidates": [
-                            {
-                                "person_id": c.person_id,
-                                "person_name": c.person_name,
-                                "score": c.score,
-                            }
-                            for c in candidates
-                        ],
-                    }
+                store.create_node(
+                    "FaceDetection",
+                    face_model,
+                    drop_fields=["photo_id"],  # photo_id becomes a HAS_FACE edge
+                    extra={
+                        "embedding": face.embedding,
+                        "bounding_box": face.bounding_box,
+                    },
                 )
+                store.connect(
+                    rel_type="HAS_FACE",
+                    source_table="Photo",
+                    source_id=photo_id,
+                    target_table="FaceDetection",
+                    target_id=face.face_id,
+                )
+                detections.append(asdict(face))
 
         logger.info(
-            "Match results: %d auto-assigned, %d uncertain, %d unmatched",
-            len(matched),
-            len(uncertain),
-            len(unmatched),
+            "detect node: %d face(s) across %d photo(s)",
+            len(detections),
+            len(photo_ids),
         )
-        return {"matched": matched, "uncertain": uncertain, "unmatched": unmatched}
+        return {"detections": detections}
 
-    def verify_uncertain(state: IngestState) -> dict:
-        """Use Gemma to verify uncertain matches."""
-        uncertain = state.get("uncertain", [])
-        if not uncertain:
-            return {"verified": [], "rejected": []}
+    return detect_node
 
-        verified, rejected = [], []
 
-        for item in uncertain:
-            top = item["candidates"][0]
+def _make_match_node(store: GraphStore):
+    """Build the ``match`` node: query the labeled KG for each detected face.
 
-            candidate = FaceCandidate(
-                person_id=top["person_id"],
-                person_name=top["person_name"],
-                photo_id="",
-                score=top["score"],
+    For every ``DetectedFace`` in ``state["detections"]``, run the HNSW
+    vector search against labeled ``FaceDetection`` nodes (i.e. ones that
+    already have an ``OF_PERSON`` edge) and keep the top-k candidates.
+    Faces with zero candidates still get a key in the output dict — an
+    empty list — so ``auto_assign`` and ``await_review`` downstream can
+    distinguish "processed, no match" from "not processed yet".
+
+    Read-only node: no KG mutations, no file I/O. State in, state out.
+    """
+
+    def match_node(state: IngestState) -> dict:
+        detections = state.get("detections", [])
+        matches: dict[str, list[dict]] = {}
+
+        for detection in detections:
+            face_id = detection["face_id"]
+            candidates = search_by_vector(
+                store,
+                query_vec=detection["embedding"],
+                top_k=3,
+                labeled_only=True,
             )
-            contexts = get_candidate_context(store, [candidate])
-            context_str = (
-                contexts[0].to_prompt_str()
-                if contexts
-                else f"{top['person_name']} (score: {top['score']:.2f})"
-            )
+            matches[face_id] = [asdict(candidate) for candidate in candidates]
 
-            prompt = (
-                f"You are verifying a face match for a memory care app.\n\n"
-                f"A new photo was uploaded: '{item.get('label', 'unknown')}'\n"
-                f"The face matching system found a possible match:\n{context_str}\n\n"
-                f"Based on the confidence score and context, is this likely the same person?\n"
-                f"Consider that cross-age face matching (e.g., child → adult) often has lower scores.\n"
-                f"A score of 0.4-0.5 across 20+ years of age difference is reasonable.\n\n"
-                f"Reply with ONLY 'yes' or 'no'."
-            )
+        total_candidates = sum(len(cs) for cs in matches.values())
+        logger.info(
+            "match node: %d face(s) → %d total candidate(s)",
+            len(matches),
+            total_candidates,
+        )
+        return {"matches": matches}
 
-            response = llm_client.chat([HumanMessage(content=prompt)])
-            answer = response.content.strip().lower() if response.content else "no"
+    return match_node
 
-            if "yes" in answer:
-                verified.append(
-                    {
-                        **item,
-                        "person_id": top["person_id"],
-                        "person_name": top["person_name"],
-                        "score": top["score"],
-                        "source": "gemma_verified",
-                    }
-                )
-                logger.info("Gemma verified: %s → %s", item.get("label"), top["person_name"])
-            else:
-                rejected.append(item)
-                logger.info("Gemma rejected: %s ≠ %s", item.get("label"), top["person_name"])
 
-        return {"verified": verified, "rejected": rejected}
+# --- Graph factory ---
 
-    def persist_approved(state: IngestState) -> dict:
-        """Write approved photos to the KG. Runs after caregiver review."""
-        approved = state.get("approved", [])
-        if not approved:
-            logger.info("Nothing to persist — no approved photos")
-            return {}
 
-        for item in approved:
-            photo_id = item["photo_id"]
-            person_id = item["person_id"]
-            embedding = item.get("embedding", [0.0] * 512)
+def build_ingest_graph(
+    store: GraphStore,
+    embedder: FaceEmbedder,
+    thumbnails_root: Path,
+    checkpointer: BaseCheckpointSaver | None = None,
+) -> CompiledStateGraph:
+    """Build and compile the ingest graph with closed-over dependencies.
 
-            photo = Photo(
-                id=photo_id,
-                person_id=person_id,
-                file_path=item["path"],
-                label=item.get("label", ""),
-                age_era=item.get("age_era"),
-            )
-            store.create_node(
-                "Photo", photo, drop_fields=["person_id"], extra={"embedding": embedding}
-            )
-            store.connect("HAS_PHOTO", "Person", person_id, "Photo", photo_id)
+    Currently wires ``START → ingest → detect → match → END``. Subsequent
+    nodes (``auto_assign``, ``group``, ``suggest``, ``await_review``,
+    ``apply_labels``, ``discard_unlabeled``) are added to the builder as
+    each lands — never as stubs.
 
-        logger.info("Persisted %d photos to KG", len(approved))
-        return {}
+    ``checkpointer`` is optional: when ``None`` (production default), the
+    module-level ``get_checkpointer()`` is used. Tests pass an
+    ``InMemorySaver`` so they don't touch ``packs/checkpoints.sqlite``.
+    """
+    builder = StateGraph(IngestState)
 
-    # --- Assemble graph ---
+    builder.add_node("ingest", _make_ingest_node(store))
+    builder.add_node("detect", _make_detect_node(store, embedder, thumbnails_root))
+    builder.add_node("match", _make_match_node(store))
 
-    builder = StateGraph(IngestState)  # type: ignore
+    builder.add_edge(START, "ingest")
+    builder.add_edge("ingest", "detect")
+    builder.add_edge("detect", "match")
+    builder.add_edge("match", END)
 
-    builder.add_node("embed", embed_photos)
-    builder.add_node("match", match_faces)
-    builder.add_node("verify", verify_uncertain)
-    builder.add_node("persist", persist_approved)
-
-    builder.set_entry_point("embed")
-    builder.add_edge("embed", "match")
-    builder.add_edge("match", "verify")
-    builder.add_edge("verify", "persist")
-    builder.add_edge("persist", "__end__")
-
-    return builder.compile(interrupt_before=["persist"])
+    return builder.compile(checkpointer=checkpointer or get_checkpointer())

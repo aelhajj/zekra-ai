@@ -1,6 +1,19 @@
-"""Face search — query photo → ArcFace embedding → Kuzu HNSW vector search → top candidates.
+"""Face search — query embedding → Kuzu HNSW vector search → ranked Person candidates.
 
-Returns ranked Person candidates with confidence scores for Gemma 4 reasoning.
+Queries the ``face_embedding_index`` that lives on the ``FaceDetection`` node
+(one row per detected face, many faces per ``Photo``) and resolves each hit
+to a ``Person`` via the ``OF_PERSON`` relationship. Used by two paths:
+
+- Patient ``/identify`` — one query embedding against the whole labeled set,
+  returning ranked candidates for Gemma to reason over.
+- Ingest graph ``match`` node — per-face queries (``labeled_only=True``) to
+  populate per-face candidate lists for the ``auto_assign`` and
+  ``await_review`` nodes.
+
+The ``labeled_only`` flag is a safety parameter: the HNSW index contains
+*every* ``FaceDetection``, labeled or not (because unlabeled faces still get
+clustered for review). Requiring an ``OF_PERSON`` edge ensures that a
+stranded face from a paused session can never surface as a match candidate.
 """
 
 from dataclasses import dataclass
@@ -19,9 +32,16 @@ AUTO_ASSIGN_HIGH = 0.75  # ingestion auto_assign: tighter than CONFIDENCE_HIGH b
 
 @dataclass
 class FaceCandidate:
+    """One KG match for a query embedding.
+
+    ``face_id`` is the ``FaceDetection`` node the HNSW index pointed at, not
+    the query face — callers use it for traceability (e.g., "this match came
+    from photo X's face 3, which is tagged to Person Y").
+    """
+
     person_id: str
     person_name: str
-    photo_id: str
+    face_id: str
     score: float
 
     @property
@@ -37,30 +57,51 @@ def search_by_vector(
     store: GraphStore,
     query_vec: list[float],
     top_k: int = 3,
+    labeled_only: bool = True,
 ) -> list[FaceCandidate]:
-    """Search KG for face matches given a precomputed embedding vector.
+    """Search the KG for face matches given a precomputed embedding vector.
 
-    Uses Kuzu HNSW index (cosine distance). Converts distance → similarity score.
-    Returns an empty list if no matches are above the confidence threshold.
+    Uses Kuzu's HNSW vector index on ``FaceDetection.embedding`` (cosine
+    distance). Each hit is resolved to a ``Person`` via ``OF_PERSON``.
+    Hits below ``CONFIDENCE_LOW`` and hits with no ``OF_PERSON`` edge (i.e.
+    unlabeled faces) are dropped.
+
+    Parameters
+    ----------
+    labeled_only
+        When ``True`` (default), only matches that resolve to a ``Person``
+        through ``OF_PERSON`` are returned. This is the safety-critical
+        default — unlabeled faces in the HNSW index must never surface as
+        patient-facing candidates. ``labeled_only=False`` has no current
+        caller and is not implemented; add it when a use case lands.
     """
+    if not labeled_only:
+        raise NotImplementedError(
+            "search_by_vector with labeled_only=False has no current caller. "
+            "Implement the OPTIONAL MATCH branch + nullable person fields "
+            "when a feature actually needs unlabeled matches."
+        )
+
     hits = store.query(
-        "CALL QUERY_VECTOR_INDEX('Photo', 'photo_emb_idx', $query, $k) "
-        "RETURN node.id, node.label, distance",
+        "CALL QUERY_VECTOR_INDEX('FaceDetection', 'face_embedding_index', $query, $k) "
+        "RETURN node.id, distance",
         {"query": query_vec, "k": top_k},
     )
 
-    candidates = []
+    candidates: list[FaceCandidate] = []
     for hit in hits:
-        photo_id = hit["id"]
+        face_id = hit["id"]
         score = 1.0 - float(hit["distance"])  # cosine distance → similarity
 
         if score < CONFIDENCE_LOW:
             continue
 
-        # Resolve photo → person via HAS_PHOTO edge
+        # Resolve FaceDetection → Person via OF_PERSON. Unlabeled faces have
+        # no edge and are silently dropped, which is exactly the labeled_only
+        # guarantee — no extra filter needed.
         rows = store.query(
-            "MATCH (p:Person)-[:HAS_PHOTO]->(ph:Photo {id: $id}) RETURN p.id, p.name",
-            params={"id": photo_id},
+            "MATCH (fd:FaceDetection {id: $id})-[:OF_PERSON]->(p:Person) RETURN p.id, p.name",
+            params={"id": face_id},
         )
         if not rows:
             continue
@@ -69,12 +110,12 @@ def search_by_vector(
             FaceCandidate(
                 person_id=rows[0]["id"],
                 person_name=rows[0]["name"],
-                photo_id=photo_id,
+                face_id=face_id,
                 score=score,
             )
         )
 
-    logger.info("Face search: %d candidates above threshold", len(candidates))
+    logger.info("Face search: %d candidate(s) above threshold", len(candidates))
     return candidates
 
 

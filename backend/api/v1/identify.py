@@ -46,7 +46,7 @@ async def identify(
             IdentifyCandidate(
                 person_id=c.person_id,
                 person_name=c.person_name,
-                photo_id=c.photo_id,
+                face_id=c.face_id,
                 score=round(c.score, 4),
                 confidence=c.confidence_tier,
             )

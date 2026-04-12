@@ -38,7 +38,7 @@ def make_chat_model(config: ModelConfig, backend: Backend) -> BaseChatModel:
             # (default 'novita' has aggressive rate limits)
             llm.client = InferenceClient(
                 token=os.environ.get("HF_TOKEN"),
-                provider=config.provider or "together", # type: ignore
+                provider=config.provider or "together",  # type: ignore
             )
             return ChatHuggingFace(llm=llm, model_id=config.hf_repo)
 

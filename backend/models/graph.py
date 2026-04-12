@@ -49,9 +49,7 @@ class Photo(BaseModel):
     id: str
     file_path: str = Field(description="Relative path to the image file on disk")
     label: str = Field(description="Caregiver-provided caption, e.g. 'Family Eid 2023'")
-    date_taken: dt.date | None = Field(
-        default=None, description="EXIF capture date if available"
-    )
+    date_taken: dt.date | None = Field(default=None, description="EXIF capture date if available")
     uploaded_at: dt.datetime = Field(
         default_factory=dt.datetime.now,
         description="Server clock at ingest; distinct from EXIF date_taken",

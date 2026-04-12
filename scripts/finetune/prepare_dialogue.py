@@ -43,11 +43,11 @@ def _add_system_prompt(conv: Conversation) -> Conversation:
 SOURCE_CAPS: dict[str, float] = {
     # Cap each source to prevent one dataset dominating.
     # Fractions of target — sum > 1.0 so smaller sources fill their quota.
-    "empathetic_dialogues": 0.25,      # multi-turn empathy — high value
-    "mentalchat16k": 0.20,             # counselor-client single-turn
+    "empathetic_dialogues": 0.25,  # multi-turn empathy — high value
+    "mentalchat16k": 0.20,  # counselor-client single-turn
     "mental_health_counseling": 0.15,  # real licensed professionals — gold
-    "synthetic_therapy": 0.35,         # volume, therapeutic patterns
-    "mental_health_chatbot": 0.05,     # small but diverse
+    "synthetic_therapy": 0.35,  # volume, therapeutic patterns
+    "mental_health_chatbot": 0.05,  # small but diverse
 }
 
 
@@ -141,17 +141,21 @@ def load_and_filter(
 
         scores = [s for s, _, _ in selected]
         if scores:
-            print(f"\nRelevance scores: min={min(scores)}, max={max(scores)}, "
-                  f"median={sorted(scores)[len(scores)//2]}, "
-                  f"mean={sum(scores)/len(scores):.1f}")
+            print(
+                f"\nRelevance scores: min={min(scores)}, max={max(scores)}, "
+                f"median={sorted(scores)[len(scores) // 2]}, "
+                f"mean={sum(scores) / len(scores):.1f}"
+            )
 
     # Format with system prompt
     formatted = []
     for _score, source, conv in selected:
-        formatted.append({
-            "conversations": _add_system_prompt(conv),
-            "metadata": {"source": source, "relevance_score": _score},
-        })
+        formatted.append(
+            {
+                "conversations": _add_system_prompt(conv),
+                "metadata": {"source": source, "relevance_score": _score},
+            }
+        )
 
     return formatted, stats
 
@@ -213,11 +217,14 @@ def prepare(target: int = TARGET_SAMPLES, stats_only: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare care dialogue data for Zekra fine-tuning")
     parser.add_argument(
-        "--target", type=int, default=TARGET_SAMPLES,
+        "--target",
+        type=int,
+        default=TARGET_SAMPLES,
         help=f"Target number of samples (default: {TARGET_SAMPLES})",
     )
     parser.add_argument(
-        "--stats-only", action="store_true",
+        "--stats-only",
+        action="store_true",
         help="Print filter stats without writing files",
     )
     args = parser.parse_args()

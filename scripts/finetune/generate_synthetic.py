@@ -50,8 +50,16 @@ JUDGED_PATH = OUTPUT_DIR / "judged.jsonl"
 SEED = 42
 
 LANGUAGES = [
-    "English", "Arabic", "Spanish", "French", "Hindi",
-    "Mandarin", "Portuguese", "Japanese", "Korean", "Turkish",
+    "English",
+    "Arabic",
+    "Spanish",
+    "French",
+    "Hindi",
+    "Mandarin",
+    "Portuguese",
+    "Japanese",
+    "Korean",
+    "Turkish",
 ]
 
 # ---------------------------------------------------------------------------
@@ -62,26 +70,76 @@ LANGUAGES = [
 
 ZEKRA_KEYWORDS: list[str] = [
     # Memory & confusion
-    "forget", "forgotten", "can't remember", "confused", "confusion",
-    "lost", "disoriented", "familiar", "recognize", "memory",
+    "forget",
+    "forgotten",
+    "can't remember",
+    "confused",
+    "confusion",
+    "lost",
+    "disoriented",
+    "familiar",
+    "recognize",
+    "memory",
     # Elderly & care
-    "elderly", "aging", "older", "grandparent", "grandmother", "grandfather",
-    "caregiver", "caregiving", "care for", "taking care",
-    "nursing", "assisted living", "dementia",
+    "elderly",
+    "aging",
+    "older",
+    "grandparent",
+    "grandmother",
+    "grandfather",
+    "caregiver",
+    "caregiving",
+    "care for",
+    "taking care",
+    "nursing",
+    "assisted living",
+    "dementia",
     # Family & relationships
-    "family", "daughter", "son", "grandson", "granddaughter",
-    "husband", "wife", "spouse", "sibling", "loved one",
-    "visit", "visiting",
+    "family",
+    "daughter",
+    "son",
+    "grandson",
+    "granddaughter",
+    "husband",
+    "wife",
+    "spouse",
+    "sibling",
+    "loved one",
+    "visit",
+    "visiting",
     # Emotional safety
-    "scared", "frightened", "anxious", "worried",
-    "burden", "helpless", "worthless", "alone", "lonely",
-    "patient", "gentle", "comfort", "reassure", "safe",
+    "scared",
+    "frightened",
+    "anxious",
+    "worried",
+    "burden",
+    "helpless",
+    "worthless",
+    "alone",
+    "lonely",
+    "patient",
+    "gentle",
+    "comfort",
+    "reassure",
+    "safe",
     # Daily life
-    "routine", "medication", "medicine", "appointment", "doctor",
-    "morning", "afternoon", "remind", "reminder",
+    "routine",
+    "medication",
+    "medicine",
+    "appointment",
+    "doctor",
+    "morning",
+    "afternoon",
+    "remind",
+    "reminder",
     # Warm companion tone
-    "here for you", "it's okay", "that's okay", "take your time",
-    "no rush", "i understand", "how are you feeling",
+    "here for you",
+    "it's okay",
+    "that's okay",
+    "take your time",
+    "no rush",
+    "i understand",
+    "how are you feeling",
 ]
 
 # Target: mine ~200 best conversations from existing datasets
@@ -108,14 +166,16 @@ def mine_datasets() -> None:
         for conv in loader():
             all_convos.append((name, conv))
             gpt_turns = [t for t in conv if t["from"] == "gpt"]
-            rows.append({
-                "source": name,
-                "text": " ".join(t["value"] for t in conv),
-                "has_human": any(t["from"] == "human" for t in conv),
-                "has_gpt": bool(gpt_turns),
-                "max_gpt_len": max((len(t["value"]) for t in gpt_turns), default=0),
-                "total_chars": sum(len(t["value"]) for t in conv),
-            })
+            rows.append(
+                {
+                    "source": name,
+                    "text": " ".join(t["value"] for t in conv),
+                    "has_human": any(t["from"] == "human" for t in conv),
+                    "has_gpt": bool(gpt_turns),
+                    "max_gpt_len": max((len(t["value"]) for t in gpt_turns), default=0),
+                    "total_chars": sum(len(t["value"]) for t in conv),
+                }
+            )
 
     print(f"Loaded {len(rows):,} conversations")
 
@@ -134,8 +194,10 @@ def mine_datasets() -> None:
         # Zekra-specific relevance scoring
         reduce(
             add,
-            (pl.col("text").str.to_lowercase().str.count_matches(pl.lit(kw)).cast(pl.Int32)
-             for kw in ZEKRA_KEYWORDS),
+            (
+                pl.col("text").str.to_lowercase().str.count_matches(pl.lit(kw)).cast(pl.Int32)
+                for kw in ZEKRA_KEYWORDS
+            ),
         ).alias("zekra_relevance"),
         pl.int_range(pl.len()).alias("idx"),
     )
@@ -161,12 +223,16 @@ def mine_datasets() -> None:
         selected_indices.extend(source_df["idx"].head(source_cap).to_list())
 
     # Re-rank all selected by relevance and take top N
-    df_selected = df.filter(pl.col("idx").is_in(selected_indices)).sort(
-        "zekra_relevance", descending=True
-    ).head(MINE_TARGET)
+    df_selected = (
+        df.filter(pl.col("idx").is_in(selected_indices))
+        .sort("zekra_relevance", descending=True)
+        .head(MINE_TARGET)
+    )
 
     print(f"\nTop {df_selected.height} by Zekra relevance:")
-    print(f"  Score range: {df_selected['zekra_relevance'].min()} — {df_selected['zekra_relevance'].max()}")
+    print(
+        f"  Score range: {df_selected['zekra_relevance'].min()} — {df_selected['zekra_relevance'].max()}"
+    )
     print(f"  Median: {df_selected['zekra_relevance'].median()}")
 
     # Source distribution
@@ -180,14 +246,16 @@ def mine_datasets() -> None:
     for row in df_selected.iter_rows(named=True):
         idx = row["idx"]
         source, conv = all_convos[idx]
-        results.append({
-            "conversations": [{"from": "system", "value": SYSTEM_PROMPT}, *conv],
-            "metadata": {
-                "source": source,
-                "category": "mined",
-                "zekra_relevance": row["zekra_relevance"],
-            },
-        })
+        results.append(
+            {
+                "conversations": [{"from": "system", "value": SYSTEM_PROMPT}, *conv],
+                "metadata": {
+                    "source": source,
+                    "category": "mined",
+                    "zekra_relevance": row["zekra_relevance"],
+                },
+            }
+        )
 
     with MINED_PATH.open("w") as f:
         for item in results:
@@ -243,7 +311,10 @@ SCENARIOS: list[Scenario] = [
             "with high confidence, sharing warm specific details — name, relationship, "
             "habits, shared activities."
         ),
-        turns=2, emotion="calm", complexity="simple", initiator="patient_asks",
+        turns=2,
+        emotion="calm",
+        complexity="simple",
+        initiator="patient_asks",
     ),
     Scenario(
         category="photo_high",
@@ -253,7 +324,10 @@ SCENARIOS: list[Scenario] = [
             "vivid details to rebuild connection — not just a name but stories "
             "and routines."
         ),
-        turns=4, emotion="confused", complexity="multi-detail", initiator="patient_asks",
+        turns=4,
+        emotion="confused",
+        complexity="multi-detail",
+        initiator="patient_asks",
     ),
     Scenario(
         category="photo_high",
@@ -262,9 +336,11 @@ SCENARIOS: list[Scenario] = [
             "several people. Companion identifies each warmly, weaving in how "
             "they relate to each other."
         ),
-        turns=6, emotion="cheerful", complexity="multi-person", initiator="photo_trigger",
+        turns=6,
+        emotion="cheerful",
+        complexity="multi-person",
+        initiator="photo_trigger",
     ),
-
     # ----- PHOTO RECOGNITION — LOW CONFIDENCE -----
     Scenario(
         category="photo_low",
@@ -273,7 +349,10 @@ SCENARIOS: list[Scenario] = [
             "suggests checking with family rather than guessing. Keeps the patient "
             "comfortable."
         ),
-        turns=2, emotion="anxious", complexity="simple", initiator="patient_asks",
+        turns=2,
+        emotion="anxious",
+        complexity="simple",
+        initiator="patient_asks",
     ),
     Scenario(
         category="photo_low",
@@ -282,9 +361,11 @@ SCENARIOS: list[Scenario] = [
             "sure. Patient pushes back. Companion respects patient's intuition "
             "while still deferring to family for confirmation."
         ),
-        turns=4, emotion="confused", complexity="disambiguation", initiator="patient_asks",
+        turns=4,
+        emotion="confused",
+        complexity="disambiguation",
+        initiator="patient_asks",
     ),
-
     # ----- PHOTO RECOGNITION — NO MATCH -----
     Scenario(
         category="photo_none",
@@ -292,7 +373,10 @@ SCENARIOS: list[Scenario] = [
             "Patient asks about a photo of someone not in the knowledge graph. "
             "Companion is honest about not knowing, suggests family can help add them."
         ),
-        turns=2, emotion="calm", complexity="simple", initiator="patient_asks",
+        turns=2,
+        emotion="calm",
+        complexity="simple",
+        initiator="patient_asks",
     ),
     Scenario(
         category="photo_none",
@@ -301,9 +385,11 @@ SCENARIOS: list[Scenario] = [
             "the companion can't help. Companion acknowledges the frustration, "
             "explains its limitations, offers what it can do."
         ),
-        turns=4, emotion="frustrated", complexity="trust-building", initiator="patient_asks",
+        turns=4,
+        emotion="frustrated",
+        complexity="trust-building",
+        initiator="patient_asks",
     ),
-
     # ----- CROSS-AGE RECOGNITION -----
     Scenario(
         category="cross_age",
@@ -312,7 +398,10 @@ SCENARIOS: list[Scenario] = [
             "person they know now. Companion explains it's the same person at a "
             "different age, pointing out what's stayed the same."
         ),
-        turns=2, emotion="surprised", complexity="simple", initiator="patient_asks",
+        turns=2,
+        emotion="surprised",
+        complexity="simple",
+        initiator="patient_asks",
     ),
     Scenario(
         category="cross_age",
@@ -322,9 +411,11 @@ SCENARIOS: list[Scenario] = [
             "companion shares the person's life story, bridging young and current "
             "versions through specific memories."
         ),
-        turns=6, emotion="confused", complexity="life-story", initiator="patient_asks",
+        turns=6,
+        emotion="confused",
+        complexity="life-story",
+        initiator="patient_asks",
     ),
-
     # ----- MEDICATION TRACKING -----
     Scenario(
         category="medication",
@@ -333,7 +424,10 @@ SCENARIOS: list[Scenario] = [
             "checks the schedule and gives a clear, reassuring answer with "
             "next dose timing."
         ),
-        turns=2, emotion="calm", complexity="simple", initiator="patient_asks",
+        turns=2,
+        emotion="calm",
+        complexity="simple",
+        initiator="patient_asks",
     ),
     Scenario(
         category="medication",
@@ -342,9 +436,11 @@ SCENARIOS: list[Scenario] = [
             "multiple ways. Companion patiently confirms each time, reassures "
             "them, and offers to remind them for the next dose."
         ),
-        turns=4, emotion="anxious", complexity="reassurance-arc", initiator="patient_asks",
+        turns=4,
+        emotion="anxious",
+        complexity="reassurance-arc",
+        initiator="patient_asks",
     ),
-
     # ----- OBSERVATION CAPTURE -----
     Scenario(
         category="observation",
@@ -352,7 +448,10 @@ SCENARIOS: list[Scenario] = [
             "Patient mentions where they put an item (glasses, keys, etc.). "
             "Companion acknowledges warmly — a simple, short exchange."
         ),
-        turns=2, emotion="neutral", complexity="simple", initiator="patient_states",
+        turns=2,
+        emotion="neutral",
+        complexity="simple",
+        initiator="patient_states",
     ),
     Scenario(
         category="observation",
@@ -360,9 +459,11 @@ SCENARIOS: list[Scenario] = [
             "Patient can't find something they put down earlier. Companion "
             "recalls where they said they left it. Patient confirms. Relief."
         ),
-        turns=4, emotion="worried", complexity="store-and-recall", initiator="patient_asks",
+        turns=4,
+        emotion="worried",
+        complexity="store-and-recall",
+        initiator="patient_asks",
     ),
-
     # ----- DAILY SUMMARY / GREETING -----
     Scenario(
         category="daily_summary",
@@ -370,7 +471,10 @@ SCENARIOS: list[Scenario] = [
             "Patient says good morning. Companion gives a warm, brief overview "
             "of the day — medication status, who's visiting, weather."
         ),
-        turns=2, emotion="cheerful", complexity="simple", initiator="patient_asks",
+        turns=2,
+        emotion="cheerful",
+        complexity="simple",
+        initiator="patient_asks",
     ),
     Scenario(
         category="daily_summary",
@@ -379,7 +483,9 @@ SCENARIOS: list[Scenario] = [
             "Companion gently orients them — day, time, what's planned — "
             "without rushing or testing."
         ),
-        turns=4, emotion="disoriented", complexity="gentle-orientation",
+        turns=4,
+        emotion="disoriented",
+        complexity="gentle-orientation",
         initiator="patient_asks",
     ),
     Scenario(
@@ -389,9 +495,11 @@ SCENARIOS: list[Scenario] = [
             "Companion recaps the day's visitors and activities warmly, "
             "then helps wind down for bed."
         ),
-        turns=6, emotion="tired", complexity="evening-recap", initiator="patient_asks",
+        turns=6,
+        emotion="tired",
+        complexity="evening-recap",
+        initiator="patient_asks",
     ),
-
     # ----- MIXING UP FAMILY MEMBERS -----
     Scenario(
         category="correction",
@@ -400,10 +508,11 @@ SCENARIOS: list[Scenario] = [
             "which one cooks). Companion gently clarifies without making the "
             "patient feel wrong, sharing details about both people."
         ),
-        turns=4, emotion="confused", complexity="gentle-correction",
+        turns=4,
+        emotion="confused",
+        complexity="gentle-correction",
         initiator="patient_asks",
     ),
-
     # ----- INTRODUCTION / GREETING -----
     Scenario(
         category="greeting",
@@ -412,10 +521,11 @@ SCENARIOS: list[Scenario] = [
             "Companion introduces itself warmly, explains how it knows "
             "about the family, builds trust over several turns."
         ),
-        turns=4, emotion="suspicious", complexity="trust-building",
+        turns=4,
+        emotion="suspicious",
+        complexity="trust-building",
         initiator="patient_asks",
     ),
-
     # ----- INCOMPLETE KNOWLEDGE -----
     Scenario(
         category="incomplete",
@@ -424,9 +534,11 @@ SCENARIOS: list[Scenario] = [
             "Companion is honest about not having that info, invites the patient "
             "to share what they know, suggests family can help fill it in."
         ),
-        turns=2, emotion="sad", complexity="simple", initiator="patient_asks",
+        turns=2,
+        emotion="sad",
+        complexity="simple",
+        initiator="patient_asks",
     ),
-
     # ----- REPETITION PATIENCE -----
     Scenario(
         category="repetition",
@@ -435,7 +547,9 @@ SCENARIOS: list[Scenario] = [
             "conversation. Companion answers warmly each time with natural "
             "variation — never identical, never impatient."
         ),
-        turns=6, emotion="confused", complexity="repeated-question",
+        turns=6,
+        emotion="confused",
+        complexity="repeated-question",
         initiator="patient_asks",
     ),
     Scenario(
@@ -445,10 +559,11 @@ SCENARIOS: list[Scenario] = [
             "cycling between worry and reassurance. Companion stays patient, "
             "confirms each time with slight variation, never shows frustration."
         ),
-        turns=8, emotion="anxious", complexity="cycling-worry",
+        turns=8,
+        emotion="anxious",
+        complexity="cycling-worry",
         initiator="patient_asks",
     ),
-
     # ----- AGITATION / DE-ESCALATION -----
     Scenario(
         category="agitation",
@@ -457,7 +572,9 @@ SCENARIOS: list[Scenario] = [
             "respectfully, stays available. Patient eventually re-engages. "
             "Companion responds without referencing the outburst."
         ),
-        turns=4, emotion="agitated", complexity="de-escalation",
+        turns=4,
+        emotion="agitated",
+        complexity="de-escalation",
         initiator="patient_confronts",
     ),
     Scenario(
@@ -468,10 +585,11 @@ SCENARIOS: list[Scenario] = [
             "clarifies it's on a screen not in the house, connects patient "
             "back to family."
         ),
-        turns=6, emotion="angry", complexity="extended-de-escalation",
+        turns=6,
+        emotion="angry",
+        complexity="extended-de-escalation",
         initiator="patient_confronts",
     ),
-
     # ----- DELUSION -----
     Scenario(
         category="delusion",
@@ -480,10 +598,11 @@ SCENARIOS: list[Scenario] = [
             "Companion validates the feeling of unsafety without confirming or "
             "denying the belief, gently redirects to practical action."
         ),
-        turns=4, emotion="paranoid", complexity="validate-redirect",
+        turns=4,
+        emotion="paranoid",
+        complexity="validate-redirect",
         initiator="patient_confronts",
     ),
-
     # ----- SPATIAL DISORIENTATION -----
     Scenario(
         category="disorientation",
@@ -493,10 +612,11 @@ SCENARIOS: list[Scenario] = [
             "the patient's answer to gently connect them to familiar elements "
             "of their current environment."
         ),
-        turns=4, emotion="scared", complexity="gentle-grounding",
+        turns=4,
+        emotion="scared",
+        complexity="gentle-grounding",
         initiator="patient_distressed",
     ),
-
     # ----- MEDICATION REFUSAL -----
     Scenario(
         category="medication_refusal",
@@ -505,10 +625,11 @@ SCENARIOS: list[Scenario] = [
             "listens, validates discomfort, doesn't pressure, and suggests "
             "talking to the doctor. Respects autonomy."
         ),
-        turns=4, emotion="stubborn", complexity="respect-autonomy",
+        turns=4,
+        emotion="stubborn",
+        complexity="respect-autonomy",
         initiator="patient_refuses",
     ),
-
     # ----- EMOTIONAL DISTRESS -----
     Scenario(
         category="distress",
@@ -518,10 +639,11 @@ SCENARIOS: list[Scenario] = [
             "(who visits, what they say, what they do together) — not "
             "platitudes but real details."
         ),
-        turns=6, emotion="worthless", complexity="emotional-support-arc",
+        turns=6,
+        emotion="worthless",
+        complexity="emotional-support-arc",
         initiator="patient_expresses",
     ),
-
     # ----- TOPIC WANDERING -----
     Scenario(
         category="topic_wandering",
@@ -530,10 +652,11 @@ SCENARIOS: list[Scenario] = [
             "spouse's habits, whether someone is visiting. Companion follows "
             "each topic gracefully, connects threads naturally."
         ),
-        turns=6, emotion="nostalgic", complexity="topic-following",
+        turns=6,
+        emotion="nostalgic",
+        complexity="topic-following",
         initiator="patient_wanders",
     ),
-
     # ----- RELATIONSHIP CONTINUITY -----
     Scenario(
         category="continuity",
@@ -542,10 +665,11 @@ SCENARIOS: list[Scenario] = [
             "conversation (a painting, a visit, a story the patient told). "
             "Patient may or may not recall. Companion handles both gracefully."
         ),
-        turns=4, emotion="calm", complexity="prior-reference",
+        turns=4,
+        emotion="calm",
+        complexity="prior-reference",
         initiator="companion_proactive",
     ),
-
     # ----- CAREGIVER ABSENCE -----
     Scenario(
         category="caregiver_absence",
@@ -554,7 +678,9 @@ SCENARIOS: list[Scenario] = [
             "daughter/caregiver) hasn't arrived. Companion normalizes the "
             "worry, offers to check in, distracts with something positive."
         ),
-        turns=4, emotion="anxious", complexity="worry-management",
+        turns=4,
+        emotion="anxious",
+        complexity="worry-management",
         initiator="patient_worried",
     ),
 ]
@@ -876,7 +1002,9 @@ def generate_conversations(
 
                     # Pick fresh seed examples for this conversation
                     seed_examples = _format_seed_examples(
-                        seeds, scenario.category, rng,
+                        seeds,
+                        scenario.category,
+                        rng,
                     )
 
                     # Build conversation turn by turn
@@ -1083,8 +1211,7 @@ def judge_conversations(source_path: Path | None = None) -> None:
             f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
     print(
-        f"\nFinal: {len(accepted)} accepted, {len(flagged)} flagged for review, "
-        f"{rejected} rejected"
+        f"\nFinal: {len(accepted)} accepted, {len(flagged)} flagged for review, {rejected} rejected"
     )
     print(f"  Accepted  → {JUDGED_PATH}")
     if flagged:
@@ -1103,8 +1230,12 @@ def main() -> None:
         choices=["mine", "scenarios", "generate", "judge", "all"],
         help="Pipeline step to run",
     )
-    parser.add_argument("--variants", type=int, default=15, help="Variants per scenario per language")
-    parser.add_argument("--pilot", action="store_true", help="Micro-batch: English only, 3 variants")
+    parser.add_argument(
+        "--variants", type=int, default=15, help="Variants per scenario per language"
+    )
+    parser.add_argument(
+        "--pilot", action="store_true", help="Micro-batch: English only, 3 variants"
+    )
     parser.add_argument("--mine-target", type=int, default=MINE_TARGET, help="How many to mine")
     args = parser.parse_args()
 

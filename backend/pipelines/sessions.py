@@ -214,9 +214,7 @@ def reconcile_on_startup() -> None:
             _update_status(thread_id, STATUS_AWAITING_REVIEW)
             recovered += 1
         else:
-            mark_session_failed(
-                thread_id, error="Process restart interrupted graph execution"
-            )
+            mark_session_failed(thread_id, error="Process restart interrupted graph execution")
             failed += 1
 
     if recovered or failed:

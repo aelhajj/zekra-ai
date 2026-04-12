@@ -61,10 +61,18 @@
 > **Detailed plan:** see `~/.claude/plans/elegant-brewing-umbrella.md` — layered build order (Layer 0 plumbing → Layer 1 pure vision helpers → Layer 2 KG read rewrite → Layer 3 state + 10 nodes → Layer 4 API + downstream → Layer 5 tests), critical files, reused utilities, and acceptance checks.
 
 - [x] Schema layout — `Photo` slimmed, `FaceDetection` added, `HAS_FACE` + `OF_PERSON` rels, `face_embedding_index` on FaceDetection (`backend/models/graph.py`, `backend/graph/schema.py`)
-- [ ] Layer 0 — plumbing: deps (`langgraph-checkpoint-sqlite`, `scikit-learn`), `backend/llm/checkpointer.py`, `AUTO_ASSIGN_HIGH` constant
-- [ ] Layer 1 — pure vision helpers: `FaceEmbedder.detect_all` + `DetectedFace`, `backend/vision/exif.py`, `backend/vision/clustering.py`
-- [ ] Layer 2 — rewrite `search_by_vector` against `FaceDetection` with `labeled_only` flag
-- [ ] Layer 3 — `IngestState` TypedDict + 10 nodes (`ingest` → `discard_unlabeled`) + `get_ingest_graph()` factory
+- [x] Layer 0 — plumbing: deps (`langgraph-checkpoint-sqlite`, `scikit-learn`), `backend/llm/checkpointer.py`, `AUTO_ASSIGN_HIGH` constant
+- [x] Layer 1 — pure vision helpers: `FaceEmbedder.detect_all` + `DetectedFace`, `backend/vision/exif.py`, `backend/vision/clustering.py`
+- [x] Layer 2 — rewrite `search_by_vector` against `FaceDetection` with `labeled_only` flag
+- [ ] Layer 3 — `IngestState` TypedDict + 10 nodes (`ingest` → `discard_unlabeled`) + `build_ingest_graph()` factory.
+  - [x] `ingest` node — creates `Photo` nodes from `photos_in`
+  - [x] `detect` node — EXIF + `FaceEmbedder.detect_all` → `FaceDetection` nodes + `HAS_FACE` edges; deletes zero-face photos
+  - [ ] `match` node — `search_by_vector(labeled_only=True)` per face → `matches`
+  - [ ] `auto_assign` node — `AUTO_ASSIGN_HIGH` threshold → `OF_PERSON` edges
+  - [ ] `group` node — `dbscan_with_co_occurrence` on pending faces → `clusters`
+  - [ ] `suggest` node — `propose_merges` → `merge_hints`
+  - [ ] `route_after_suggest` conditional edge + `await_review` interrupt node
+  - [ ] `apply_labels` + `discard_unlabeled` (resume path)
 - [ ] Layer 4 — `POST /ingest`, `GET /ingest/sessions`, `/identify` call site; agent tool fixes; seed + eval rewrite; delete `backend/api/v1/photos.py`
 - [ ] Layer 5 — tests (`test_clustering`, `test_ingest_graph`, schema-fix `test_graph` + `test_vision`)
 - [ ] Local LLM setup: `ollama pull gemma4:e2b`, document `ollama serve` prerequisite, smoke-test chat endpoint
@@ -145,11 +153,14 @@
   - [x] Hard negatives: family members who look alike (FIW) — 2,000
   - [x] Easy negatives: unrelated people (cross-subject) — 500
   - [x] Format as visual QA: image pair + "are these the same person?" (5K pairs, 4.5K train + 500 val)
-- [ ] Train face verification LoRA adapter via Unsloth
+- [ ] Train face verification LoRA adapter via Unsloth on Kaggle T4 (base: `unsloth/gemma-4-E2B-it`)
 
-### Shared training infrastructure
-- [x] `scripts/finetune/train.py` — unified Unsloth LoRA training script (configurable for either adapter)
-- [x] `scripts/finetune/export.py` — export adapter to Ollama/GGUF format + Ollama Modelfile
+### Training infrastructure (per-adapter Kaggle notebooks)
+> Why not local: Unsloth is CUDA-only (Triton, bitsandbytes). Unsloth's own MLX training support is "coming soon" as of April 2026. Community `mlx-tune` is unofficial, risky for hackathon timeline. Kaggle T4 x1 (16 GB) runs E2B VLM LoRA comfortably via stock Unsloth.
+- [x] `scripts/finetune/kaggle_face_verify.ipynb` — Kaggle notebook, Unsloth's official Gemma 4 E2B Vision pattern (`FastVisionModel`, `UnslothVisionDataCollator`, `finetune_vision_layers=True`, `r=32`)
+- [x] `scripts/finetune/KAGGLE_UPLOAD.md` — dataset staging + upload steps, hardware matrix, run expectations
+- [ ] `scripts/finetune/kaggle_care_dialogue.ipynb` — (deferred to after Adapter 2 lands)
+- [x] `scripts/finetune/export.py` — export adapter to Ollama/GGUF format + Ollama Modelfile (dialogue only; face verify adapter export happens inside the Kaggle notebook)
 - [ ] Test both adapters, document results and limitations
 
 ## Phase 5: Patient Demo App

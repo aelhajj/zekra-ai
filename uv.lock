@@ -1363,68 +1363,6 @@ wheels = [
 ]
 
 [[package]]
-name = "mlx"
-version = "0.31.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "mlx-metal", marker = "sys_platform == 'darwin'" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/45/04465da443634b23fb11670bbd2f7538b1ed43ffc5e0de44a95b3c29e9c1/mlx-0.31.1-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:9a6d3410fc951bd28508fed9c1ab5d9903f6f6bb101c3a5d63d4191d49a384a1", size = 574268, upload-time = "2026-03-12T02:16:17.27Z" },
-    { url = "https://files.pythonhosted.org/packages/85/7b/84956960356ff36e8c1bbed68fac96709e98e6a1adbc8e3d0ff71022d84e/mlx-0.31.1-cp313-cp313-macosx_15_0_arm64.whl", hash = "sha256:20bd7ba19882603ac22711092d0e799f1ff7b5183c2c641d417dab4d2423d99e", size = 574265, upload-time = "2026-03-12T02:16:18.479Z" },
-    { url = "https://files.pythonhosted.org/packages/86/01/d6f0ef5b8c0b390af08246d1301e9717dfb076b3920012b53105a888ed8c/mlx-0.31.1-cp313-cp313-macosx_26_0_arm64.whl", hash = "sha256:4c4565d6f4f8ce295613ee342d313ee5ab0b0eab9a6272954450f8343f7876bc", size = 574172, upload-time = "2026-03-12T02:16:19.898Z" },
-    { url = "https://files.pythonhosted.org/packages/df/05/eb29e9eb0cff9c7dfd872e26663e6e9512629730740e1db629086c80ac5a/mlx-0.31.1-cp313-cp313-manylinux_2_35_aarch64.whl", hash = "sha256:9dc564a8b38b9aec279a1c7d34551068b1cc1f8e43b5ac044b56b2a9a4205195", size = 626558, upload-time = "2026-03-12T02:16:21.652Z" },
-    { url = "https://files.pythonhosted.org/packages/25/45/ecb746fbb6acb75d03760e41cc7bd21c2e2b544528b3033f7d70402334ac/mlx-0.31.1-cp313-cp313-manylinux_2_35_x86_64.whl", hash = "sha256:78f51ab929278366006ee7793dbb5c942b121542c793c33eb9b894a2ce8e27e1", size = 668625, upload-time = "2026-03-12T02:16:23.103Z" },
-]
-
-[[package]]
-name = "mlx-lm"
-version = "0.29.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "jinja2" },
-    { name = "mlx", marker = "sys_platform == 'darwin'" },
-    { name = "numpy" },
-    { name = "protobuf" },
-    { name = "pyyaml" },
-    { name = "sentencepiece" },
-    { name = "transformers" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/62/f46e1355256a114808517947f8e83ad6be310c7288c551db0fa678f47923/mlx_lm-0.29.1.tar.gz", hash = "sha256:b99180d8f33d33a077b814e550bfb2d8a59ae003d668fd1f4b3fff62a381d34b", size = 232302, upload-time = "2025-12-16T16:58:27.959Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/53/913099c91d384e115ea078325efd9a0bc1ea3eb3458c694b4596cbd267f2/mlx_lm-0.29.1-py3-none-any.whl", hash = "sha256:440941b3054c2a2216e97615de584cc90fa1ea874782e20699b9895721fad8dc", size = 324884, upload-time = "2025-12-16T16:58:26.36Z" },
-]
-
-[[package]]
-name = "mlx-metal"
-version = "0.31.1"
-source = { registry = "https://pypi.org/simple" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/66/2313497fdbc7fbadf8e026c09366e3f049f9114e65ca4edc23cdb8699186/mlx_metal-0.31.1-py3-none-macosx_14_0_arm64.whl", hash = "sha256:70741174131dbf7fdd479cb730e06e08c358eac3bf7905d9e884e7960cfdd5b8", size = 38624074, upload-time = "2026-03-12T02:15:48.036Z" },
-    { url = "https://files.pythonhosted.org/packages/c7/34/4c3c6890ce6095b2ab2ba2f5f15c9a7ba17208d47f8cacb572885a2dc0eb/mlx_metal-0.31.1-py3-none-macosx_15_0_arm64.whl", hash = "sha256:6c56bd8cd27743e635f5a90a22535af7c31bd22b4b126d46b6da2da52d72e413", size = 38618950, upload-time = "2026-03-12T02:15:51.908Z" },
-    { url = "https://files.pythonhosted.org/packages/51/bc/987cb99e3aafb296aa11ce5133838a10eae8447edd53168d0804d4fb3a14/mlx_metal-0.31.1-py3-none-macosx_26_0_arm64.whl", hash = "sha256:e7324b7c56b519ae67c025d3ced07e5d35bc3a9f19d4c45fe4927f385148c59e", size = 49256543, upload-time = "2026-03-12T02:15:54.851Z" },
-]
-
-[[package]]
-name = "mlx-tune"
-version = "0.4.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "datasets" },
-    { name = "huggingface-hub" },
-    { name = "mlx" },
-    { name = "mlx-lm" },
-    { name = "numpy" },
-    { name = "tokenizers" },
-    { name = "tqdm" },
-    { name = "transformers" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/62/9f/2ec0f394f333eddfa720a2d18b87d34b06024e99eafeecf03c2f93c0c718/mlx_tune-0.4.0.tar.gz", hash = "sha256:58c3f083ca7f3f6483716ff33826742166cdb194bbe7fcda0076084b2e9d1ff5", size = 87140, upload-time = "2026-03-02T09:10:19.765Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/51/7a/4bec1b2781576b4ebd792d20b922c0a3e0e6a577372dc1281b72b3688be8/mlx_tune-0.4.0-py3-none-any.whl", hash = "sha256:de146d3e86c34d0e49f51c6ad292142f8f637ee2833d1afa05d49f3684d172a2", size = 62193, upload-time = "2026-03-02T09:10:17.799Z" },
-]
-
-[[package]]
 name = "mpmath"
 version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2978,18 +2916,6 @@ wheels = [
 ]
 
 [[package]]
-name = "unsloth-mlx"
-version = "0.4.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "mlx-tune" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/f9/d4/bf72db80df07e15b288cb9102213bf8842099130038ec04e51e20d8e81b8/unsloth_mlx-0.4.1.tar.gz", hash = "sha256:425886297cee3b703ba56533f4d3bf0e0315650347370d9436be69132a5e5aab", size = 1528, upload-time = "2026-03-02T10:26:11.452Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/cc/409f723b2a0c8c52daac7142c3fddc7535b13c0edf4a25b965339458a273/unsloth_mlx-0.4.1-py3-none-any.whl", hash = "sha256:0439351584faca5b3e6be591f973755e4c38cd2fe2bd4c5ee5e98f4854288311", size = 1766, upload-time = "2026-03-02T10:26:12.326Z" },
-]
-
-[[package]]
 name = "unsloth-zoo"
 version = "2025.11.2"
 source = { registry = "https://pypi.org/simple" }
@@ -3309,12 +3235,6 @@ train = [
     { name = "trl" },
     { name = "unsloth" },
 ]
-train-mlx = [
-    { name = "safetensors" },
-    { name = "transformers" },
-    { name = "trl" },
-    { name = "unsloth-mlx" },
-]
 
 [package.metadata]
 requires-dist = [
@@ -3352,12 +3272,6 @@ train = [
     { name = "transformers", specifier = ">=4.52" },
     { name = "trl", specifier = ">=0.16" },
     { name = "unsloth" },
-]
-train-mlx = [
-    { name = "safetensors" },
-    { name = "transformers", specifier = ">=4.52" },
-    { name = "trl", specifier = ">=0.16" },
-    { name = "unsloth-mlx", specifier = ">=0.4" },
 ]
 
 [[package]]

@@ -30,17 +30,16 @@ Why noise points are promoted to singletons:
 
 import datetime as dt
 import uuid
-from dataclasses import dataclass, field
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict
 from sklearn.cluster import DBSCAN
 
 from backend.logging import logger
 from backend.vision.embedder import DetectedFace
 
 
-@dataclass(frozen=True)
-class Cluster:
+class Cluster(BaseModel):
     """A proposed grouping of face detections, pre-review.
 
     ``centroid`` is the L2-normalized mean of the member embeddings —
@@ -49,17 +48,23 @@ class Cluster:
     values, or ``None`` if none of the member photos had EXIF dates.
     ``representative_thumbnails`` are the face thumbnails closest to the
     centroid, for the caregiver review card.
+
+    Pydantic (not dataclass) because it lives in LangGraph state and
+    ``date_range`` is a pair of ``dt.date`` — Pydantic's ``model_dump(mode="json")``
+    handles the date-to-ISO conversion cleanly on state write, and
+    ``model_validate`` parses them back on state read.
     """
 
+    model_config = ConfigDict(frozen=True)
+
     cluster_id: str
-    face_ids: tuple[str, ...]
+    face_ids: list[str]
     centroid: list[float]
-    representative_thumbnails: tuple[str, ...]
+    representative_thumbnails: list[str]
     date_range: tuple[dt.date, dt.date] | None = None
 
 
-@dataclass(frozen=True)
-class MergeHint:
+class MergeHint(BaseModel):
     """A suggestion that two clusters might be the same person.
 
     Produced by :func:`propose_merges`, consumed by the ``await_review``
@@ -68,10 +73,12 @@ class MergeHint:
     with the two sets of representative thumbnails side by side.
     """
 
+    model_config = ConfigDict(frozen=True)
+
     cluster_a_id: str
     cluster_b_id: str
     score: float
-    reason: str = field(default="centroid_similarity")
+    reason: str = "centroid_similarity"
 
 
 # Clustering parameters. Chosen constants rather than ``Settings`` fields
@@ -141,9 +148,7 @@ def dbscan_with_co_occurrence(
         representative_count=representative_count,
     )
 
-    logger.info(
-        "Clustered %d face(s) into %d cluster(s)", len(detections), len(clusters)
-    )
+    logger.info("Clustered %d face(s) into %d cluster(s)", len(detections), len(clusters))
     return clusters
 
 
@@ -209,11 +214,11 @@ def _build_cluster(
     # Cosine distance from each member to centroid; ascending → closest first
     distances_to_centroid = 1.0 - member_embeddings @ centroid
     closest_local_indices = np.argsort(distances_to_centroid)[:representative_count]
-    representative_thumbnails = tuple(
+    representative_thumbnails = [
         detections[member_indices[i]].thumbnail_path for i in closest_local_indices
-    )
+    ]
 
-    face_ids = tuple(detections[i].face_id for i in member_indices)
+    face_ids = [detections[i].face_id for i in member_indices]
 
     # Date range — only populated if at least one member photo had EXIF
     member_dates = [
