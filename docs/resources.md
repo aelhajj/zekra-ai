@@ -353,7 +353,7 @@ Critical for Zekra: the KG is full of family members who share genetics. The mod
 
 | Dataset | Source | Size | License | Notes |
 |---------|--------|------|---------|-------|
-| **CFP-FP** (Celebrities in Frontal-Profile) | [cfpw.io](http://www.cfpw.io/) / [Papers With Code](https://paperswithcode.com/dataset/cfp) | 500 identities, 7,000 images (10 frontal + 4 profile per person) | Research use | Purpose-built for frontal-vs-profile verification. 3,500 same-person pairs + 3,500 different-person pairs. [Paper](https://arxiv.org/abs/1605.05993) |
+| **CFP-FP** (Celebrities in Frontal-Profile) | [cfpw.io](http://www.cfpw.io/) / [Kaggle](https://www.kaggle.com/datasets/chinafax/cfpw-dataset) / [Papers With Code](https://paperswithcode.com/dataset/cfp) | 500 identities, 7,000 images (10 frontal + 4 profile per person) | Research use | Purpose-built for frontal-vs-profile verification. 3,500 same-person pairs + 3,500 different-person pairs. [Paper](https://arxiv.org/abs/1605.05993) |
 | **CPLFW** (Cross-Pose LFW) | [whdeng.cn/CPLFW](http://www.whdeng.cn/CPLFW/index.html) / [Kaggle](https://www.kaggle.com/datasets/devvindan/crosspose-lfw-database-cplfw) | 3,000 positive + 3,000 negative pairs | Research use | LFW renovation — deliberately selects pairs with pose difference. Accuracy drops 10-17% vs LFW, reflecting real-world difficulty. [Paper](http://www.whdeng.cn/CPLFW/Cross-Pose-LFW.pdf) |
 | **CALFW** (Cross-Age LFW) | [whdeng.cn/CALFW](http://whdeng.cn/CALFW/index.html) | 3,000 positive + 3,000 negative pairs with age gaps | Research use | LFW renovation for age variation. Complementary to CPLFW. [Paper](https://arxiv.org/abs/1708.08197) |
 

@@ -19,8 +19,8 @@
 - [x] Add pose/occlusion pairs to `prepare_faces.py` (~2.5K new → ~7.5K total)
   - Cross-pose positives from CFP-FP/CPLFW (~1.5K), occlusion positives from RMFRD/MLFW (~1K)
   - Pose-specific and occlusion-specific response templates
-  - Updated `notebooks/prepare_data.ipynb` with per-source breakdown
-  - Updated `kaggle_face_verify.ipynb` for expanded dataset
+  - Updated `notebooks/care_dialogue_seed.ipynb` with per-source breakdown
+  - Updated `notebooks/face_recognition_finetune.ipynb` for expanded dataset
   - Renamed `KAGGLE_UPLOAD.md` → `COLAB_UPLOAD.md` (correct Colab workflow)
 - [ ] Train face verification LoRA on Colab T4 (`unsloth/gemma-4-E2B-it`, r=32)
 

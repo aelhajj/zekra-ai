@@ -28,11 +28,11 @@ reset-db:
 	@echo "Databases reset. Run 'make setup-db' or 'make dev' to recreate."
 
 lint:
-	uv run ruff check backend/ scripts/
+	uv run ruff check backend/ scripts/ notebooks/
 
 format:
-	uv run ruff check --select I --fix backend/ scripts/
-	uv run ruff format backend/ scripts/
+	uv run ruff check --select I --fix backend/ scripts/ notebooks/
+	uv run ruff format backend/ scripts/ notebooks/
 
 test:
 	uv run pytest tests/ -v

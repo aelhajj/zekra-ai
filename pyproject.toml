@@ -44,7 +44,7 @@ train = [
 # `mlx-tune` (not an official Unsloth project), and Unsloth's own MLX
 # training support is "coming soon" as of April 2026. Face-verify
 # training runs on Kaggle T4 via the `train` extras instead —
-# see scripts/finetune/kaggle_face_verify.ipynb.
+# see notebooks/face_recognition_finetune.ipynb.
 
 [tool.ruff]
 target-version = "py313"

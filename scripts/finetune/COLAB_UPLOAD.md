@@ -1,6 +1,6 @@
 # Colab Setup — Face Verify Adapter Training
 
-How to upload the training data and run [kaggle_face_verify.ipynb](kaggle_face_verify.ipynb) on Google Colab's free T4 GPU.
+How to upload the training data and run [face_recognition_finetune.ipynb](../../notebooks/face_recognition_finetune.ipynb) on Google Colab's free T4 GPU.
 
 ## Why Colab and not local
 
@@ -81,7 +81,7 @@ Upload `zekra-face-pairs.zip` to the root of your Google Drive. The notebook's f
 
 ## Per-run: open and run the notebook
 
-1. Upload [kaggle_face_verify.ipynb](kaggle_face_verify.ipynb) to Colab
+1. Upload [face_recognition_finetune.ipynb](../../notebooks/face_recognition_finetune.ipynb) to Colab
 2. **Runtime → Change runtime type → GPU (T4)**. **TPU will NOT work** — Unsloth is CUDA-only.
 3. **Run all**
 
