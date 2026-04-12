@@ -14,6 +14,7 @@ export default defineConfig({
       '/chat': { target: 'http://localhost:8000', changeOrigin: true },
       '/health': { target: 'http://localhost:8000', changeOrigin: true },
       '/thumbnails': { target: 'http://localhost:8000', changeOrigin: true },
+      '/photos': { target: 'http://localhost:8000', changeOrigin: true },
     },
   },
 })

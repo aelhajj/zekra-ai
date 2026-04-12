@@ -103,6 +103,61 @@ class IngestSessionResponse(BaseModel):
     error: str | None = None
 
 
+class SessionClusterResponse(BaseModel):
+    """A cluster result from a completed ingest session."""
+
+    cluster_id: str
+    thumbnails: list[str]
+    face_count: int
+    date_range: tuple[str, str] | None = None
+    candidates: list[IdentifyCandidate] = []
+    label: str
+    person_id: str | None = None
+    person_name: str | None = None
+    photo_ids: list[str] = []
+
+
+class FaceInPhoto(BaseModel):
+    """A detected face within a photo, with its person assignment."""
+
+    face_id: str
+    person_id: str | None = None
+    person_name: str | None = None
+    thumbnail_path: str
+
+
+class PhotoDetailResponse(BaseModel):
+    """A photo with its annotations and detected faces."""
+
+    photo_id: str
+    file_path: str
+    caption: str = ""
+    location: str = ""
+    occasion: str = ""
+    date_taken: str | None = None
+    faces: list[FaceInPhoto] = []
+
+
+class SessionDetailResponse(BaseModel):
+    """Full detail view for a completed ingest session."""
+
+    thread_id: str
+    status: str
+    created_at: str
+    updated_at: str
+    photo_count: int
+    clusters: list[SessionClusterResponse] = []
+    photos: list[PhotoDetailResponse] = []
+
+
+class PhotoUpdate(BaseModel):
+    """Caregiver updates photo annotations."""
+
+    caption: str | None = Field(default=None, max_length=2000)
+    location: str | None = Field(default=None, max_length=500)
+    occasion: str | None = Field(default=None, max_length=500)
+
+
 # --- Medication ---
 
 

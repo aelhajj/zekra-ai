@@ -54,6 +54,9 @@ class Photo(BaseModel):
         default_factory=dt.datetime.now,
         description="Server clock at ingest; distinct from EXIF date_taken",
     )
+    caption: str = Field(default="", description="Caregiver description of what's happening in the photo")
+    location: str = Field(default="", description="Where the photo was taken")
+    occasion: str = Field(default="", description="Event or occasion, e.g. 'Eid 2023', 'birthday'")
 
 
 class FaceDetection(BaseModel):

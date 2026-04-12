@@ -88,13 +88,22 @@
 ### Frontend — [FE]
 > Starts once BE `/ingest` endpoint is stable. All mutations flow through one endpoint; all validation is client-side before submit.
 
-- [ ] Page routing in `App.tsx` (state-based toggle)
-- [ ] Header nav: "Chat" / "Setup"
-- [ ] `BatchUpload.tsx` — drag-drop multi-file upload (size 1 to N), POST to `/ingest`, capture returned `thread_id`
-- [ ] `Review.tsx` — renders the interrupted state: cluster cards with thumbnails, label inputs (existing Person autocomplete OR new-person mini-form), merge hint suggestions
-- [ ] **Local validation before submit:** diff the label draft against `state.clusters`; if any are unlabeled, modal "X of Y faces unlabeled and will be permanently deleted — continue?"; on confirm, POST to `/ingest` with `{thread_id, resume_with: {labels}}`; the backend's `discard_unlabeled` handles the rest
-- [ ] `Sessions.tsx` — lists paused threads from `GET /ingest/sessions`, clicking one resumes into `Review.tsx`
-- [ ] `lib/api.ts` — typed wrappers for `/ingest`, `/ingest/sessions`, `/identify`
+- [x] Tab nav in `App.tsx` — "Chat" / "Manage Photos" (shadcn Tabs)
+- [x] `lib/api.ts` — typed wrappers for `/ingest`, `/ingest/sessions`, `/identify`, `/photos`
+- [x] `UploadArea.tsx` — drag-drop multi-file upload + batch label input
+- [x] `ReviewPanel.tsx` — cluster cards with thumbnails, label inputs (existing Person / new / skip), merge hint suggestions
+- [x] `ClusterCard.tsx` — thumbnails + candidate suggestions + 3-mode label control
+- [x] `MergeHint.tsx` — "these might be the same person" alert with score
+- [x] `IngestPage.tsx` — state machine: idle → uploading → review → submitting → done → detail
+- [x] `SessionList.tsx` — clickable past sessions, done sessions open detail view
+- [x] `SessionDetail.tsx` — cluster results (read-only) + photo grid with annotations
+- [x] `PhotoCard.tsx` — photo with editable caption/location/occasion + detected face badges
+- [x] BE: `session_clusters` SQLite table persists cluster results at session completion
+- [x] BE: `GET /ingest/sessions/{thread_id}` returns clusters (SQLite) + photos (Kuzu)
+- [x] BE: `PUT /photos/{photo_id}` updates photo annotations (caption, location, occasion) in Kuzu
+- [x] BE: Photo model extended with caption, location, occasion fields
+- [x] BE: StaticFiles mounts for `/thumbnails` and `/photos`
+- [ ] **Local validation before submit:** if any clusters unlabeled, confirmation modal before submitting
 
 ## Phase 3: Memory Layer & Reminders
 

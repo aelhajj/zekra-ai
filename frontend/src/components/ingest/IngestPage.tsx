@@ -5,10 +5,11 @@ import type { IngestResponse, IngestSession, Person, ReviewPayload } from '@/lib
 import { listPeople, listSessions, submitLabels, uploadPhotos } from '@/lib/api'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { ReviewPanel } from './ReviewPanel'
+import { SessionDetail } from './SessionDetail'
 import { SessionList } from './SessionList'
 import { UploadArea } from './UploadArea'
 
-type State = 'idle' | 'uploading' | 'review' | 'submitting' | 'done' | 'error'
+type State = 'idle' | 'uploading' | 'review' | 'submitting' | 'done' | 'detail' | 'error'
 
 export function IngestPage() {
   const [state, setState] = useState<State>('idle')
@@ -18,6 +19,7 @@ export function IngestPage() {
   const [photoCount, setPhotoCount] = useState(0)
   const [people, setPeople] = useState<Person[]>([])
   const [sessions, setSessions] = useState<IngestSession[]>([])
+  const [detailThreadId, setDetailThreadId] = useState<string | null>(null)
 
   // Load sessions + people on mount
   useEffect(() => {
@@ -29,15 +31,6 @@ export function IngestPage() {
         ])
         setSessions(sessionList)
         setPeople(personList)
-
-        // Resume any active review session
-        const active = sessionList.find(
-          (s) => s.status === 'awaiting_review',
-        )
-        if (active) {
-          // Re-fetch to get the review_payload
-          // For now, we can't resume without re-uploading — just show sessions
-        }
       } catch {
         // Non-critical — page still works without session history
       }
@@ -66,7 +59,6 @@ export function IngestPage() {
       setError(null)
       try {
         const res = await uploadPhotos(files, label)
-        // Refresh people list (auto-assign may have linked to existing people)
         const updatedPeople = await listPeople()
         setPeople(updatedPeople)
         handleResult(res)
@@ -86,7 +78,6 @@ export function IngestPage() {
       try {
         const res = await submitLabels(threadId, labels)
         handleResult(res)
-        // Refresh sessions + people
         const [sessionList, personList] = await Promise.all([
           listSessions(),
           listPeople(),
@@ -101,10 +92,16 @@ export function IngestPage() {
     [threadId, handleResult],
   )
 
+  const handleSelectSession = useCallback((tid: string) => {
+    setDetailThreadId(tid)
+    setState('detail')
+  }, [])
+
   const reset = () => {
     setState('idle')
     setError(null)
     setThreadId(null)
+    setDetailThreadId(null)
     setReviewPayload(null)
     setPhotoCount(0)
   }
@@ -112,16 +109,18 @@ export function IngestPage() {
   return (
     <div className="flex-1 overflow-y-auto p-4">
       <div className="mx-auto max-w-5xl space-y-6">
+        {/* Session detail view */}
+        {state === 'detail' && detailThreadId && (
+          <SessionDetail threadId={detailThreadId} onBack={reset} />
+        )}
+
         {/* Error banner */}
         {state === 'error' && error && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
             <AlertDescription className="flex items-center justify-between">
               {error}
-              <button
-                className="text-sm underline"
-                onClick={reset}
-              >
+              <button className="text-sm underline" onClick={reset}>
                 Try again
               </button>
             </AlertDescription>
@@ -162,17 +161,29 @@ export function IngestPage() {
               {photoCount} photo{photoCount > 1 ? 's' : ''} processed
               successfully
             </p>
-            <button
-              className="text-sm text-primary underline"
-              onClick={reset}
-            >
-              Upload more photos
-            </button>
+            <div className="flex gap-3">
+              {threadId && (
+                <button
+                  className="text-sm text-primary underline"
+                  onClick={() => handleSelectSession(threadId)}
+                >
+                  View results
+                </button>
+              )}
+              <button
+                className="text-sm text-primary underline"
+                onClick={reset}
+              >
+                Upload more photos
+              </button>
+            </div>
           </div>
         )}
 
-        {/* Session history */}
-        <SessionList sessions={sessions} />
+        {/* Session history — hidden when viewing detail */}
+        {state !== 'detail' && (
+          <SessionList sessions={sessions} onSelect={handleSelectSession} />
+        )}
       </div>
     </div>
   )

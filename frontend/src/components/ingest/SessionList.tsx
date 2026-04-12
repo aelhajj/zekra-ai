@@ -1,9 +1,12 @@
+import { ChevronRight } from 'lucide-react'
+
 import type { IngestSession } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
 
 interface SessionListProps {
   sessions: IngestSession[]
+  onSelect?: (threadId: string) => void
 }
 
 const statusVariant: Record<string, string> = {
@@ -12,7 +15,7 @@ const statusVariant: Record<string, string> = {
   failed: 'bg-red-500/15 text-red-700 dark:text-red-400',
 }
 
-export function SessionList({ sessions }: SessionListProps) {
+export function SessionList({ sessions, onSelect }: SessionListProps) {
   if (sessions.length === 0) return null
 
   return (
@@ -23,9 +26,12 @@ export function SessionList({ sessions }: SessionListProps) {
       </h3>
       <div className="space-y-2">
         {sessions.map((s) => (
-          <div
+          <button
             key={s.thread_id}
-            className="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
+            type="button"
+            className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
+            onClick={() => s.status === 'done' && onSelect?.(s.thread_id)}
+            disabled={s.status !== 'done'}
           >
             <div className="space-y-0.5">
               <p className="font-mono text-xs text-muted-foreground">
@@ -36,13 +42,18 @@ export function SessionList({ sessions }: SessionListProps) {
                 {new Date(s.updated_at).toLocaleDateString()}
               </p>
             </div>
-            <Badge
-              variant="secondary"
-              className={statusVariant[s.status] ?? ''}
-            >
-              {s.status.replace('_', ' ')}
-            </Badge>
-          </div>
+            <div className="flex items-center gap-2">
+              <Badge
+                variant="secondary"
+                className={statusVariant[s.status] ?? ''}
+              >
+                {s.status.replace('_', ' ')}
+              </Badge>
+              {s.status === 'done' && (
+                <ChevronRight className="h-4 w-4 text-muted-foreground" />
+              )}
+            </div>
+          </button>
         ))}
       </div>
     </div>

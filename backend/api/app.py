@@ -50,6 +50,7 @@ def create_app() -> FastAPI:
     # --- Static files (face thumbnails) ---
 
     app.mount("/thumbnails", StaticFiles(directory=settings.thumbnails_dir), name="thumbnails")
+    app.mount("/photos", StaticFiles(directory=settings.photos_dir), name="photos")
 
     return app
 
