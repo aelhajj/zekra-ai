@@ -57,6 +57,7 @@ make run              # Backend only
 make dev-frontend     # Frontend only
 make setup-db         # Initialize Kuzu + SQLite
 make reset-db         # Wipe and recreate databases
+make format           # Format code (ruff)
 make check            # Lint + typecheck (Python + TypeScript)
 make test             # Tests
 ```
