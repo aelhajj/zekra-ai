@@ -820,3 +820,26 @@ Store embeddings from different angles per person in the KG. Vector search alrea
 
 ### Decision
 Pursue all three improvements. Model upgrade is zero-effort. Training data expansion requires dataset download + pair construction in `prepare_faces.py`. Multiple reference photos is a UX/workflow change (encourage caregivers to upload varied photos).
+
+## 2026-04-12: PWA vs Flutter Mobile — undecided
+
+### Context
+The patient-facing app needs to work on phones. Two options on the table:
+
+### Option A: PWA (Progressive Web App)
+- **Pro**: No app store, no install friction — just a URL + "Add to Homescreen"
+- **Pro**: Same React codebase, no new language/framework
+- **Pro**: Camera access, offline via Service Worker, push notifications all work
+- **Pro**: Faster to ship for hackathon deadline
+- **Con**: No access to native APIs beyond what browsers expose
+- **Con**: iOS Safari PWA support still has quirks (no background sync, limited push)
+
+### Option B: Flutter native app
+- **Pro**: Qualifies for LiteRT $10K track (on-device Gemma via `flutter_gemma`)
+- **Pro**: Full native camera, Bluetooth (wearable stretch goal), offline-first
+- **Pro**: `onnxruntime` Flutter package for on-device ArcFace
+- **Con**: Second codebase, second language (Dart), more to maintain
+- **Con**: Significant dev effort — may not land before May 18
+
+### Decision
+**Not decided yet.** Both are in the TODO. Leaning PWA for hackathon demo (ship fast), Flutter as stretch goal if time permits. Key factor: whether the LiteRT track prize justifies the extra effort. Will revisit after Phase 4 fine-tuning lands.

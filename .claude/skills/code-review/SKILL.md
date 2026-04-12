@@ -41,7 +41,6 @@ Run `git diff --name-only HEAD~5` (or the range in `$ARGUMENTS`) to get the list
 - **No circular imports** — check import chains between packages. If you find inner-function imports, distinguish: imports of heavy optional packages in factory functions (e.g. `langchain_ollama`, `langchain_huggingface`) are fine. But inner imports used to dodge circular dependencies are a **Critical** finding — identify the circular chain and recommend how to fix the underlying dependency (usually by moving types to a shared module or restructuring).
 - **API contracts** — request/response schemas match between frontend and backend
 - **Error handling** — specific exceptions, no bare `except Exception`, FastAPI exception handlers for user-facing errors
-- **KGLite usage** — Cypher queries parameterized (no string interpolation), vector search dimensions consistent
 
 ## Step 5: Security
 

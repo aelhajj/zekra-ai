@@ -1,4 +1,4 @@
-.PHONY: run dev setup-kg setup-db reset-db lint format typecheck install-runtime typecheck-runtime dev-frontend build-frontend
+.PHONY: run dev setup-kg setup-db reset-db lint format typecheck test install-runtime typecheck-runtime dev-frontend build-frontend
 
 # --- Python backend (hub mode) ---
 
@@ -33,6 +33,9 @@ lint:
 format:
 	uv run ruff check --select I --fix backend/ scripts/
 	uv run ruff format backend/ scripts/
+
+test:
+	uv run pytest tests/ -v
 
 typecheck:
 	uv run ty check backend/
