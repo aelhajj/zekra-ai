@@ -2,7 +2,9 @@ import { Moon, Sun } from 'lucide-react'
 import { useTheme } from 'next-themes'
 
 import { Chat } from '@/components/Chat'
+import { IngestPage } from '@/components/ingest/IngestPage'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 function App() {
   const { theme, setTheme } = useTheme()
@@ -25,7 +27,18 @@ function App() {
           <Moon className="hidden h-4 w-4 dark:block" />
         </Button>
       </header>
-      <Chat />
+      <Tabs defaultValue="chat" className="flex min-h-0 flex-1 flex-col">
+        <TabsList className="mx-4 mt-2 w-fit">
+          <TabsTrigger value="chat">Chat</TabsTrigger>
+          <TabsTrigger value="ingest">Manage Photos</TabsTrigger>
+        </TabsList>
+        <TabsContent value="chat" className="flex min-h-0 flex-1 flex-col">
+          <Chat />
+        </TabsContent>
+        <TabsContent value="ingest" className="flex min-h-0 flex-1 flex-col">
+          <IngestPage />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

@@ -36,6 +36,13 @@ build-frontend:
 
 # --- All ---
 
+dev:
+	@echo "Starting Ollama, backend, and frontend..."
+	@ollama serve &>/dev/null & echo "Ollama PID: $$!"
+	@sleep 2
+	@PYTHONPATH=. uv run uvicorn backend.api.app:app --reload & echo "Backend PID: $$!"
+	@cd frontend && npm run dev
+
 install: install-runtime
 	cd frontend && npm install
 	uv sync

@@ -3,9 +3,11 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.api.errors import register_error_handlers
 from backend.api.v1 import router as v1_router
+from backend.config import settings
 from backend.logging import logger
 
 
@@ -44,6 +46,10 @@ def create_app() -> FastAPI:
     # --- v1 routes ---
 
     app.include_router(v1_router)
+
+    # --- Static files (face thumbnails) ---
+
+    app.mount("/thumbnails", StaticFiles(directory=settings.thumbnails_dir), name="thumbnails")
 
     return app
 
