@@ -51,7 +51,7 @@ def create_agent(store: GraphStore) -> CompiledStateGraph:
     system_message = load_system_prompt()
 
     # Agent node: trim context, prepend system message, invoke model
-    def call_model(state: AgentState) -> dict:
+    async def call_model(state: AgentState) -> dict:
         # Log tool calls the model is about to make (from previous response)
         last = state["messages"][-1] if state["messages"] else None
         if isinstance(last, AIMessage) and last.tool_calls:
@@ -59,7 +59,7 @@ def create_agent(store: GraphStore) -> CompiledStateGraph:
                 log_tool_call(tc["name"], tc.get("args", {}))
 
         messages = prepare_messages(state["messages"], system_message)
-        response = llm.invoke(messages)
+        response = await llm.ainvoke(messages)
         return {"messages": [response]}
 
     # Layer 3: validate the final response for banned phrases
@@ -100,7 +100,7 @@ def create_agent(store: GraphStore) -> CompiledStateGraph:
         return {"messages": sanitized}
 
     # Build the graph
-    builder = StateGraph(AgentState)
+    builder = StateGraph(AgentState)  # type: ignore
     builder.add_node("model", call_model)
     builder.add_node("tools", ToolNode(tools))
     builder.add_node("sanitize", sanitize_tools)
@@ -108,7 +108,7 @@ def create_agent(store: GraphStore) -> CompiledStateGraph:
 
     # Routing: tool calls → tools node, final response → validate node
     def route_model(state: AgentState) -> str:
-        result = tools_condition(state)
+        result = tools_condition(state["messages"])
         if result == "tools":
             return "tools"
         return "validate"

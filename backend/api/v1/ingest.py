@@ -199,6 +199,37 @@ def get_sessions(limit: int = 50) -> list[IngestSessionResponse]:
     ]
 
 
+@router.get("/sessions/{thread_id}/review", response_model=IngestResponse)
+def get_review_payload(
+    thread_id: str,
+    graph: CompiledStateGraph = Depends(get_ingest_graph),
+) -> IngestResponse:
+    """Retrieve the review payload for a paused ingest session.
+
+    Used when the caregiver navigates back to an ``awaiting_review`` session
+    (e.g. after closing the browser). Reads the interrupt payload from the
+    LangGraph checkpoint — the same data that ``POST /ingest`` returned when
+    the graph first paused.
+    """
+    session = get_session(thread_id)
+    if not session:
+        raise HTTPException(404, f"No ingest session with thread_id={thread_id}")
+    if session.status != "awaiting_review":
+        raise HTTPException(409, f"Session is '{session.status}', not 'awaiting_review'")
+
+    config = {"configurable": {"thread_id": thread_id}}
+    review = _extract_review_payload(graph, config)
+    if not review:
+        raise HTTPException(500, "Session is awaiting_review but no interrupt payload found")
+
+    return IngestResponse(
+        thread_id=thread_id,
+        status="awaiting_review",
+        photo_count=session.photo_count,
+        review_payload=review,
+    )
+
+
 @router.get("/sessions/{thread_id}", response_model=SessionDetailResponse)
 def get_session_detail(
     thread_id: str,

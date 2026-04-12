@@ -30,8 +30,11 @@ export function SessionList({ sessions, onSelect }: SessionListProps) {
             key={s.thread_id}
             type="button"
             className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
-            onClick={() => s.status === 'done' && onSelect?.(s.thread_id)}
-            disabled={s.status !== 'done'}
+            onClick={() =>
+              (s.status === 'done' || s.status === 'awaiting_review') &&
+              onSelect?.(s.thread_id)
+            }
+            disabled={s.status !== 'done' && s.status !== 'awaiting_review'}
           >
             <div className="space-y-0.5">
               <p className="font-mono text-xs text-muted-foreground">
@@ -49,7 +52,7 @@ export function SessionList({ sessions, onSelect }: SessionListProps) {
               >
                 {s.status.replace('_', ' ')}
               </Badge>
-              {s.status === 'done' && (
+              {(s.status === 'done' || s.status === 'awaiting_review') && (
                 <ChevronRight className="h-4 w-4 text-muted-foreground" />
               )}
             </div>

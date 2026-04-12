@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 
-const transport = new TextStreamChatTransport({ api: '/chat/stream' })
+const transport = new TextStreamChatTransport({ api: '/api/v1/chat/stream' })
 
 function getMessageText(parts: Array<{ type: string; text?: string }>): string {
   return parts

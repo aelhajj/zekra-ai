@@ -1,13 +1,47 @@
 """API request/response schemas."""
 
 import datetime as dt
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # --- Chat ---
 
 
+class ChatMessagePart(BaseModel):
+    """A single part within an AI SDK v4 message."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: str
+    text: str | None = None
+
+
+class ChatMessage(BaseModel):
+    """AI SDK v4 message format: text lives in parts, not content."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    role: Literal["user", "assistant", "system"]
+    parts: list[ChatMessagePart] = Field(min_length=1)
+
+    @property
+    def text(self) -> str:
+        """Extract concatenated text from all text parts."""
+        return "".join(p.text for p in self.parts if p.type == "text" and p.text)
+
+
+class ChatStreamRequest(BaseModel):
+    """Request body sent by the Vercel AI SDK TextStreamChatTransport."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    messages: list[ChatMessage] = Field(min_length=1)
+
+
 class ChatRequest(BaseModel):
+    """Simple single-message request (non-streaming endpoint)."""
+
     message: str = Field(min_length=1, max_length=2000)
 
 

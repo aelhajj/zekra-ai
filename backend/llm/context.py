@@ -4,14 +4,35 @@ Centralizes the logic for fitting conversation history into the model's
 context budget so it's shared across sync/async/streaming agent paths.
 """
 
-from langchain_core.messages import BaseMessage, SystemMessage, trim_messages
+from collections.abc import Sequence
+
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    trim_messages,
+)
+
+from backend.api.models import ChatMessage
+
+_ROLE_MAP = {
+    "user": HumanMessage,
+    "assistant": AIMessage,
+    "system": SystemMessage,
+}
+
+
+def from_chat_messages(messages: list[ChatMessage]) -> list[BaseMessage]:
+    """Convert AI SDK v4 messages to LangChain message objects."""
+    return [_ROLE_MAP[m.role](content=m.text) for m in messages]
 
 # Approximate token budget for conversation history (excludes system prompt).
 MAX_CONTEXT_TOKENS = 8000
 
 
 def prepare_messages(
-    messages: list[BaseMessage],
+    messages: Sequence[BaseMessage],
     system_message: SystemMessage,
 ) -> list[BaseMessage]:
     """Trim conversation history and prepend the system prompt.

@@ -1,17 +1,18 @@
 """Chat endpoints for agent conversation."""
 
-import json
 import time
 from collections.abc import AsyncGenerator
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 
 from backend.agent.event_log import log_turn_end, log_turn_start
 from backend.api.dependencies import get_agent
-from backend.api.models import ChatRequest, ChatResponse
+from backend.api.models import ChatRequest, ChatResponse, ChatStreamRequest
+from backend.llm.context import from_chat_messages
+from backend.logging import logger
 
 router = APIRouter(tags=["chat"])
 
@@ -43,35 +44,31 @@ async def chat(
     )
 
 
-async def _stream_agent(agent: CompiledStateGraph, message: str) -> AsyncGenerator[str]:
-    """Stream agent events as SSE in Vercel AI SDK format (frontend expects this)."""
-    async for event in agent.astream_events(
-        {"messages": [HumanMessage(content=message)]},
-        version="v2",
-    ):
-        kind = event["event"]
-
-        if kind == "on_chat_model_stream":
-            content = event["data"]["chunk"].content
-            if content:
-                yield f"0:{json.dumps(content)}\n"
-
-        elif kind == "on_tool_start":
-            tool_name = event["name"]
-            yield f"8:{json.dumps([{'toolCallId': event['run_id'], 'toolName': tool_name}])}\n"
-
-        elif kind == "on_tool_end":
-            yield f"9:{json.dumps([{'toolCallId': event['run_id'], 'result': str(event['data']['output'])[:500]}])}\n"
-
-    yield 'd:{"finishReason":"stop"}\n'
+async def _stream_agent(
+    agent: CompiledStateGraph,
+    messages: list[BaseMessage],
+) -> AsyncGenerator[str]:
+    """Stream agent response as plain text (TextStreamChatTransport on frontend)."""
+    try:
+        async for event in agent.astream_events(
+            {"messages": messages},
+            version="v2",
+        ):
+            if event["event"] == "on_chat_model_stream":
+                content = event["data"]["chunk"].content
+                if content:
+                    yield content
+    except Exception:
+        logger.exception("Error during chat stream")
+        yield "\n\nSorry, something went wrong. Please try again."
 
 
 @router.post("/chat/stream")
 async def chat_stream(
-    request: ChatRequest,
+    request: ChatStreamRequest,
     agent: CompiledStateGraph = Depends(get_agent),
 ) -> StreamingResponse:
     return StreamingResponse(
-        _stream_agent(agent, request.message),
+        _stream_agent(agent, from_chat_messages(request.messages)),
         media_type="text/plain",
     )

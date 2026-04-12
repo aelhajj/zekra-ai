@@ -2,7 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 
 import type { IngestResponse, IngestSession, Person, ReviewPayload } from '@/lib/api'
-import { listPeople, listSessions, submitLabels, uploadPhotos } from '@/lib/api'
+import {
+  getReviewPayload,
+  listPeople,
+  listSessions,
+  submitLabels,
+  uploadPhotos,
+} from '@/lib/api'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { ReviewPanel } from './ReviewPanel'
 import { SessionDetail } from './SessionDetail'
@@ -92,10 +98,29 @@ export function IngestPage() {
     [threadId, handleResult],
   )
 
-  const handleSelectSession = useCallback((tid: string) => {
-    setDetailThreadId(tid)
-    setState('detail')
-  }, [])
+  const handleSelectSession = useCallback(
+    async (tid: string) => {
+      const session = sessions.find((s) => s.thread_id === tid)
+      if (session?.status === 'awaiting_review') {
+        // Resume review: fetch the interrupt payload from the graph checkpoint
+        setError(null)
+        try {
+          const res = await getReviewPayload(tid)
+          setThreadId(res.thread_id)
+          setPhotoCount(res.photo_count)
+          setReviewPayload(res.review_payload)
+          setState('review')
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to load review')
+          setState('error')
+        }
+        return
+      }
+      setDetailThreadId(tid)
+      setState('detail')
+    },
+    [sessions],
+  )
 
   const reset = () => {
     setState('idle')
