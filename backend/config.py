@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     # Embeddings
     embedding_model: str = "embeddinggemma"
+    face_model: str = "buffalo_l"
 
     # API keys (only needed for remote backends)
     huggingface_api_key: str = ""

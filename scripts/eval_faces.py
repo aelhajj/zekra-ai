@@ -87,6 +87,8 @@ def main() -> None:
         return
 
     # --- Test known subjects (younger photos) ---
+    print(f"Face model: {embedder._model_name}")
+    print()
     print("=" * 60)
     print("KNOWN SUBJECTS — younger photos → should identify correctly")
     print("=" * 60)
@@ -234,8 +236,9 @@ def main() -> None:
             f"  False positive LOW:  {distractor_results['false_positive_low']}/{total_distractor}"
         )
 
-    # Threshold recommendation
-    print(f"\nCurrent thresholds: HIGH={CONFIDENCE_HIGH}, LOW={CONFIDENCE_LOW}")
+    # Config
+    print(f"\nModel: {embedder._model_name}")
+    print(f"Thresholds: HIGH={CONFIDENCE_HIGH}, LOW={CONFIDENCE_LOW}")
 
 
 if __name__ == "__main__":
