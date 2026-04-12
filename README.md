@@ -79,13 +79,18 @@ backend/
 
 frontend/                  # React + Vite + TypeScript
 
+notebooks/
+├── care_dialogue_seed.ipynb       # Adapter 1 — filter + export seed data
+├── care_dialogue_generate.ipynb   # Adapter 1 — synthetic generation + combine
+├── face_recognition_dataset.ipynb # Adapter 2 — build pairs + export
+└── face_recognition_finetune.ipynb# Adapter 2 — train on Colab
+
 scripts/
 ├── seed_demo.py           # Seed demo KG from FG-NET
 ├── eval_faces.py          # Face matching evaluation
-└── finetune/              # Dataset prep + training notebooks
+└── finetune/              # Dataset prep scripts
     ├── prepare_dialogue.py
-    ├── prepare_faces.py
-    └── kaggle_face_verify.ipynb
+    └── prepare_faces.py
 
 docs/
 ├── decisions.md           # Architecture decision log

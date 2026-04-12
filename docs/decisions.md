@@ -612,7 +612,7 @@ Sources:
 ## 2026-04-08: Synthetic Data Prompting — Research & Design Decisions
 
 ### Problem
-Before burning thousands of tokens on the full 10-language × 15-variant expansion in `generate_synthetic.ipynb`, we need to know: (1) is our expansion prompt optimal, (2) how do we evaluate quality before scaling, and (3) are there known pitfalls in our current approach?
+Before burning thousands of tokens on the full 10-language × 15-variant expansion in `care_dialogue_generate.ipynb`, we need to know: (1) is our expansion prompt optimal, (2) how do we evaluate quality before scaling, and (3) are there known pitfalls in our current approach?
 
 ### Research findings (papers & best practices reviewed)
 

@@ -156,9 +156,8 @@ def _parse_cfp_fp() -> dict[str, dict[str, list[Path]]]:
     ]
     images_dir = next((d for d in candidates if d.exists()), None)
     if images_dir is None:
-        raise FileNotFoundError(
-            f"CFP-FP images not found. Expected at {candidates[0]} or {candidates[1]}"
-        )
+        print("  CFP-FP: not downloaded, skipping")
+        return {}
 
     identities: dict[str, dict[str, list[Path]]] = {}
     for identity_dir in sorted(images_dir.iterdir()):
@@ -176,8 +175,76 @@ def _parse_cfp_fp() -> dict[str, dict[str, list[Path]]]:
 
 
 # ===================================================================
-# LFW-protocol pair list parser (shared by CPLFW + MLFW)
+# Pair list parsers
 # ===================================================================
+
+
+def _parse_cplfw_pairs(
+    pairs_txt: Path,
+    images_dir: Path,
+) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]]]:
+    """Parse CPLFW pairs file (space-separated: filename1.jpg filename2.jpg label).
+
+    Filenames like Name_Idx.jpg are resolved to images_dir/Name/Name_0001.jpg.
+    """
+    positives: list[tuple[Path, Path]] = []
+    negatives: list[tuple[Path, Path]] = []
+
+    def _resolve(filename: str) -> Path:
+        # "Ingrid_Betancourt_1.jpg" → name="Ingrid_Betancourt", idx=1
+        stem = filename.rsplit(".", 1)[0]  # drop .jpg
+        parts = stem.rsplit("_", 1)
+        name, idx = parts[0], int(parts[1])
+        return images_dir / name / f"{name}_{idx:04d}.jpg"
+
+    with pairs_txt.open() as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) != 3:
+                continue
+            img1 = _resolve(parts[0])
+            img2 = _resolve(parts[1])
+            if img1.exists() and img2.exists():
+                if parts[2] == "1":
+                    positives.append((img1, img2))
+                else:
+                    negatives.append((img1, img2))
+
+    return positives, negatives
+
+
+def _parse_flat_pairs(
+    pairs_txt: Path,
+    images_dir: Path,
+) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]]]:
+    """Parse pairs file where filenames are resolved directly in a flat directory.
+
+    Format: filename1<tab>filename2<tab>label (1=same, 0=different).
+    Used by MLFW where images are flat in aligned/ (no per-person subdirs).
+    """
+    positives: list[tuple[Path, Path]] = []
+    negatives: list[tuple[Path, Path]] = []
+
+    with pairs_txt.open() as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3:
+                continue
+            img1 = images_dir / parts[0]
+            img2 = images_dir / parts[1]
+            if img1.exists() and img2.exists():
+                if parts[2] == "1":
+                    positives.append((img1, img2))
+                else:
+                    negatives.append((img1, img2))
+
+    return positives, negatives
 
 
 def _parse_lfw_pairs(
@@ -237,10 +304,9 @@ def _parse_rmfrd() -> dict[str, dict[str, list[Path]]]:
     masked_root = RMFRD_DIR / "AFDB_masked_face_dataset"
     unmasked_root = RMFRD_DIR / "AFDB_face_dataset"
 
-    if not masked_root.exists():
-        raise FileNotFoundError(f"RMFRD masked dir not found: {masked_root}")
-    if not unmasked_root.exists():
-        raise FileNotFoundError(f"RMFRD unmasked dir not found: {unmasked_root}")
+    if not masked_root.exists() or not unmasked_root.exists():
+        print("  RMFRD: not downloaded, skipping")
+        return {}
 
     masked_ids = {d.name for d in masked_root.iterdir() if d.is_dir()}
     unmasked_ids = {d.name for d in unmasked_root.iterdir() if d.is_dir()}
@@ -358,11 +424,15 @@ def build_pose_positives(rng: random.Random) -> list[ImagePair]:
     if not cplfw_images.exists():
         cplfw_images = CPLFW_DIR
 
-    positives, _negatives = _parse_lfw_pairs(cplfw_pairs_txt, cplfw_images)
-    for img1, img2 in positives:
-        person_name = img1.parent.name
-        desc = f"Same person ({person_name}), cross-pose (CPLFW)"
-        pairs.append((img1, img2, True, desc))
+    if cplfw_pairs_txt.exists():
+        positives, _negatives = _parse_cplfw_pairs(cplfw_pairs_txt, cplfw_images)
+        for img1, img2 in positives:
+            person_name = img1.parent.name
+            desc = f"Same person ({person_name}), cross-pose (CPLFW)"
+            pairs.append((img1, img2, True, desc))
+    else:
+        positives = []
+        print("  CPLFW: not downloaded, skipping")
 
     rng.shuffle(pairs)
     selected = pairs[:TARGET_POSE_POSITIVE]
@@ -390,18 +460,24 @@ def build_occlusion_positives(rng: random.Random) -> list[ImagePair]:
     rmfrd_count = len(pairs)
 
     # MLFW: positive pairs from LFW-protocol pairs file
-    mlfw_pairs_txt = MLFW_DIR / "pairs_MLFW.txt"
+    mlfw_pairs_txt = MLFW_DIR / "pairs.txt"
+    if not mlfw_pairs_txt.exists():
+        mlfw_pairs_txt = MLFW_DIR / "pairs_MLFW.txt"
     mlfw_images = MLFW_DIR / "aligned"
     if not mlfw_images.exists():
         mlfw_images = MLFW_DIR / "lfw"
     if not mlfw_images.exists():
         mlfw_images = MLFW_DIR
 
-    positives, _negatives = _parse_lfw_pairs(mlfw_pairs_txt, mlfw_images)
-    for img1, img2 in positives:
-        person_name = img1.parent.name
-        desc = f"Same person ({person_name}), masked (MLFW)"
-        pairs.append((img1, img2, True, desc))
+    if mlfw_pairs_txt.exists():
+        positives, _negatives = _parse_flat_pairs(mlfw_pairs_txt, mlfw_images)
+        for img1, img2 in positives:
+            person_name = img1.name.rsplit("_", 2)[0]
+            desc = f"Same person ({person_name}), masked (MLFW)"
+            pairs.append((img1, img2, True, desc))
+    else:
+        positives = []
+        print("  MLFW: not downloaded, skipping")
 
     rng.shuffle(pairs)
     selected = pairs[:TARGET_OCCLUSION_POSITIVE]
