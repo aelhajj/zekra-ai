@@ -32,8 +32,10 @@
 - [ ] Combine ~5K filtered therapy + ~2K Zekra synthetic → train care dialogue LoRA
 
 ### Embedding model upgrade @amanie
-- [ ] Upgrade InsightFace `buffalo_sc` → `buffalo_l` (ResNet100, better pose tolerance)
-- [ ] Re-run eval with `buffalo_l`, compare accuracy
+- [x] Upgrade InsightFace `buffalo_sc` → `buffalo_l` (ResNet50, better pose tolerance)
+  - Configurable via `settings.face_model` / `FACE_MODEL` env var
+  - Top-1 accuracy: 70% → 73%, scores higher across all age gaps, 3 new matches, 0 regressions
+- [x] Re-run eval with `buffalo_l`, compare accuracy
 - [ ] Encourage multiple reference photos per person (different angles) in caregiver UX
 
 ### Wrap-up @amanie

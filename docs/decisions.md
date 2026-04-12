@@ -793,11 +793,25 @@ ArcFace MobileFaceNet (`buffalo_sc`) works well for near-frontal aligned faces b
 
 ### Improvement plan
 
-**1. Upgrade embedding model (`buffalo_sc` → `buffalo_l`)**
-- MobileFaceNet (current, `buffalo_sc`) → ResNet100 (larger, `buffalo_l` or `antelopev2`)
-- ResNet100 has better pose tolerance due to larger receptive fields and deeper feature extraction
-- One-line change in `FaceEmbedder`, model downloads automatically
-- Tradeoff: ~50MB vs ~12MB model, slower inference, but accuracy matters more for this use case
+**1. Upgrade embedding model (`buffalo_sc` → `buffalo_l`) — DONE**
+- MobileFaceNet (`buffalo_sc`, ~12MB) → ResNet50 (`buffalo_l`, ~50MB)
+- Configurable via `settings.face_model` (env var `FACE_MODEL`)
+- FG-NET cross-age eval results (same thresholds, same seeded profiles):
+
+  | Metric | buffalo_sc | buffalo_l |
+  |---|---|---|
+  | Top-1 accuracy | 31/44 (70%) | 33/45 (73%) |
+  | Faces skipped (no detect) | 20 | 19 |
+  | Wrong top-1 | 0 | 0 |
+  | False positives | 0/42 | 0/42 |
+  | Avg score (0yr gap) | 0.903 | 0.925 |
+  | Avg score (3yr gap) | 0.689 | 0.755 |
+  | Avg score (10yr gap) | 0.604 | 0.661 |
+
+- 3 new matches that buffalo_sc missed (001A40 at 3yr gap, 020A08 at 28yr gap, 020A18 at 18yr gap)
+- Scores consistently higher across all age gaps — better separation for threshold tuning
+- Zero regressions on known or unknown subjects
+- Tradeoff: ~4x model size, slightly slower CPU inference — acceptable since accuracy >> speed for this use case
 
 **2. Expand Adapter 2 training data with pose/occlusion pairs**
 Current training data (FG-NET positives + FIW hard negatives) is predominantly frontal. Need to add:

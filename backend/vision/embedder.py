@@ -1,9 +1,10 @@
-"""Face embedder client — detect, align, embed via InsightFace ArcFace MobileFaceNet.
+"""Face embedder client — detect, align, embed via InsightFace ArcFace.
 
 Same structure as EmbeddingClient: private backend, clean public interface.
 
 Pipeline: image → SCRFD detection → affine alignment (112x112) → ArcFace embedding (512-dim).
-Model: buffalo_sc (~12 MB, cached in ~/.insightface/). Same ONNX weights Flutter uses.
+Model: configurable via ``settings.face_model`` (default: ``buffalo_l``, ResNet100 ~50 MB).
+Cached in ``~/.insightface/``.
 
 Two public entry points:
 
@@ -85,16 +86,19 @@ class FaceEmbedder:
     Singleton behavior handled by @lru_cache on get_face_embedder() in dependencies.py.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, model_name: str | None = None) -> None:
+        from backend.config import settings
+
+        self._model_name = model_name or settings.face_model
         self._app = None
 
     def _get_app(self):  # noqa: ANN202 — returns insightface.app.FaceAnalysis (lazy import)
         if self._app is None:
             from insightface.app import FaceAnalysis
 
-            self._app = FaceAnalysis(name="buffalo_sc", providers=["CPUExecutionProvider"])
+            self._app = FaceAnalysis(name=self._model_name, providers=["CPUExecutionProvider"])
             self._app.prepare(ctx_id=0, det_size=(640, 640))
-            logger.info("InsightFace buffalo_sc loaded")
+            logger.info("InsightFace %s loaded", self._model_name)
         return self._app
 
     def embed(self, image_path: str) -> list[float] | None:
