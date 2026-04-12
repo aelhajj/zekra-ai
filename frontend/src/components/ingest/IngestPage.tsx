@@ -71,12 +71,12 @@ export function IngestPage() {
   )
 
   const handleSubmitLabels = useCallback(
-    async (labels: Record<string, string>) => {
+    async (labels: Record<string, string>, merges: [string, string][] = []) => {
       if (!threadId) return
       setState('submitting')
       setError(null)
       try {
-        const res = await submitLabels(threadId, labels)
+        const res = await submitLabels(threadId, labels, merges)
         handleResult(res)
         const [sessionList, personList] = await Promise.all([
           listSessions(),

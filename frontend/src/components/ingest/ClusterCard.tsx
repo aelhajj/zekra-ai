@@ -1,8 +1,10 @@
 import { useState } from 'react'
+import { Undo2 } from 'lucide-react'
 
 import type { Cluster, FaceCandidate, Person } from '@/lib/api'
 import { thumbnailUrl } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -22,6 +24,14 @@ interface ClusterCardProps {
   people: Person[]
   value: string // current label value
   onChange: (clusterId: string, label: string) => void
+  /** Number of original clusters merged into this one (>1 means merged) */
+  mergedCount?: number
+  /** Called to undo the merge — splits back into original clusters */
+  onUnmerge?: () => void
+  /** Whether this card is selected for manual merge */
+  selected?: boolean
+  /** Called when the card is clicked in selection mode */
+  onToggleSelect?: () => void
 }
 
 const confidenceColor: Record<string, string> = {
@@ -36,6 +46,10 @@ export function ClusterCard({
   people,
   value,
   onChange,
+  mergedCount,
+  onUnmerge,
+  selected,
+  onToggleSelect,
 }: ClusterCardProps) {
   const [mode, setMode] = useState<LabelMode>(() => {
     if (value.startsWith('new:')) return 'new'
@@ -64,19 +78,48 @@ export function ClusterCard({
   }
 
   return (
-    <Card>
+    <Card
+      className={`transition-colors ${
+        selected
+          ? 'ring-2 ring-primary bg-primary/5'
+          : onToggleSelect
+            ? 'cursor-pointer hover:ring-1 hover:ring-primary/50'
+            : ''
+      }`}
+      onClick={onToggleSelect}
+    >
       <CardHeader className="pb-3">
-        <CardTitle className="text-base">
-          Cluster — {cluster.face_ids.length} face
-          {cluster.face_ids.length > 1 ? 's' : ''}
-        </CardTitle>
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base">
+            Cluster — {cluster.face_ids.length} face
+            {cluster.face_ids.length > 1 ? 's' : ''}
+          </CardTitle>
+          <div className="flex items-center gap-1.5">
+            {mergedCount && mergedCount > 1 && (
+              <Badge variant="secondary" className="text-xs">
+                {mergedCount} merged
+              </Badge>
+            )}
+            {onUnmerge && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-1.5"
+                onClick={onUnmerge}
+                title="Undo merge"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
+        </div>
         {cluster.date_range && (
           <p className="text-xs text-muted-foreground">
             {cluster.date_range[0]} — {cluster.date_range[1]}
           </p>
         )}
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-4" onClick={(e) => e.stopPropagation()}>
         {/* Thumbnails */}
         <div className="flex gap-2">
           {cluster.representative_thumbnails.map((path) => (

@@ -1,4 +1,4 @@
-.PHONY: run dev setup-kg lint format typecheck install-runtime typecheck-runtime dev-frontend build-frontend
+.PHONY: run dev setup-kg setup-db reset-db lint format typecheck install-runtime typecheck-runtime dev-frontend build-frontend
 
 # --- Python backend (hub mode) ---
 
@@ -7,6 +7,25 @@ run:
 
 setup-kg:
 	PYTHONPATH=. uv run python scripts/setup_kg.py
+
+setup-db:
+	@mkdir -p packs data/photos data/thumbnails
+	@echo "Ensuring Kuzu schema + SQLite tables..."
+	@PYTHONPATH=. uv run python -c "\
+	import kuzu; \
+	from backend.config import settings; \
+	from backend.graph.schema import init_schema; \
+	db = kuzu.Database(str(settings.packs_dir / 'zekra.kuzu')); \
+	init_schema(kuzu.Connection(db)); \
+	from backend.llm.checkpointer import get_checkpointer; \
+	get_checkpointer(); \
+	print('Databases ready.')"
+
+reset-db:
+	@echo "Removing Kuzu DB, SQLite checkpoints, thumbnails, and ingest photos..."
+	rm -rf packs/zekra.kuzu packs/checkpoints.sqlite data/thumbnails data/photos/ingest
+	@mkdir -p packs data/photos data/thumbnails
+	@echo "Databases reset. Run 'make setup-db' or 'make dev' to recreate."
 
 lint:
 	uv run ruff check backend/ scripts/
@@ -36,7 +55,7 @@ build-frontend:
 
 # --- All ---
 
-dev:
+dev: setup-db
 	@echo "Starting Ollama, backend, and frontend..."
 	@ollama serve &>/dev/null & echo "Ollama PID: $$!"
 	@sleep 2

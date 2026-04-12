@@ -34,7 +34,12 @@ from backend.graph.store import GraphStore
 from backend.llm.checkpointer import get_checkpointer
 from backend.logging import logger
 from backend.models.graph import FaceDetection, Person, Photo
-from backend.vision.clustering import Cluster, dbscan_with_co_occurrence, propose_merges
+from backend.vision.clustering import (
+    Cluster,
+    apply_merges,
+    dbscan_with_co_occurrence,
+    propose_merges,
+)
 from backend.vision.embedder import DetectedFace, FaceEmbedder
 from backend.vision.exif import extract_metadata
 from backend.vision.search import AUTO_ASSIGN_HIGH, search_by_vector
@@ -74,6 +79,10 @@ class IngestState(TypedDict, total=False):
     clusters: list[dict]
     #: Set by ``suggest``: cluster-pair merge hints, ordered by score desc.
     merge_hints: list[dict]
+    #: Set by ``await_review`` on resume: cluster merge pairs from the caregiver.
+    #: Each pair is ``[surviving_id, absorbed_id]``. Applied before labels are
+    #: processed — the merged cluster list is written back to ``clusters``.
+    merges: list[list[str]]
     #: Set by ``await_review`` on resume: caregiver-supplied labels from
     #: ``Command(resume=...)``.  Shape: ``{cluster_id: person_id | "new" | "skip", ...}``.
     #: ``"new"`` means "create a new Person for this cluster"; ``"skip"`` means
@@ -433,9 +442,10 @@ def _make_await_review_node():
     cards with representative thumbnails, match candidates, and merge-hint
     suggestions; the caregiver responds with a label dict.
 
-    On resume (``Command(resume=labels)``), ``interrupt()`` returns the
-    label dict and the node writes it into ``state["labels"]`` for the
-    downstream ``apply_labels`` / ``discard_unlabeled`` nodes.
+    On resume (``Command(resume={"merges": [...], "labels": {...}})``),
+    ``interrupt()`` returns the review dict. If ``merges`` is non-empty,
+    the cluster list is rewritten via :func:`apply_merges` before labels
+    are stored. Downstream nodes see the post-merge cluster list.
 
     **Idempotency:** This node has no side effects before ``interrupt()``,
     so a re-run on resume is harmless — the payload is rebuilt identically
@@ -446,6 +456,7 @@ def _make_await_review_node():
         clusters_raw = state.get("clusters", [])
         merge_hints_raw = state.get("merge_hints", [])
         matches = state.get("matches", {})
+        detections_raw = state.get("detections", [])
 
         # Build per-cluster match summaries so the caregiver sees "best
         # guess" alongside the face thumbnails. Each cluster's members may
@@ -469,9 +480,27 @@ def _make_await_review_node():
             "cluster_candidates": cluster_candidates,
         }
 
-        labels = interrupt(review_payload)
+        resume_value = interrupt(review_payload)
+        merge_pairs: list[list[str]] = resume_value.get("merges", [])
+        labels: dict[str, str] = resume_value["labels"]
+
+        # Apply cluster merges before writing state
+        result: dict = {"labels": labels, "merges": merge_pairs}
+        if merge_pairs:
+            clusters = [Cluster.model_validate(c) for c in clusters_raw]
+            merged_clusters = apply_merges(clusters, merge_pairs, detections_raw)
+            result["clusters"] = [
+                c.model_dump(mode="json") for c in merged_clusters
+            ]
+            logger.info(
+                "await_review node: applied %d merge(s), %d → %d cluster(s)",
+                len(merge_pairs),
+                len(clusters_raw),
+                len(merged_clusters),
+            )
+
         logger.info("await_review node: received labels for %d cluster(s)", len(labels))
-        return {"labels": labels}
+        return result
 
     return await_review_node
 

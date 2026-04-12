@@ -146,7 +146,7 @@ class TestReviewPath:
         cluster_id = state.values["clusters"][0]["cluster_id"]
 
         # Resume: assign to existing person
-        graph.invoke(Command(resume={cluster_id: "p_uncle"}), config)
+        graph.invoke(Command(resume={"merges": [], "labels": {cluster_id: "p_uncle"}}), config)
 
         rows = store.query(
             "MATCH (fd:FaceDetection {id: 'fd_2'})-[:OF_PERSON]->(p:Person) RETURN p.id"
@@ -177,7 +177,7 @@ class TestReviewPath:
         state = graph.get_state(config)
         cluster_id = state.values["clusters"][0]["cluster_id"]
 
-        graph.invoke(Command(resume={cluster_id: "new:Fatima"}), config)
+        graph.invoke(Command(resume={"merges": [], "labels": {cluster_id: "new:Fatima"}}), config)
 
         rows = store.query(
             "MATCH (fd:FaceDetection {id: 'fd_3'})-[:OF_PERSON]->(p:Person) "
@@ -221,7 +221,7 @@ class TestDiscardPath:
         state = graph.get_state(config)
         cluster_id = state.values["clusters"][0]["cluster_id"]
 
-        graph.invoke(Command(resume={cluster_id: "skip"}), config)
+        graph.invoke(Command(resume={"merges": [], "labels": {cluster_id: "skip"}}), config)
 
         # FaceDetection deleted
         assert store.query("MATCH (fd:FaceDetection {id: 'fd_4'}) RETURN fd.id") == []
@@ -262,7 +262,7 @@ class TestDiscardPath:
 
         # Resume with labels that don't mention the real cluster_id.
         # The unmentioned cluster defaults to "skip" in discard_unlabeled.
-        graph.invoke(Command(resume={"nonexistent_cluster": "p_whoever"}), config)
+        graph.invoke(Command(resume={"merges": [], "labels": {"nonexistent_cluster": "p_whoever"}}), config)
 
         assert store.query("MATCH (fd:FaceDetection {id: 'fd_5'}) RETURN fd.id") == []
 
@@ -351,7 +351,7 @@ class TestMixedBatch:
         cluster_id = state.values["clusters"][0]["cluster_id"]
 
         # Resume: create new person for face_b
-        graph.invoke(Command(resume={cluster_id: "new:Cousin Rami"}), config)
+        graph.invoke(Command(resume={"merges": [], "labels": {cluster_id: "new:Cousin Rami"}}), config)
 
         # face_a linked to Mom
         rows_a = store.query(

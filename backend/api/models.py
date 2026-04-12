@@ -70,13 +70,18 @@ class PersonUpdate(BaseModel):
 
 
 class IngestRequest(BaseModel):
-    """Resume a paused ingest session with caregiver labels."""
+    """Resume a paused ingest session with caregiver labels and optional merges."""
 
     thread_id: str
     labels: dict[str, str] = Field(
         description="Cluster labels from caregiver review. "
         "Keys are cluster_ids; values are an existing person_id, "
         "'new:<Name>' for new persons, or 'skip' to discard."
+    )
+    merges: list[list[str]] = Field(
+        default_factory=list,
+        description="Cluster merge pairs: [[surviving_id, absorbed_id], ...]. "
+        "Applied before labels are processed.",
     )
 
 

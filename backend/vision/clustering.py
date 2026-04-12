@@ -297,6 +297,177 @@ def propose_merges(
     return hints[:top_n]
 
 
+def validate_merge(
+    cluster_a: Cluster,
+    cluster_b: Cluster,
+    face_photos: dict[str, str],
+) -> str | None:
+    """Check whether two clusters can be merged without violating co-occurrence.
+
+    Two faces from the same photo cannot be the same person — if cluster_a
+    and cluster_b share any photo_id across their members, merging them
+    would violate that invariant.
+
+    Returns an error message if the merge is invalid, ``None`` if safe.
+    """
+    photos_a = {face_photos[fid] for fid in cluster_a.face_ids if fid in face_photos}
+    photos_b = {face_photos[fid] for fid in cluster_b.face_ids if fid in face_photos}
+    overlap = photos_a & photos_b
+    if overlap:
+        return (
+            f"Cannot merge {cluster_a.cluster_id} and {cluster_b.cluster_id}: "
+            f"clusters share photo(s) {overlap}"
+        )
+    return None
+
+
+def merge_cluster_pair(
+    cluster_a: Cluster,
+    cluster_b: Cluster,
+    face_embeddings: dict[str, list[float]],
+    face_thumbnails: dict[str, str],
+    face_photos: dict[str, str],
+    photo_dates: dict[str, dt.date | None] | None = None,
+    representative_count: int = 3,
+) -> Cluster:
+    """Merge two clusters into one, recomputing centroid and representatives.
+
+    The surviving cluster keeps ``cluster_a.cluster_id``. Face IDs, date
+    ranges, and representative thumbnails are recomputed from the combined
+    member set. The centroid is the L2-normalized mean of all member
+    embeddings — same math as ``_build_cluster`` but operating on the
+    pre-computed embedding lookup rather than a contiguous array.
+
+    Callers must validate co-occurrence *before* calling this function
+    (use :func:`validate_merge`).
+    """
+    combined_face_ids = cluster_a.face_ids + cluster_b.face_ids
+
+    # Recompute centroid from combined embeddings
+    embeddings = np.array(
+        [face_embeddings[fid] for fid in combined_face_ids if fid in face_embeddings],
+        dtype=np.float32,
+    )
+    norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    normalized = embeddings / norms
+    mean = normalized.mean(axis=0)
+    mean_norm = np.linalg.norm(mean)
+    centroid = mean / mean_norm if mean_norm > 0 else mean
+
+    # Pick representative thumbnails closest to the new centroid
+    distances = 1.0 - normalized @ centroid
+    closest_indices = np.argsort(distances)[:representative_count]
+    face_ids_with_embeddings = [
+        fid for fid in combined_face_ids if fid in face_embeddings
+    ]
+    representative_thumbnails = [
+        face_thumbnails.get(face_ids_with_embeddings[i], "")
+        for i in closest_indices
+        if face_ids_with_embeddings[i] in face_thumbnails
+    ]
+
+    # Merge date ranges
+    date_range: tuple[dt.date, dt.date] | None = None
+    if photo_dates:
+        member_dates = [
+            photo_dates.get(face_photos.get(fid, ""))
+            for fid in combined_face_ids
+            if photo_dates.get(face_photos.get(fid, "")) is not None
+        ]
+        if member_dates:
+            date_range = (min(member_dates), max(member_dates))
+
+    return Cluster(
+        cluster_id=cluster_a.cluster_id,
+        face_ids=combined_face_ids,
+        centroid=centroid.tolist(),
+        representative_thumbnails=representative_thumbnails,
+        date_range=date_range,
+    )
+
+
+def apply_merges(
+    clusters: list[Cluster],
+    merge_pairs: list[list[str]],
+    detections: list[dict],
+) -> list[Cluster]:
+    """Apply a list of merge operations to the cluster set.
+
+    Each merge pair is ``[surviving_id, absorbed_id]``. Transitive chains
+    are resolved: if A absorbs B, then a later pair ``[B, C]`` resolves B
+    to A and merges C into A.
+
+    Raises ``ValueError`` if any merge violates the co-occurrence constraint
+    (two faces from the same photo would end up in one cluster).
+
+    Returns the reduced cluster list with absorbed clusters removed.
+    """
+    if not merge_pairs:
+        return clusters
+
+    # Build lookup dicts from detections
+    face_embeddings: dict[str, list[float]] = {}
+    face_thumbnails: dict[str, str] = {}
+    face_photos: dict[str, str] = {}
+    photo_dates: dict[str, dt.date | None] = {}
+    for det in detections:
+        fid = det["face_id"]
+        face_embeddings[fid] = det["embedding"]
+        face_thumbnails[fid] = det.get("thumbnail_path", "")
+        face_photos[fid] = det.get("photo_id", "")
+
+    # Working dict keyed by cluster_id for fast lookup + mutation
+    cluster_map: dict[str, Cluster] = {c.cluster_id: c for c in clusters}
+    # Track where absorbed IDs ended up (for transitive resolution)
+    redirect: dict[str, str] = {}
+
+    for pair in merge_pairs:
+        surviving_id, absorbed_id = pair[0], pair[1]
+
+        # Resolve transitive redirects
+        while surviving_id in redirect:
+            surviving_id = redirect[surviving_id]
+        while absorbed_id in redirect:
+            absorbed_id = redirect[absorbed_id]
+
+        if surviving_id == absorbed_id:
+            continue  # already merged
+
+        surviving = cluster_map.get(surviving_id)
+        absorbed = cluster_map.get(absorbed_id)
+        if not surviving or not absorbed:
+            logger.warning(
+                "apply_merges: skipping unknown cluster pair (%s, %s)",
+                surviving_id,
+                absorbed_id,
+            )
+            continue
+
+        error = validate_merge(surviving, absorbed, face_photos)
+        if error:
+            raise ValueError(error)
+
+        merged = merge_cluster_pair(
+            surviving,
+            absorbed,
+            face_embeddings=face_embeddings,
+            face_thumbnails=face_thumbnails,
+            face_photos=face_photos,
+            photo_dates=photo_dates,
+        )
+        cluster_map[surviving_id] = merged
+        del cluster_map[absorbed_id]
+        redirect[absorbed_id] = surviving_id
+
+    logger.info(
+        "apply_merges: %d merge(s) applied, %d cluster(s) remaining",
+        len(merge_pairs),
+        len(cluster_map),
+    )
+    return list(cluster_map.values())
+
+
 def _has_temporal_gap(
     range_a: tuple[dt.date, dt.date] | None,
     range_b: tuple[dt.date, dt.date] | None,
