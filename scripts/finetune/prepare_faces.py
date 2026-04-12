@@ -1,9 +1,11 @@
 """Prepare face verification image pairs for Gemma 4 fine-tuning via Unsloth.
 
-Constructs three types of pairs:
-,Positive: same person at different ages (FG-NET)
-,Hard negative: family members who look alike (FIW siblings/parent-child)
-,Easy negative: unrelated people (cross-subject)
+Constructs five types of pairs:
+  Positive (cross-age): same person at different ages (FG-NET)
+  Positive (cross-pose): same person frontal vs profile (CFP-FP, CPLFW)
+  Positive (occlusion): same person with/without mask (RMFRD, MLFW)
+  Hard negative: family members who look alike (FIW siblings/parent-child)
+  Easy negative: unrelated people (cross-subject)
 
 Outputs ShareGPT-format JSONL with image paths for Unsloth VLM training.
 
@@ -27,6 +29,10 @@ from typing import Any
 FGNET_DIR = Path("data/datasets/fgnet/FGNET/images")
 FIW_DIR = Path("data/datasets/fiw/FIDs")
 FIW_RIDS_PATH = Path("data/datasets/fiw/FIW_RIDs.csv")
+CFP_FP_DIR = Path("data/datasets/cfp_fp")
+CPLFW_DIR = Path("data/datasets/cplfw")
+RMFRD_DIR = Path("data/datasets/rmfrd")
+MLFW_DIR = Path("data/datasets/mlfw")
 OUTPUT_DIR = Path("data/finetune/prepared")
 
 # ---------------------------------------------------------------------------
@@ -37,6 +43,8 @@ SEED = 42
 
 # Target pair counts
 TARGET_POSITIVE = 2500
+TARGET_POSE_POSITIVE = 1500
+TARGET_OCCLUSION_POSITIVE = 1000
 TARGET_HARD_NEG = 2000
 TARGET_EASY_NEG = 500
 
@@ -131,6 +139,123 @@ def _parse_fiw_family(family_dir: Path) -> list[tuple[Path, Path, int]]:
 
 
 # ===================================================================
+# CFP-FP loader — celebrities in frontal-profile
+# ===================================================================
+
+
+def _parse_cfp_fp() -> dict[str, dict[str, list[Path]]]:
+    """Parse CFP-FP images into {identity_id: {"frontal": [...], "profile": [...]}}.
+
+    Handles common layout: cfp_fp/Data/Images/{id}/frontal/*.jpg + profile/*.jpg
+    or cfp_fp/cfp-dataset/Data/Images/...
+    """
+    # Find the Images directory — may be nested under cfp-dataset/
+    candidates = [
+        CFP_FP_DIR / "Data" / "Images",
+        CFP_FP_DIR / "cfp-dataset" / "Data" / "Images",
+    ]
+    images_dir = next((d for d in candidates if d.exists()), None)
+    if images_dir is None:
+        raise FileNotFoundError(
+            f"CFP-FP images not found. Expected at {candidates[0]} or {candidates[1]}"
+        )
+
+    identities: dict[str, dict[str, list[Path]]] = {}
+    for identity_dir in sorted(images_dir.iterdir()):
+        if not identity_dir.is_dir():
+            continue
+        identity_id = identity_dir.name
+        frontal_dir = identity_dir / "frontal"
+        profile_dir = identity_dir / "profile"
+        frontals = sorted(frontal_dir.glob("*.jpg")) if frontal_dir.exists() else []
+        profiles = sorted(profile_dir.glob("*.jpg")) if profile_dir.exists() else []
+        if frontals and profiles:
+            identities[identity_id] = {"frontal": frontals, "profile": profiles}
+
+    return identities
+
+
+# ===================================================================
+# LFW-protocol pair list parser (shared by CPLFW + MLFW)
+# ===================================================================
+
+
+def _parse_lfw_pairs(
+    pairs_txt: Path, images_dir: Path,
+) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]]]:
+    """Parse an LFW-protocol pairs.txt file.
+
+    Returns (positive_pairs, negative_pairs) as lists of (img1, img2) tuples.
+
+    LFW pair format:
+      Positive: name\tidx1\tidx2
+      Negative: name1\tidx1\tname2\tidx2
+    """
+    positives: list[tuple[Path, Path]] = []
+    negatives: list[tuple[Path, Path]] = []
+
+    def _resolve(name: str, idx: int) -> Path:
+        return images_dir / name / f"{name}_{idx:04d}.jpg"
+
+    with pairs_txt.open() as f:
+        lines = [line.strip() for line in f if line.strip()]
+
+    for line in lines:
+        parts = line.split("\t")
+        if len(parts) == 3:
+            # Positive: name idx1 idx2
+            name, idx1, idx2 = parts
+            img1 = _resolve(name, int(idx1))
+            img2 = _resolve(name, int(idx2))
+            if img1.exists() and img2.exists():
+                positives.append((img1, img2))
+        elif len(parts) == 4:
+            # Negative: name1 idx1 name2 idx2
+            name1, idx1, name2, idx2 = parts
+            img1 = _resolve(name1, int(idx1))
+            img2 = _resolve(name2, int(idx2))
+            if img1.exists() and img2.exists():
+                negatives.append((img1, img2))
+        # Skip header lines (e.g. fold count)
+
+    return positives, negatives
+
+
+# ===================================================================
+# RMFRD loader — real-world masked face recognition
+# ===================================================================
+
+
+def _parse_rmfrd() -> dict[str, dict[str, list[Path]]]:
+    """Parse RMFRD into {identity: {"masked": [...], "unmasked": [...]}}.
+
+    Expected layout:
+      rmfrd/AFDB_masked_face_dataset/{identity}/*.jpg
+      rmfrd/AFDB_face_dataset/{identity}/*.jpg
+    """
+    masked_root = RMFRD_DIR / "AFDB_masked_face_dataset"
+    unmasked_root = RMFRD_DIR / "AFDB_face_dataset"
+
+    if not masked_root.exists():
+        raise FileNotFoundError(f"RMFRD masked dir not found: {masked_root}")
+    if not unmasked_root.exists():
+        raise FileNotFoundError(f"RMFRD unmasked dir not found: {unmasked_root}")
+
+    masked_ids = {d.name for d in masked_root.iterdir() if d.is_dir()}
+    unmasked_ids = {d.name for d in unmasked_root.iterdir() if d.is_dir()}
+    shared_ids = sorted(masked_ids & unmasked_ids)
+
+    identities: dict[str, dict[str, list[Path]]] = {}
+    for identity in shared_ids:
+        masked = sorted((masked_root / identity).glob("*.jpg"))
+        unmasked = sorted((unmasked_root / identity).glob("*.jpg"))
+        if masked and unmasked:
+            identities[identity] = {"masked": masked, "unmasked": unmasked}
+
+    return identities
+
+
+# ===================================================================
 # Pair construction
 # ===================================================================
 
@@ -208,6 +333,84 @@ def build_easy_negatives(rng: random.Random) -> list[ImagePair]:
     return selected
 
 
+def build_pose_positives(rng: random.Random) -> list[ImagePair]:
+    """Same person, frontal vs profile from CFP-FP and CPLFW."""
+    pairs: list[ImagePair] = []
+
+    # CFP-FP: pair frontal with profile for each identity
+    cfp = _parse_cfp_fp()
+    for identity_id, images in cfp.items():
+        for frontal in images["frontal"]:
+            for profile in images["profile"]:
+                desc = f"Same person (CFP-FP id {identity_id}), frontal vs profile"
+                pairs.append((frontal, profile, True, desc))
+
+    rng.shuffle(pairs)
+    cfp_count = len(pairs)
+
+    # CPLFW: positive pairs from LFW-protocol pairs file
+    cplfw_pairs_txt = CPLFW_DIR / "pairs_CPLFW.txt"
+    cplfw_images = CPLFW_DIR / "aligned"
+    # Try alternative layout
+    if not cplfw_images.exists():
+        cplfw_images = CPLFW_DIR / "lfw"
+    if not cplfw_images.exists():
+        cplfw_images = CPLFW_DIR
+
+    positives, _negatives = _parse_lfw_pairs(cplfw_pairs_txt, cplfw_images)
+    for img1, img2 in positives:
+        person_name = img1.parent.name
+        desc = f"Same person ({person_name}), cross-pose (CPLFW)"
+        pairs.append((img1, img2, True, desc))
+
+    rng.shuffle(pairs)
+    selected = pairs[:TARGET_POSE_POSITIVE]
+    print(
+        f"  Pose positives: {cfp_count} CFP-FP + {len(positives)} CPLFW = "
+        f"{len(pairs)} available, selected {len(selected)}"
+    )
+    return selected
+
+
+def build_occlusion_positives(rng: random.Random) -> list[ImagePair]:
+    """Same person, with/without mask from RMFRD and MLFW."""
+    pairs: list[ImagePair] = []
+
+    # RMFRD: pair masked with unmasked for same identity
+    rmfrd = _parse_rmfrd()
+    for identity, images in rmfrd.items():
+        for masked in images["masked"]:
+            # Pick one unmasked per masked to avoid combinatorial explosion
+            unmasked = rng.choice(images["unmasked"])
+            desc = f"Same person ({identity}), masked vs unmasked (RMFRD)"
+            pairs.append((masked, unmasked, True, desc))
+
+    rng.shuffle(pairs)
+    rmfrd_count = len(pairs)
+
+    # MLFW: positive pairs from LFW-protocol pairs file
+    mlfw_pairs_txt = MLFW_DIR / "pairs_MLFW.txt"
+    mlfw_images = MLFW_DIR / "aligned"
+    if not mlfw_images.exists():
+        mlfw_images = MLFW_DIR / "lfw"
+    if not mlfw_images.exists():
+        mlfw_images = MLFW_DIR
+
+    positives, _negatives = _parse_lfw_pairs(mlfw_pairs_txt, mlfw_images)
+    for img1, img2 in positives:
+        person_name = img1.parent.name
+        desc = f"Same person ({person_name}), masked (MLFW)"
+        pairs.append((img1, img2, True, desc))
+
+    rng.shuffle(pairs)
+    selected = pairs[:TARGET_OCCLUSION_POSITIVE]
+    print(
+        f"  Occlusion positives: {rmfrd_count} RMFRD + {len(positives)} MLFW = "
+        f"{len(pairs)} available, selected {len(selected)}"
+    )
+    return selected
+
+
 # ===================================================================
 # Format as ShareGPT with image references
 # ===================================================================
@@ -224,13 +427,35 @@ NEGATIVE_RESPONSES = [
     "No, I don't think these are the same person. The similarities you might notice are likely genetic family traits, but the underlying facial geometry is different.",
 ]
 
+POSE_POSITIVE_RESPONSES = [
+    "Yes, these appear to be the same person photographed from different angles. The ear shape, jaw line curvature, and hairline pattern are consistent between the frontal and profile views.",
+    "Yes, I believe this is the same person. The nose bridge profile, brow ridge, and chin projection match between the two angles despite the significant pose difference.",
+    "Yes, despite one being a side view, the underlying facial structure matches: the forehead slope, nose shape, and jaw angle are consistent across both photos.",
+]
+
+OCCLUSION_POSITIVE_RESPONSES = [
+    "Yes, despite the face covering, the visible features match: the eye shape, brow ridge, and forehead structure are consistent between the masked and unmasked photos.",
+    "Yes, these appear to be the same person. The periocular region (eye shape, eyebrow pattern, and upper nose bridge) is a strong match despite the mask obscuring the lower face.",
+    "Yes, I believe this is the same person. Even with partial occlusion, the visible facial geometry — particularly the eye spacing, brow structure, and forehead — is consistent.",
+]
+
+
+def _pick_response(same_person: bool, description: str, rng: random.Random) -> str:
+    """Select a response template based on pair type."""
+    if not same_person:
+        return rng.choice(NEGATIVE_RESPONSES)
+    if "frontal vs profile" in description or "cross-pose" in description:
+        return rng.choice(POSE_POSITIVE_RESPONSES)
+    if "masked" in description:
+        return rng.choice(OCCLUSION_POSITIVE_RESPONSES)
+    return rng.choice(POSITIVE_RESPONSES)
+
 
 def format_pair(pair: ImagePair, rng: random.Random) -> dict[str, Any]:
     """Convert an image pair to ShareGPT format with image references."""
     img1, img2, same_person, _desc = pair
 
-    responses = POSITIVE_RESPONSES if same_person else NEGATIVE_RESPONSES
-    response = rng.choice(responses)
+    response = _pick_response(same_person, _desc, rng)
 
     return {
         "conversations": [
@@ -262,10 +487,12 @@ def prepare() -> None:
 
     print("Building image pairs...")
     positives = build_positive_pairs(rng)
+    pose_positives = build_pose_positives(rng)
+    occlusion_positives = build_occlusion_positives(rng)
     hard_negs = build_hard_negatives(rng)
     easy_negs = build_easy_negatives(rng)
 
-    all_pairs = positives + hard_negs + easy_negs
+    all_pairs = positives + pose_positives + occlusion_positives + hard_negs + easy_negs
     formatted = [format_pair(p, rng) for p in all_pairs]
     rng.shuffle(formatted)
 
