@@ -31,6 +31,14 @@ Alzheimer's care app using a Knowledge Graph of people through time + Gemma 4 mu
 
 See `backend/CLAUDE.md` and `frontend/CLAUDE.md` for stack-specific conventions.
 
+## Git workflow
+
+- **Feature branches** — never push directly to `master`. Create a branch per feature/task
+- **Branch naming:** `feature/`, `fix/`, `chore/` prefix (e.g. `feature/patient-ui`, `fix/embed-crash`, `chore/update-deps`)
+- **Pull requests** — open a PR to `master`, get a review before merging
+- **Commit messages** — concise, focus on "why" not "what". Update TODO.md + docs in the same commit
+- **Don't force push** to shared branches (master)
+
 ## Progress Tracking
 
 - **Always update `TODO.md` after completing work** — check off finished items, add new items as they emerge, update details if scope changed
