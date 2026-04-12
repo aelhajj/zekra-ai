@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.models.graph import ReminderCreate
+
 # --- Chat ---
 
 
@@ -225,3 +227,36 @@ class PendingDose(BaseModel):
     dosage: str
     times: list[str]
     notes: str | None = None
+
+
+# --- Reminder ---
+
+
+class ReminderCreateRequest(ReminderCreate):
+    """Request body for POST /reminders — extends ReminderCreate with edge targets."""
+
+    event_id: str | None = Field(default=None, description="If set, create FOR_EVENT edge")
+    med_schedule_id: str | None = Field(
+        default=None, description="If set, create FOR_MEDICATION edge"
+    )
+
+
+# --- Relationships ---
+
+
+class RelationshipUpsert(BaseModel):
+    """Set or update a RELATED_TO edge between two People."""
+
+    relation_type: str = Field(
+        min_length=1,
+        max_length=100,
+        description="e.g. 'sister', 'son', 'doctor', 'neighbor'",
+    )
+
+
+class RelationshipRead(BaseModel):
+    """Flattened view of a RELATED_TO edge."""
+
+    person_a_id: str
+    person_b_id: str
+    relation_type: str

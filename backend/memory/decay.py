@@ -1,4 +1,4 @@
-"""Passive decay logic for memory entries.
+"""Passive decay logic for notes.
 
 Freshness is evaluated at query time — nothing is deleted.
 """
@@ -16,7 +16,7 @@ _THRESHOLDS: dict[DecayCategory, tuple[dt.timedelta, dt.timedelta]] = {
 
 
 def freshness_tier(observed_at: dt.datetime, category: DecayCategory) -> FreshnessTier:
-    """Determine how confidently the agent should present a memory entry."""
+    """Determine how confidently the agent should present a note."""
     if category in (DecayCategory.PERMANENT, DecayCategory.EVENT):
         return FreshnessTier.FRESH
 
