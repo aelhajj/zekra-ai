@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CheckCircle, Loader2 } from 'lucide-react'
+import { CheckCircle, GitMerge, Loader2, X } from 'lucide-react'
 
 import type { Cluster, FaceCandidate, Person, ReviewPayload } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -56,6 +56,9 @@ export function ReviewPanel({
 
   // Merge tracking: [surviving_id, absorbed_id] pairs
   const [merges, setMerges] = useState<[string, string][]>([])
+
+  // Manual merge selection: cluster IDs the caregiver has clicked to merge
+  const [selected, setSelected] = useState<Set<string>>(new Set())
 
   // Build redirect map from merges for fast lookups
   const redirect = useMemo(() => {
@@ -174,6 +177,28 @@ export function ReviewPanel({
     )
   }
 
+  const handleToggleSelect = (clusterId: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(clusterId)) {
+        next.delete(clusterId)
+      } else {
+        next.add(clusterId)
+      }
+      return next
+    })
+  }
+
+  const handleMergeSelected = () => {
+    const ids = Array.from(selected)
+    if (ids.length < 2) return
+    const [surviving, ...rest] = ids
+    for (const absorbed of rest) {
+      handleMerge(surviving, absorbed)
+    }
+    setSelected(new Set())
+  }
+
   // Count labeled display clusters
   const labeledCount = displayClusters.filter(
     (dc) => labels[dc.cluster_id] && labels[dc.cluster_id] !== '',
@@ -254,6 +279,27 @@ export function ReviewPanel({
         </div>
       )}
 
+      {/* Manual merge toolbar */}
+      {selected.size >= 2 && (
+        <div className="sticky top-0 z-10 flex items-center gap-3 rounded-lg border bg-background/95 px-4 py-2.5 shadow-sm backdrop-blur">
+          <GitMerge className="h-4 w-4 text-primary" />
+          <span className="text-sm font-medium">
+            {selected.size} clusters selected
+          </span>
+          <Button size="sm" onClick={handleMergeSelected}>
+            Merge selected
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setSelected(new Set())}
+          >
+            <X className="mr-1 h-3.5 w-3.5" />
+            Cancel
+          </Button>
+        </div>
+      )}
+
       {/* Cluster cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {displayClusters.map((dc) => (
@@ -270,6 +316,8 @@ export function ReviewPanel({
                 ? () => handleUnmerge(dc.cluster_id)
                 : undefined
             }
+            selected={selected.has(dc.cluster_id)}
+            onToggleSelect={() => handleToggleSelect(dc.cluster_id)}
           />
         ))}
       </div>
