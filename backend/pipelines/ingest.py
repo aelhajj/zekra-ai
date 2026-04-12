@@ -371,18 +371,14 @@ def _make_group_node(store: GraphStore):
             logger.info("group node: no pending faces, skipping clustering")
             return {"clusters": []}
 
-        photo_dates = _fetch_photo_dates(
-            store, {detection.photo_id for detection in pending}
-        )
+        photo_dates = _fetch_photo_dates(store, {detection.photo_id for detection in pending})
 
         clusters = dbscan_with_co_occurrence(
             detections=pending,
             photo_dates=photo_dates,
         )
 
-        logger.info(
-            "group node: %d pending face(s) → %d cluster(s)", len(pending), len(clusters)
-        )
+        logger.info("group node: %d pending face(s) → %d cluster(s)", len(pending), len(clusters))
         return {"clusters": [cluster.model_dump(mode="json") for cluster in clusters]}
 
     return group_node
@@ -413,9 +409,7 @@ def _make_suggest_node():
         clusters = [Cluster.model_validate(c) for c in clusters_raw]
         hints = propose_merges(clusters)
 
-        logger.info(
-            "suggest node: %d cluster(s) → %d merge hint(s)", len(clusters), len(hints)
-        )
+        logger.info("suggest node: %d cluster(s) → %d merge hint(s)", len(clusters), len(hints))
         return {"merge_hints": [hint.model_dump(mode="json") for hint in hints]}
 
     return suggest_node
@@ -489,9 +483,7 @@ def _make_await_review_node():
         if merge_pairs:
             clusters = [Cluster.model_validate(c) for c in clusters_raw]
             merged_clusters = apply_merges(clusters, merge_pairs, detections_raw)
-            result["clusters"] = [
-                c.model_dump(mode="json") for c in merged_clusters
-            ]
+            result["clusters"] = [c.model_dump(mode="json") for c in merged_clusters]
             logger.info(
                 "await_review node: applied %d merge(s), %d → %d cluster(s)",
                 len(merge_pairs),
@@ -528,9 +520,7 @@ def _make_apply_labels_node(store: GraphStore):
         labels = state.get("labels", {})
         clusters_raw = state.get("clusters", [])
 
-        cluster_faces: dict[str, list[str]] = {
-            c["cluster_id"]: c["face_ids"] for c in clusters_raw
-        }
+        cluster_faces: dict[str, list[str]] = {c["cluster_id"]: c["face_ids"] for c in clusters_raw}
 
         applied = 0
         for cluster_id, label in labels.items():
@@ -539,9 +529,7 @@ def _make_apply_labels_node(store: GraphStore):
 
             face_ids = cluster_faces.get(cluster_id, [])
             if not face_ids:
-                logger.warning(
-                    "apply_labels: cluster %s not found in state", cluster_id
-                )
+                logger.warning("apply_labels: cluster %s not found in state", cluster_id)
                 continue
 
             if label.startswith("new:"):
@@ -551,9 +539,7 @@ def _make_apply_labels_node(store: GraphStore):
                     "Person",
                     Person(id=person_id, name=person_name, relationship="unknown"),
                 )
-                logger.info(
-                    "apply_labels: created Person %s (%s)", person_id, person_name
-                )
+                logger.info("apply_labels: created Person %s (%s)", person_id, person_name)
             else:
                 person_id = label
 

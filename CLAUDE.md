@@ -12,6 +12,7 @@ Alzheimer's care app using a Knowledge Graph of people through time + Gemma 4 mu
 - **Run frontend only:** `make dev-frontend`
 - **Setup DB:** `make setup-db`
 - **Reset DB:** `make reset-db`
+- **Format code:** `make format`
 - **Lint + typecheck:** `make check`
 - **Run tests:** `make test`
 - **Local LLM prerequisite:** `ollama pull gemma4:e2b && ollama pull embeddinggemma`

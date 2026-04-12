@@ -27,6 +27,7 @@ def from_chat_messages(messages: list[ChatMessage]) -> list[BaseMessage]:
     """Convert AI SDK v4 messages to LangChain message objects."""
     return [_ROLE_MAP[m.role](content=m.text) for m in messages]
 
+
 # Approximate token budget for conversation history (excludes system prompt).
 MAX_CONTEXT_TOKENS = 8000
 

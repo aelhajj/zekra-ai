@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend.api.dependencies import get_store
-from backend.api.models import PhotoDetailResponse, PhotoUpdate, FaceInPhoto
+from backend.api.models import FaceInPhoto, PhotoDetailResponse, PhotoUpdate
 from backend.graph.store import GraphStore
 
 router = APIRouter(prefix="/photos", tags=["photos"])

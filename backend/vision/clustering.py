@@ -358,9 +358,7 @@ def merge_cluster_pair(
     # Pick representative thumbnails closest to the new centroid
     distances = 1.0 - normalized @ centroid
     closest_indices = np.argsort(distances)[:representative_count]
-    face_ids_with_embeddings = [
-        fid for fid in combined_face_ids if fid in face_embeddings
-    ]
+    face_ids_with_embeddings = [fid for fid in combined_face_ids if fid in face_embeddings]
     representative_thumbnails = [
         face_thumbnails.get(face_ids_with_embeddings[i], "")
         for i in closest_indices

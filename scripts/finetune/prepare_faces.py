@@ -181,7 +181,8 @@ def _parse_cfp_fp() -> dict[str, dict[str, list[Path]]]:
 
 
 def _parse_lfw_pairs(
-    pairs_txt: Path, images_dir: Path,
+    pairs_txt: Path,
+    images_dir: Path,
 ) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]]]:
     """Parse an LFW-protocol pairs.txt file.
 

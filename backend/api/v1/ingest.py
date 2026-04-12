@@ -159,16 +159,12 @@ async def resume_ingest(
     if not session:
         raise HTTPException(404, f"No ingest session with thread_id={req.thread_id}")
     if session.status != "awaiting_review":
-        raise HTTPException(
-            409, f"Session is '{session.status}', not 'awaiting_review'"
-        )
+        raise HTTPException(409, f"Session is '{session.status}', not 'awaiting_review'")
 
     config = {"configurable": {"thread_id": req.thread_id}}
 
     try:
-        graph.invoke(
-            Command(resume={"merges": req.merges, "labels": req.labels}), config
-        )
+        graph.invoke(Command(resume={"merges": req.merges, "labels": req.labels}), config)
     except Exception as exc:
         mark_session_failed(req.thread_id, error=str(exc))
         logger.exception("Ingest resume failed for thread %s", req.thread_id)

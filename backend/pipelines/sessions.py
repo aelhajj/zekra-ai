@@ -352,9 +352,7 @@ def _lookup_person_name(person_id: str, store: object) -> str | None:
     return rows[0]["name"] if rows else None
 
 
-def _aggregate_candidates(
-    face_ids: list[str], matches: dict[str, list[dict]]
-) -> list[dict]:
+def _aggregate_candidates(face_ids: list[str], matches: dict[str, list[dict]]) -> list[dict]:
     """Aggregate best candidates across all faces in a cluster."""
     seen: dict[str, dict] = {}
     for fid in face_ids:
