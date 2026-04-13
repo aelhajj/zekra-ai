@@ -1,14 +1,29 @@
 """FastAPI application factory."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.api.dependencies import get_langfuse_handler
 from backend.api.errors import register_error_handlers
 from backend.api.v1 import router as v1_router
 from backend.config import settings
 from backend.logging import logger
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Graceful shutdown — flush Langfuse so pending spans survive uvicorn exit."""
+    yield
+    if get_langfuse_handler() is not None:
+        from langfuse import get_client
+
+        logger.info("Flushing Langfuse spans before shutdown")
+        get_client().flush()
 
 
 def create_app() -> FastAPI:
@@ -16,6 +31,7 @@ def create_app() -> FastAPI:
         title="Zekra — Alzheimer's Memory Care",
         description="Knowledge Graph of people through time with Gemma 4 multimodal",
         version="0.1.0",
+        lifespan=lifespan,
     )
 
     app.add_middleware(

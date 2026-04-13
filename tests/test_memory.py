@@ -5,8 +5,12 @@ import datetime as dt
 from backend.graph.store import GraphStore
 from backend.memory.decay import freshness_tier, recall_score
 from backend.memory.recall import recall_topic
-from backend.memory.store import store_observation
-from backend.models.graph import DecayCategory, FreshnessTier
+from backend.memory.store import create_note
+from backend.models.graph import DecayCategory, FreshnessTier, NoteCreate
+
+
+def _note(topic: str, content: str, **extra) -> NoteCreate:
+    return NoteCreate(topic=topic, content=content, **extra)
 
 
 class TestDecay:
@@ -65,16 +69,16 @@ class TestRecallScore:
 
 class TestStoreAndRecall:
     def test_store_creates_entry(self, store: GraphStore):
-        entry_id = store_observation(store, "keys_location", "on the counter")
-        assert entry_id.startswith("me-")
-        rows = store.query("MATCH (m:MemoryEntry) RETURN m.id, m.topic, m.content")
+        note = create_note(store, _note("keys_location", "on the counter"))
+        assert note.id.startswith("note_")
+        rows = store.query("MATCH (n:Note) RETURN n.id, n.topic, n.content")
         assert len(rows) == 1
 
     def test_store_multiple_same_topic(self, store: GraphStore):
-        store_observation(store, "keys_location", "on the counter")
-        store_observation(store, "keys_location", "on the table")
-        store_observation(store, "keys_location", "on the counter")
-        rows = store.query("MATCH (m:MemoryEntry) RETURN m.id")
+        create_note(store, _note("keys_location", "on the counter"))
+        create_note(store, _note("keys_location", "on the table"))
+        create_note(store, _note("keys_location", "on the counter"))
+        rows = store.query("MATCH (n:Note) RETURN n.id")
         assert len(rows) == 3
 
     def test_recall_empty(self, store: GraphStore):
@@ -82,7 +86,7 @@ class TestStoreAndRecall:
         assert results == []
 
     def test_recall_single_entry(self, store: GraphStore):
-        store_observation(store, "keys_location", "on the counter")
+        create_note(store, _note("keys_location", "on the counter"))
         results = recall_topic(store, "keys_location")
         assert len(results) == 1
         assert results[0].content == "on the counter"
@@ -90,10 +94,10 @@ class TestStoreAndRecall:
         assert results[0].count == 1
 
     def test_recall_frequency_ranking(self, store: GraphStore):
-        store_observation(store, "keys_location", "on the counter")
-        store_observation(store, "keys_location", "on the table")
-        store_observation(store, "keys_location", "on the counter")
-        store_observation(store, "keys_location", "on the counter")
+        create_note(store, _note("keys_location", "on the counter"))
+        create_note(store, _note("keys_location", "on the table"))
+        create_note(store, _note("keys_location", "on the counter"))
+        create_note(store, _note("keys_location", "on the counter"))
 
         results = recall_topic(store, "keys_location")
         assert len(results) == 2
@@ -105,19 +109,27 @@ class TestStoreAndRecall:
         assert results[1].count == 1
 
     def test_recall_expired_event_filtered(self, store: GraphStore):
-        store_observation(
-            store, "appointment", "dentist at 3pm",
-            category=DecayCategory.EVENT,
-            event_expires=dt.datetime.now() - dt.timedelta(days=1),
+        create_note(
+            store,
+            _note(
+                "appointment",
+                "dentist at 3pm",
+                category=DecayCategory.EVENT,
+                event_expires=dt.datetime.now() - dt.timedelta(days=1),
+            ),
         )
         results = recall_topic(store, "appointment")
         assert results == []
 
     def test_recall_active_event_not_filtered(self, store: GraphStore):
-        store_observation(
-            store, "appointment", "dentist at 3pm",
-            category=DecayCategory.EVENT,
-            event_expires=dt.datetime.now() + dt.timedelta(days=1),
+        create_note(
+            store,
+            _note(
+                "appointment",
+                "dentist at 3pm",
+                category=DecayCategory.EVENT,
+                event_expires=dt.datetime.now() + dt.timedelta(days=1),
+            ),
         )
         results = recall_topic(store, "appointment")
         assert len(results) == 1

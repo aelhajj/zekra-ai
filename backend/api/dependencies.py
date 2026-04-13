@@ -3,6 +3,7 @@
 from functools import lru_cache
 
 import kuzu
+from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.graph.state import CompiledStateGraph
 
 from backend.agent.graph import create_agent
@@ -61,6 +62,37 @@ def get_embedding_client() -> EmbeddingClient:
 @lru_cache
 def get_face_embedder() -> FaceEmbedder:
     return FaceEmbedder()
+
+
+@lru_cache
+def get_langfuse_handler() -> BaseCallbackHandler | None:
+    """Return a Langfuse CallbackHandler if keys are configured, else None.
+
+    Initializes the Langfuse SDK once on first call. Passing the handler via
+    `config={"callbacks": [handler]}` to any LangChain/LangGraph invocation
+    streams the full trace (prompts, tool calls, responses, errors) to
+    Langfuse Cloud. Keys absent → tracing silently disabled.
+
+    `flush_interval=1` makes the background OTEL exporter upload spans every
+    second so traces appear near-immediately in dev without any per-request
+    blocking flush. Graceful shutdown is handled by the lifespan hook in
+    `backend/api/app.py`.
+    """
+    if not settings.langfuse_public_key or not settings.langfuse_secret_key:
+        logger.info("Langfuse keys not set — tracing disabled")
+        return None
+
+    from langfuse import Langfuse
+    from langfuse.langchain import CallbackHandler
+
+    Langfuse(
+        public_key=settings.langfuse_public_key,
+        secret_key=settings.langfuse_secret_key,
+        host=settings.langfuse_base_url,
+        flush_interval=1,
+    )
+    logger.info("Langfuse tracing enabled: %s", settings.langfuse_base_url)
+    return CallbackHandler()
 
 
 @lru_cache

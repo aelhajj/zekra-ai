@@ -17,7 +17,7 @@ from backend.models.graph import (
     MedLog,
     MedSchedule,
     Memory,
-    MemoryEntry,
+    Note,
     Person,
     Photo,
     Reminder,
@@ -80,14 +80,18 @@ class NodeTable:
 
 @dataclass(frozen=True)
 class RelTable:
-    """A relationship table."""
+    """A relationship table, optionally with edge properties."""
 
     name: str
     source: str
     target: str
+    extra_columns: tuple[tuple[str, str], ...] = ()
 
     def ddl(self) -> str:
-        return f"CREATE REL TABLE IF NOT EXISTS {self.name}(FROM {self.source} TO {self.target})"
+        parts = [f"FROM {self.source} TO {self.target}"]
+        for col_name, col_type in self.extra_columns:
+            parts.append(f"{col_name} {col_type}")
+        return f"CREATE REL TABLE IF NOT EXISTS {self.name}({', '.join(parts)})"
 
 
 # --- Registry ---
@@ -103,7 +107,7 @@ FACE_DETECTION = NodeTable(
 MEMORY = NodeTable("Memory", Memory, drop_fields=("people_ids",))
 EVENT = NodeTable("Event", Event, drop_fields=("person_id",))
 REMINDER = NodeTable("Reminder", Reminder)
-MEMORY_ENTRY = NodeTable("MemoryEntry", MemoryEntry)
+NOTE = NodeTable("Note", Note)
 MED_SCHEDULE = NodeTable("MedSchedule", MedSchedule)
 MED_LOG = NodeTable("MedLog", MedLog)
 
@@ -114,18 +118,22 @@ NODE_TABLES = [
     MEMORY,
     EVENT,
     REMINDER,
-    MEMORY_ENTRY,
+    NOTE,
     MED_SCHEDULE,
     MED_LOG,
 ]
 
-RELATED_TO = RelTable("RELATED_TO", "Person", "Person")
+RELATED_TO = RelTable(
+    "RELATED_TO", "Person", "Person", extra_columns=(("relation_type", "STRING"),)
+)
 HAS_FACE = RelTable("HAS_FACE", "Photo", "FaceDetection")
 OF_PERSON = RelTable("OF_PERSON", "FaceDetection", "Person")
 HAS_MEMORY = RelTable("HAS_MEMORY", "Person", "Memory")
 SHARED_MEMORY = RelTable("SHARED_MEMORY", "Memory", "Person")
 HAS_EVENT = RelTable("HAS_EVENT", "Person", "Event")
 REMINDER_FOR = RelTable("REMINDER_FOR", "Reminder", "Person")
+FOR_EVENT = RelTable("FOR_EVENT", "Reminder", "Event")
+FOR_MEDICATION = RelTable("FOR_MEDICATION", "Reminder", "MedSchedule")
 MED_LOG_FOR = RelTable("MED_LOG_FOR", "MedLog", "MedSchedule")
 
 REL_TABLES = [
@@ -136,6 +144,8 @@ REL_TABLES = [
     SHARED_MEMORY,
     HAS_EVENT,
     REMINDER_FOR,
+    FOR_EVENT,
+    FOR_MEDICATION,
     MED_LOG_FOR,
 ]
 

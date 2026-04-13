@@ -1,4 +1,4 @@
-"""Recall observations by topic with frequency-weighted recency ranking."""
+"""Recall notes by topic with frequency-weighted recency ranking."""
 
 import datetime as dt
 from dataclasses import dataclass
@@ -21,17 +21,17 @@ class RecallResult:
 
 
 def recall_topic(store: GraphStore, topic: str) -> list[RecallResult]:
-    """Search memory entries by topic, return frequency-ranked results.
+    """Search notes by topic, return frequency-ranked results.
 
-    Groups entries by content, counts occurrences, and ranks by
-    score = count * recency_factor. The most recent entry is marked
+    Groups notes by content, counts occurrences, and ranks by
+    score = count * recency_factor. The most recent note is marked
     as current; the rest are alternatives sorted by score.
     """
     rows = store.query(
-        "MATCH (m:MemoryEntry) "
-        "WHERE m.topic CONTAINS $topic "
-        "RETURN m.content, m.category, m.observed_at, m.event_expires "
-        "ORDER BY m.observed_at DESC",
+        "MATCH (n:Note) "
+        "WHERE n.topic CONTAINS $topic "
+        "RETURN n.content, n.category, n.observed_at, n.event_expires "
+        "ORDER BY n.observed_at DESC",
         params={"topic": topic},
     )
     if not rows:

@@ -49,36 +49,58 @@
 
 ## Phase 6: Chat improvements
 - [x] Wire up `/chat/stream` (SSE) — `Chat.tsx` uses `useChat` + `TextStreamChatTransport` @amanie
+- [x] Langfuse tracing — full agent traces (prompts, tool calls, decisions, timing) via `CallbackHandler` on both chat endpoints. Enables debugging small-model tool-call failures. See [docs/decisions.md](docs/decisions.md#2026-04-12-langfuse-for-agent-observability) @amanie
+- [ ] Investigate why Gemma 4 E2B skips the `note` tool on declarative observations (e.g. "I put my keys on the counter") — diagnose via Langfuse traces once populated. Options: dedicated extraction node, stronger system prompt examples, or Gemma fine-tune signal @amanie
+- [ ] Self-host Langfuse (docker compose) before any real patient data flows — cloud tier ok for hackathon synthetic data only @amanie
 - [ ] Image upload + camera capture — identify people directly from chat @TBD
 - [ ] Conversation history — browse past chats, view older identified photos @TBD
 
-## Phase 7.1: Memory & Reminders API
-> Agent tools (`note`, `lookup`, `check_meds`, `today_summary`) + med endpoints exist. Missing: REST CRUD for memories/events/reminders/relationships.
-- [ ] CRUD endpoints for memories (create, list by person, delete) @TBD
-- [ ] CRUD endpoints for events (create, list upcoming, delete) @TBD
-- [ ] CRUD endpoints for reminders (create, list by category, delete) @TBD
-- [ ] Person relationship management — set/edit/remove `RELATED_TO` edges (schema exists) @TBD
+## Phase 7: Domain API — Memory / Note / Reminder / Event @amanie
+> REST CRUD for the four top-level concepts + Relationships. Naming and relationships defined in [docs/domain-model.md](docs/domain-model.md) — read first. Step-by-step breakdown lives in a separate plan.
+- [x] Rename + restructure graph models (`MemoryEntry` → `Note`; `Reminder` gains `trigger_at` / `recurrence` / `done`; new `FOR_EVENT` and `FOR_MEDICATION` edges)
+- [x] Memories CRUD — nostalgic souvenirs, caregiver-authored
+- [x] Notes CRUD — reactive lookup layer (`note` agent tool writes via same store method)
+- [x] Reminders CRUD — proactive surfacing; can link to Event or MedSchedule via edge, or stand alone
+- [x] Events CRUD — scheduled attended things
+- [x] Relationships — `RELATED_TO` edges between People (now with `relation_type` property)
+- [x] Wire-up in `backend/api/v1/__init__.py`, tests for each bucket, refactor `today_summary` to single-query `Reminder` joins
 
-## Phase 7.2: Memory & Reminders UI
-> Depends on 7.1 API endpoints.
-- [ ] Today's summary view — pending meds, upcoming events, active reminders on app open @TBD
-- [ ] Medication tracker — schedule display, dose confirmation button, status (taken/pending/missed) @TBD
-- [ ] Memories feed — recent observations stored by agent ("keys on the counter", "Sara visited") @TBD
+## Phase 7.5: Background jobs — APScheduler @amanie
+> Standalone scheduler step. `AsyncIOScheduler` runs inside the FastAPI process via `lifespan`, persists jobs to `packs/checkpoints.sqlite` so missed fires recover across restarts. PWA-only / Phase 11 offline modes won't have this (no Python process) — materialization logic has to move into Dart there. Full breakdown to live in a separate plan doc.
+- [ ] Add `apscheduler` to `pyproject.toml`, wire `AsyncIOScheduler` into a FastAPI `lifespan` hook
+- [ ] Job: materialize Reminders from active `MedSchedule` dose times (daily, creates `FOR_MEDICATION`-linked Reminders for the next 24h)
+- [ ] Job: prune stale `Note` rows per `DecayCategory` (volatile >24h, slow_decay >7d — delete, don't just mark)
+- [ ] Tests: inject a fake clock, assert the materialize-from-MedSchedule job produces the expected Reminders
+
+## Typed Frontend API Client @amanie
+> Replace the hand-written interfaces in [frontend/src/lib/api.ts](frontend/src/lib/api.ts) with generated types from FastAPI's OpenAPI spec. Runs after Phase 7 so all new endpoints are captured.
+- [ ] Install `openapi-typescript` + `openapi-fetch` in `frontend/` (devDependencies)
+- [ ] Add `npm run generate:api` script that reads `http://localhost:8000/openapi.json` → `src/lib/api-types.ts`
+- [ ] Replace hand-written interfaces in `src/lib/api.ts` with `createClient<paths>()` + re-exports from generated types
+- [ ] Update callers in `src/components/**` to use the typed client (`api.POST("/v1/...")` instead of raw `fetch`)
+- [ ] Add codegen step to `make check` (or a pre-commit hook) so stale types fail CI
+
+## Phase 8: Patient & Caregiver UI for the domain model
+> Depends on Phase 7 API endpoints. Naming reference: [docs/domain-model.md](docs/domain-model.md).
+- [ ] Today's summary view — due reminders (incl. meds + events via edges) on app open @TBD
+- [ ] Medication tracker — MedSchedule display, dose confirmation → writes MedLog, status (taken/pending/missed) @TBD
+- [ ] Notes feed — recent `Note` entries ("keys on the counter", "wallet in drawer"), grouped by topic @TBD
+- [ ] Memories feed — nostalgic `Memory` entries (souvenirs tied to people, with optional photos) @TBD
 - [ ] Caregiver: manage med schedules — add/edit/delete via UI (endpoints exist: `POST /meds/schedules`) @TBD
-- [ ] Caregiver: manage reminders — appointments, daily notes tied to people @TBD
+- [ ] Caregiver: manage reminders + events — create freeform todos or event-linked reminders @TBD
 - [ ] Caregiver: manage relationships — set how people are related (sister, doctor, neighbor) @TBD
 
-## Phase 8: Photo management UX
+## Phase 9: Photo management UX
 - [ ] Manage Photos UX improvements — document decisions in `docs/decisions.md` @TBD
 - [ ] Cluster upload validation modal — confirm before submitting unlabeled clusters @TBD
 
-## Phase 9: PWA + Caregiver Dashboard
+## Phase 10: PWA + Caregiver Dashboard
 - [ ] PWA setup — installable web app, add-to-homescreen prompt @TBD
 - [ ] Starlette-Admin mounted on FastAPI, SQLite for auth (users, roles, sessions) @TBD
 - [ ] CRUD views: People, Photos, Memories, Med Schedules, Reminders @TBD
 - [ ] File upload for photos through admin panel @TBD
 
-## Phase 10: Offline / Flutter (stretch — qualifies for LiteRT $10K track)
+## Phase 11: Offline / Flutter (stretch — qualifies for LiteRT $10K track)
 > Kuzu exports a `.zekra` JSON pack. Flutter loads it locally. No server, no internet.
 - [ ] Flutter project setup (`flutter_gemma`, `onnxruntime`, `camera`) @TBD
 - [ ] ArcFace ONNX on-device via `onnxruntime` Flutter package @TBD
@@ -86,18 +108,18 @@
 - [ ] `flutter_gemma` (Gemma 4 E2B via LiteRT) replaces Ollama @TBD
 - [ ] Simple Dart agent loop — tool calling parser (~100 lines), replaces LangGraph @TBD
 
-## Phase 11: Voice Output — Chirp 3 TTS (stretch)
+## Phase 12: Voice Output — Chirp 3 TTS (stretch)
 > Narratives in a caregiver's cloned voice. Familiar voices work even in advanced dementia.
 - [ ] Request Chirp 3 Instant Custom Voice allow-list access (Google Cloud) @TBD
 - [ ] Caregiver voice recording flow — 10-sec clip + consent in dashboard @TBD
 - [ ] Chirp 3 integration — voice cloning + storage in `.zekra` pack @TBD
 - [ ] Patient app: narrative → TTS → audio playback in cloned voice @TBD
 
-## Phase 12: Wearable (stretch)
+## Phase 13: Wearable (stretch)
 - [ ] Flutter wearable target — Android smart glasses or BLE companion @TBD
 - [ ] Bluetooth camera → phone inference flow @TBD
 
-## Phase 13: Submission (May 18, 2026)
+## Phase 14: Submission (May 18, 2026)
 - [ ] Record 3-min demo video (YouTube) @both
 - [ ] Kaggle writeup (max 1,500 words) @both
 - [ ] Deploy live demo (publicly accessible, no login) @both

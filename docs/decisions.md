@@ -857,3 +857,88 @@ The patient-facing app needs to work on phones. Two options on the table:
 
 ### Decision
 **Not decided yet.** Both are in the TODO. Leaning PWA for hackathon demo (ship fast), Flutter as stretch goal if time permits. Key factor: whether the LiteRT track prize justifies the extra effort. Will revisit after Phase 4 fine-tuning lands.
+
+## 2026-04-12: Naming — Memory vs Note vs Reminder vs Event vs MedSchedule
+
+### Context
+Phase 3 shipped two confusingly-named models side by side: `Memory` (nostalgic souvenir tied to people) and `MemoryEntry` (ephemeral agent observation like "keys on counter"). On top of that, the old `Reminder` model — a categorical life-note bucket — functionally overlapped with `MemoryEntry`. Before opening Phase 7 (REST CRUD for these concepts), we had to disambiguate or the API surface would inherit the same confusion.
+
+### The question
+Is a medication schedule really a different concept from a reminder? If "take Donepezil at 8am" is a reminder, why does it need its own model?
+
+### Framework — two axes
+Every concept Zekra stores about a patient's life falls on two axes:
+
+1. **Reactive vs proactive** — is it retrieved on demand (patient asks), or does the system surface it at a trigger point?
+2. **Nostalgic vs operational** — is it about the past (emotional, tied to people), or about daily life (tasks, health)?
+
+### Decision
+Five distinct models, with `Reminder` acting as the unified **proactive surfacing layer** that links to domain-specific entities via relationship edges:
+
+| Model | Axis | Role |
+|---|---|---|
+| **Memory** | Nostalgic | Shared-experience souvenirs (optionally with photos). Retrieved when identifying people. |
+| **Note** | Operational, reactive | Observations stored *in case* the patient asks. Renamed from `MemoryEntry`. |
+| **Reminder** | Operational, proactive | Surfacing abstraction — has `trigger_at`/`recurrence`/`done`. Links to Event or MedSchedule via edge, or stands alone as a freeform todo. |
+| **Event** | Operational, proactive | Dated thing to attend. Structured fields (date, location, type). |
+| **MedSchedule** / **MedLog** | Operational, proactive | Medication prescription + per-dose adherence log. |
+
+### Relationships (Option C — relationship edge, chosen over subtype/union)
+
+```
+(Reminder)-[:FOR_EVENT]->(Event)
+(Reminder)-[:FOR_MEDICATION]->(MedSchedule)
+(Reminder with no outgoing edge)  = freeform todo
+```
+
+### Why this split, not alternatives considered
+
+- **Why not merge `MemoryEntry` into `Reminder` (one model for all short-term stuff)?**
+  Reactive and proactive are different behaviors. Collapsing them forces every Note to carry a (meaningless) trigger, or every Reminder to carry (meaningless) decay categories. Two models, two clear lifecycles.
+
+- **Why not keep `MedSchedule` entirely separate from `Reminder`?**
+  Then `today_summary` has to union across `Reminder`, `Event`, `MedSchedule` every query. Adding a new proactive concept later (hydration, exercise) multiplies the work. Reminder-as-surfacing-layer gives us a single query path.
+
+- **Why not model `MedSchedule` as a subtype of `Reminder` (polymorphism / discriminated union)?**
+  Kuzu doesn't express inheritance cleanly. A discriminated union means one wide nullable table (`medication`, `dosage`, `event_date`, etc. — mostly null per row), which loses the structured typing that makes `MedSchedule` useful. Relationship edges are the graph-native way to say "Reminder is *about* this MedSchedule."
+
+- **Why do `MedLog` and `Reminder.done` both exist?**
+  They track different things. `Reminder.done` = "did the patient acknowledge the prompt." `MedLog` = "was the actual dose taken, confirmed by whom, at what time." A patient can tap "done" without taking the pill, or take the pill without tapping. Clinical adherence is a distinct signal from UI acknowledgment.
+
+### Mental model
+Think iOS: **Calendar** = Event, **Reminders** = Reminder, **Notes** = Note, **Health** = MedSchedule/MedLog, **Photos/Shared Albums** = Memory, **Notifications** = the Reminder-as-surfacing-layer that ties it all together.
+
+### Implementation impact
+- Rename `MemoryEntry` → `Note` in [backend/models/graph.py](../backend/models/graph.py), Kuzu schema, [backend/memory/store.py](../backend/memory/store.py), agent tools. No backward-compat (pre-production).
+- Restructure `Reminder`: drop categorical `category` field usage for keys/meds, add `trigger_at`/`recurrence`/`done`.
+- Add Kuzu edges: `FOR_EVENT`, `FOR_MEDICATION`.
+- Rewrite Phase 7 REST CRUD around four top-level resources (Memory, Note, Reminder, Event) + Relationships.
+
+### Canonical reference
+[docs/domain-model.md](domain-model.md) — the "which model do I use?" guide with disambiguation examples. Read that first before modeling new user-facing concepts.
+
+## 2026-04-12: Langfuse for agent observability
+
+### Problem
+Debugging agent behavior on a small local model (Gemma 4 E2B, 2.3B active params) required seeing *what the model decided on each turn* — specifically, whether it chose to call a tool like `note` on declarative statements ("I put my keys on the counter"). The custom JSON event log in [backend/agent/event_log.py](../backend/agent/event_log.py) emitted `tool_call` / `tool_result` / `output_validated` events but missed the most important signal: **model turns with zero tool calls**, which is exactly the failure mode we needed to catch. It also had a latent bug (log_tool_call checked the wrong message position and never fired inside the ReAct loop).
+
+### Decision
+Adopt **Langfuse Cloud** (US region, https://us.cloud.langfuse.com) via its LangChain `CallbackHandler`. Passed to LangGraph through `config={"callbacks": [handler]}` in both `/chat` and `/chat/stream` endpoints.
+
+### What Langfuse captures for free
+Per agent turn: full prompt sent to Gemma, model response (text + tool_calls + token counts), each tool invocation with args, each tool result, sanitize/validate span timings, errors. Searchable by trace id or session id on the dashboard.
+
+### Alternatives considered
+- **Custom JSON event log (status quo)**: brittle to extend, every new signal needs a new event type and careful placement inside the LangGraph nodes. Dropped.
+- **LangSmith**: LangChain's own tracing — functionally similar, but Langfuse is MIT-licensed core with self-host option, and the cloud free tier is generous enough for hackathon use.
+- **OpenLLMetry / Phoenix**: also viable; Langfuse chosen for first-class LangChain integration and lowest setup friction.
+- **Self-hosted Langfuse (docker compose)**: preferred long-term for a clinical app (patient data stays local), but cloud is fine for hackathon dev iteration. Flagged for post-submission review.
+
+### Implementation impact
+- New dep `langfuse>=3.0` in [pyproject.toml](../pyproject.toml).
+- `.env` loading enabled on `Settings` via `SettingsConfigDict(env_file=".env")` — previously the backend ignored `.env` entirely and only notebooks read it. Three new env vars: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` (default `https://us.cloud.langfuse.com`).
+- `get_langfuse_handler()` FastAPI dep returns `None` when keys are empty — tracing silently disabled for contributors without credentials.
+- Slimmed [backend/agent/event_log.py](../backend/agent/event_log.py) to only what Langfuse doesn't own: clinical safety signals (`output_flagged`, `output_validated`, `tool_sanitized`, `error`). Those remain as stdout structured logs because they're app-level safety invariants worth surfacing independent of a trace backend.
+
+### Privacy / clinical note
+Patient observations flow through Langfuse Cloud when tracing is enabled. For production or real patient data, switch to self-hosted Langfuse — do **not** send PHI to the cloud tier. Hackathon synthetic data is fine.

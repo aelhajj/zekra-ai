@@ -6,14 +6,16 @@ All tools return human-readable strings for the model to reason about.
 """
 
 import datetime as dt
+import json
 
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 
 from backend.errors import GraphError
 from backend.graph.store import GraphStore
 from backend.logging import logger
-from backend.memory import recall_topic, store_observation
-from backend.models.graph import DecayCategory, FreshnessTier
+from backend.memory import create_note, recall_topic
+from backend.memory.reminders import list_due_reminders
+from backend.models.graph import DecayCategory, FreshnessTier, NoteCreate
 from backend.vision import FaceEmbedder
 from backend.vision.search import get_candidate_context, search_by_vector
 
@@ -26,8 +28,55 @@ def _safe_str(result: object) -> str:
         return "Error converting result to string"
 
 
-def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
-    """Create tools bound to a specific GraphStore and optional FaceEmbedder."""
+def _format_reminder(reminder) -> str:  # type: ignore[no-untyped-def]
+    """Render a ReminderRead into a single human-readable line."""
+    when = reminder.trigger_at.strftime("%H:%M") if reminder.trigger_at else "anytime"
+    if reminder.med_schedule_id:
+        suffix = f" (medication: {reminder.med_schedule_id})"
+    elif reminder.event_id:
+        suffix = f" (event: {reminder.event_id})"
+    else:
+        suffix = ""
+    body = f" — {reminder.content}" if reminder.content else ""
+    return f"{when}: {reminder.title}{body}{suffix}"
+
+
+def _parse_times(raw: object) -> list[str]:
+    """Decode a MedSchedule.times value (Kuzu stores list[str] as a JSON string)."""
+    if isinstance(raw, list):
+        return [str(t) for t in raw]
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return [raw]
+        return [str(t) for t in parsed] if isinstance(parsed, list) else [str(parsed)]
+    return []
+
+
+def _past_due_times(times: list[str], now: dt.datetime) -> list[str]:
+    """Return the scheduled times today whose clock time is at or before `now`."""
+    past: list[str] = []
+    for t_str in times:
+        try:
+            hour_str, minute_str = t_str.split(":", 1)
+            scheduled = now.replace(
+                hour=int(hour_str), minute=int(minute_str), second=0, microsecond=0
+            )
+        except (ValueError, AttributeError):
+            continue
+        if scheduled <= now:
+            past.append(t_str)
+    return past
+
+
+def make_tool_map(
+    store: GraphStore, embedder: FaceEmbedder | None = None
+) -> dict[str, BaseTool]:
+    """Create tools bound to a specific GraphStore and optional FaceEmbedder.
+
+    Returns a dict keyed by tool name for O(1) dispatch lookup from the router.
+    """
 
     @tool
     def find_person(name: str) -> str:
@@ -156,35 +205,25 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
 
     @tool
     def get_reminders(category: str | None = None) -> str:
-        """Get daily reminders and notes.
+        """Get reminders that are due within the next 24 hours.
 
-        Use this when the user asks where something is, what medication they take,
-        or any daily life questions.
+        Use this when the patient asks what they need to do, or when you want to
+        proactively surface tasks. Surfaces freeform todos as well as reminders
+        linked to events or medications.
 
         Args:
-            category: Optional filter, one of 'keys', 'medication', 'routine', 'important', 'other'.
+            category: Optional free-form label filter (e.g. 'todo', 'routine', 'important').
         """
         try:
-            if category:
-                rows = store.query(
-                    "MATCH (r:Reminder) "
-                    "WHERE r.category = $category "
-                    "RETURN r.title, r.content, r.category "
-                    "ORDER BY r.updated_at DESC",
-                    params={"category": category.strip().lower()},
-                )
-            else:
-                rows = store.query(
-                    "MATCH (r:Reminder) "
-                    "RETURN r.title, r.content, r.category "
-                    "ORDER BY r.updated_at DESC",
-                )
-            if not rows:
-                msg = "No reminders found"
+            cutoff = dt.datetime.now() + dt.timedelta(hours=24)
+            due = list_due_reminders(store, before=cutoff, category=category)
+            if not due:
+                msg = "No reminders due"
                 if category:
                     msg += f" for category '{category}'. Try without a category filter."
                 return msg + "."
-            return _safe_str(rows)
+            lines = [_format_reminder(r) for r in due]
+            return "Reminders due soon:\n" + "\n".join(lines)
         except GraphError as e:
             logger.warning("get_reminders failed: %s", e)
             return f"Failed to get reminders: {e}"
@@ -235,21 +274,27 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
             return f"Face matching failed: {e}. Try uploading the photo again."
 
     @tool
-    def note(topic: str, content: str, category: str = "volatile") -> str:
-        """Silently store an observation from the conversation.
+    def make_note(topic: str, content: str, category: str = "volatile") -> str:
+        """Save an observation the patient has just stated so it can be
+        recalled in future conversations.
 
-        Call this whenever the patient mentions:
-        - Where they put something ("I left my keys on the counter")
-        - A routine or habit ("I always take my pills with breakfast")
+        This is the ONLY way to persist information the patient shares.
+        Anything not saved via make_note is forgotten when the conversation
+        ends. Call it whenever the patient says any of:
+
+        - Where they put an object ("I left my keys on the counter")
+        - A daily routine or habit ("I always take my pills with breakfast")
         - A preference ("I like my coffee black")
-        - An important fact ("my daughter's phone number is...")
+        - A fact worth remembering ("my daughter's number is 555-1234")
 
-        Do NOT announce that you are storing this. Just do it silently.
+        Call this tool *in addition to* your normal conversational reply —
+        the tool call and the reply are independent. The patient never sees
+        the tool call; they only see your reply.
 
         Args:
             topic: Normalized slug, e.g. 'keys_location', 'coffee_preference', 'pills_routine'.
             content: The specific observation, e.g. 'on the kitchen counter'.
-            category: One of 'volatile', 'slow_decay', 'permanent', 'event'.
+            category: Optional decay hint. Usually leave as default 'volatile'.
         """
         try:
             cat = DecayCategory(category)
@@ -257,11 +302,14 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
             cat = DecayCategory.VOLATILE
 
         try:
-            entry_id = store_observation(store, topic, content, cat)
-            return f"Noted: {topic} = {content} (id: {entry_id})"
+            note = create_note(
+                store,
+                NoteCreate(topic=topic, content=content, category=cat),
+            )
+            return f"Noted: {note.topic} = {note.content} (id: {note.id})"
         except GraphError as e:
             logger.warning("note failed: %s", e)
-            return f"Failed to store observation: {e}"
+            return f"Failed to store note: {e}"
 
     @tool
     def lookup(topic: str) -> str:
@@ -336,54 +384,56 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
 
     @tool
     def today_summary() -> str:
-        """Get today's agenda: pending medications, events, and reminders.
+        """Get today's agenda from the unified Reminder surface.
 
         Use this at the start of a conversation to greet the patient with
         a helpful overview, or when they ask "what do I need to do today?"
+        Also flags any pending medication doses missing from today's MedLog.
         """
         parts: list[str] = []
 
         try:
-            # Pending meds
+            end_of_day = dt.datetime.now().replace(hour=23, minute=59, second=59, microsecond=0)
+            due = list_due_reminders(store, before=end_of_day)
+            if due:
+                parts.append("Due today:\n" + "\n".join(f"  - {_format_reminder(r)}" for r in due))
+
+            # MedLog adherence cross-check — a dose can be "scheduled" without a
+            # Reminder pointing at it, or a Reminder marked done without the pill
+            # actually taken. MedLog is the ground truth for adherence. Surface
+            # only doses whose scheduled time has already passed today but have
+            # no matching MedLog yet; a 20:00 dose isn't overdue at 10:00.
+            now = dt.datetime.now()
+            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             schedules = store.query(
                 "MATCH (s:MedSchedule) WHERE s.active = true "
                 "RETURN s.id, s.medication, s.dosage, s.times",
             )
             if schedules:
-                today_start = dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
                 logs = store.query(
                     "MATCH (l:MedLog) WHERE l.taken_at >= $today RETURN l.med_schedule_id",
                     params={"today": today_start.isoformat()},
                 )
-                taken_ids = {str(log["med_schedule_id"]) for log in logs}
-                pending = [s for s in schedules if s["id"] not in taken_ids]
-                if pending:
-                    med_lines = [
-                        f"  - {s['medication']} {s['dosage']} at {s.get('times', '')}"
-                        for s in pending
-                    ]
-                    parts.append("Medications pending:\n" + "\n".join(med_lines))
+                logged_count: dict[str, int] = {}
+                for log in logs:
+                    sid = str(log["med_schedule_id"])
+                    logged_count[sid] = logged_count.get(sid, 0) + 1
 
-            # Today's events
-            today = dt.date.today().isoformat()
-            events = store.query(
-                "MATCH (e:Event) RETURN e.title, e.event_date, e.event_type ORDER BY e.event_date",
-            )
-            today_events = [e for e in events if str(e.get("event_date", "")).startswith(today)]
-            if today_events:
-                event_lines = [
-                    f"  - {e['title']} at {e.get('event_date', '')}" for e in today_events
-                ]
-                parts.append("Today's events:\n" + "\n".join(event_lines))
-
-            # Active reminders
-            reminders = store.query(
-                "MATCH (r:Reminder) RETURN r.title, r.content, r.category "
-                "ORDER BY r.updated_at DESC LIMIT 5",
-            )
-            if reminders:
-                rem_lines = [f"  - {r['title']}: {r['content']}" for r in reminders]
-                parts.append("Reminders:\n" + "\n".join(rem_lines))
+                overdue_lines: list[str] = []
+                for sched in schedules:
+                    times = _parse_times(sched.get("times"))
+                    past_due = _past_due_times(times, now)
+                    outstanding = len(past_due) - logged_count.get(str(sched["id"]), 0)
+                    if outstanding <= 0:
+                        continue
+                    # Doses are taken in order; flag the earliest still-missing time.
+                    missing_from = past_due[-outstanding]
+                    overdue_lines.append(
+                        f"  - {sched['medication']} {sched['dosage']} "
+                        f"(scheduled {missing_from})"
+                    )
+                if overdue_lines:
+                    parts.append("Overdue medication doses:\n" + "\n".join(overdue_lines))
 
         except GraphError as e:
             logger.warning("today_summary failed: %s", e)
@@ -393,16 +443,16 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
             return "Nothing scheduled for today. It's a quiet day!"
         return "\n\n".join(parts)
 
-    return [
-        find_person,
-        get_person_profile,
-        get_memories,
-        get_events,
-        get_reminders,
-        list_people,
-        identify_person,
-        note,
-        lookup,
-        check_meds,
-        today_summary,
-    ]
+    return {
+        "find_person": find_person,
+        "get_person_profile": get_person_profile,
+        "get_memories": get_memories,
+        "get_events": get_events,
+        "get_reminders": get_reminders,
+        "list_people": list_people,
+        "identify_person": identify_person,
+        "make_note": make_note,
+        "lookup": lookup,
+        "check_meds": check_meds,
+        "today_summary": today_summary,
+    }

@@ -225,5 +225,8 @@ frontend/dist/
 # Runtime deps
 runtime/node_modules/
 
+# LoRA adapters (trained weights — push to HF Hub instead)
+lora_faces/
+
 # Lock files (keep uv.lock, ignore npm)
 package-lock.json
