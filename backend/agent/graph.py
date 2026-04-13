@@ -17,8 +17,6 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from backend.agent.event_log import (
     log_output_flagged,
     log_output_validated,
-    log_tool_call,
-    log_tool_result,
     log_tool_sanitized,
 )
 from backend.agent.prompts import load_system_prompt
@@ -50,14 +48,9 @@ def create_agent(store: GraphStore) -> CompiledStateGraph:
     # System prompt (tools already describe what the model can query)
     system_message = load_system_prompt()
 
-    # Agent node: trim context, prepend system message, invoke model
+    # Agent node: trim context, prepend system message, invoke model.
+    # Prompts, tool calls, and responses are traced by Langfuse when enabled.
     async def call_model(state: AgentState) -> dict:
-        # Log tool calls the model is about to make (from previous response)
-        last = state["messages"][-1] if state["messages"] else None
-        if isinstance(last, AIMessage) and last.tool_calls:
-            for tc in last.tool_calls:
-                log_tool_call(tc["name"], tc.get("args", {}))
-
         messages = prepare_messages(state["messages"], system_message)
         response = await llm.ainvoke(messages)
         return {"messages": [response]}
@@ -86,7 +79,6 @@ def create_agent(store: GraphStore) -> CompiledStateGraph:
         for msg in reversed(state["messages"]):
             if not isinstance(msg, ToolMessage):
                 break
-            log_tool_result(msg.name or "unknown", len(str(msg.content)))
             clean_content = sanitize_tool_result(str(msg.content))
             if clean_content != str(msg.content):
                 log_tool_sanitized(msg.name or "unknown", [])

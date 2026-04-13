@@ -71,6 +71,7 @@ Considered but not pursuing:
 - **LangChain**: https://github.com/langchain-ai/langchain — tool definitions, prompts
 - **Ollama**: https://ollama.com — local LLM inference
 - **FastAPI**: https://fastapi.tiangolo.com
+- **Langfuse**: https://langfuse.com — LLM observability (cloud-hosted in EU/US, MIT-licensed core, native LangChain callback handler). Used for agent tracing: prompts, tool calls, model decisions, timing.
 - **Unsloth**: https://github.com/unslothai/unsloth — fine-tuning (planned)
 
 ## Alzheimer's / Dementia Research

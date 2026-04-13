@@ -916,3 +916,29 @@ Think iOS: **Calendar** = Event, **Reminders** = Reminder, **Notes** = Note, **H
 
 ### Canonical reference
 [docs/domain-model.md](domain-model.md) — the "which model do I use?" guide with disambiguation examples. Read that first before modeling new user-facing concepts.
+
+## 2026-04-12: Langfuse for agent observability
+
+### Problem
+Debugging agent behavior on a small local model (Gemma 4 E2B, 2.3B active params) required seeing *what the model decided on each turn* — specifically, whether it chose to call a tool like `note` on declarative statements ("I put my keys on the counter"). The custom JSON event log in [backend/agent/event_log.py](../backend/agent/event_log.py) emitted `tool_call` / `tool_result` / `output_validated` events but missed the most important signal: **model turns with zero tool calls**, which is exactly the failure mode we needed to catch. It also had a latent bug (log_tool_call checked the wrong message position and never fired inside the ReAct loop).
+
+### Decision
+Adopt **Langfuse Cloud** (US region, https://us.cloud.langfuse.com) via its LangChain `CallbackHandler`. Passed to LangGraph through `config={"callbacks": [handler]}` in both `/chat` and `/chat/stream` endpoints.
+
+### What Langfuse captures for free
+Per agent turn: full prompt sent to Gemma, model response (text + tool_calls + token counts), each tool invocation with args, each tool result, sanitize/validate span timings, errors. Searchable by trace id or session id on the dashboard.
+
+### Alternatives considered
+- **Custom JSON event log (status quo)**: brittle to extend, every new signal needs a new event type and careful placement inside the LangGraph nodes. Dropped.
+- **LangSmith**: LangChain's own tracing — functionally similar, but Langfuse is MIT-licensed core with self-host option, and the cloud free tier is generous enough for hackathon use.
+- **OpenLLMetry / Phoenix**: also viable; Langfuse chosen for first-class LangChain integration and lowest setup friction.
+- **Self-hosted Langfuse (docker compose)**: preferred long-term for a clinical app (patient data stays local), but cloud is fine for hackathon dev iteration. Flagged for post-submission review.
+
+### Implementation impact
+- New dep `langfuse>=3.0` in [pyproject.toml](../pyproject.toml).
+- `.env` loading enabled on `Settings` via `SettingsConfigDict(env_file=".env")` — previously the backend ignored `.env` entirely and only notebooks read it. Three new env vars: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` (default `https://us.cloud.langfuse.com`).
+- `get_langfuse_handler()` FastAPI dep returns `None` when keys are empty — tracing silently disabled for contributors without credentials.
+- Slimmed [backend/agent/event_log.py](../backend/agent/event_log.py) to only what Langfuse doesn't own: clinical safety signals (`output_flagged`, `output_validated`, `tool_sanitized`, `error`). Those remain as stdout structured logs because they're app-level safety invariants worth surfacing independent of a trace backend.
+
+### Privacy / clinical note
+Patient observations flow through Langfuse Cloud when tracing is enabled. For production or real patient data, switch to self-hosted Langfuse — do **not** send PHI to the cloud tier. Hackathon synthetic data is fine.

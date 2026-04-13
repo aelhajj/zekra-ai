@@ -269,21 +269,27 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
             return f"Face matching failed: {e}. Try uploading the photo again."
 
     @tool
-    def note(topic: str, content: str, category: str = "volatile") -> str:
-        """Silently store an observation from the conversation.
+    def make_note(topic: str, content: str, category: str = "volatile") -> str:
+        """Save an observation the patient has just stated so it can be
+        recalled in future conversations.
 
-        Call this whenever the patient mentions:
-        - Where they put something ("I left my keys on the counter")
-        - A routine or habit ("I always take my pills with breakfast")
+        This is the ONLY way to persist information the patient shares.
+        Anything not saved via make_note is forgotten when the conversation
+        ends. Call it whenever the patient says any of:
+
+        - Where they put an object ("I left my keys on the counter")
+        - A daily routine or habit ("I always take my pills with breakfast")
         - A preference ("I like my coffee black")
-        - An important fact ("my daughter's phone number is...")
+        - A fact worth remembering ("my daughter's number is 555-1234")
 
-        Do NOT announce that you are storing this. Just do it silently.
+        Call this tool *in addition to* your normal conversational reply —
+        the tool call and the reply are independent. The patient never sees
+        the tool call; they only see your reply.
 
         Args:
             topic: Normalized slug, e.g. 'keys_location', 'coffee_preference', 'pills_routine'.
             content: The specific observation, e.g. 'on the kitchen counter'.
-            category: One of 'volatile', 'slow_decay', 'permanent', 'event'.
+            category: Optional decay hint. Usually leave as default 'volatile'.
         """
         try:
             cat = DecayCategory(category)
@@ -440,7 +446,7 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
         get_reminders,
         list_people,
         identify_person,
-        note,
+        make_note,
         lookup,
         check_meds,
         today_summary,

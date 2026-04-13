@@ -49,6 +49,9 @@
 
 ## Phase 6: Chat improvements
 - [x] Wire up `/chat/stream` (SSE) — `Chat.tsx` uses `useChat` + `TextStreamChatTransport` @amanie
+- [x] Langfuse tracing — full agent traces (prompts, tool calls, decisions, timing) via `CallbackHandler` on both chat endpoints. Enables debugging small-model tool-call failures. See [docs/decisions.md](docs/decisions.md#2026-04-12-langfuse-for-agent-observability) @amanie
+- [ ] Investigate why Gemma 4 E2B skips the `note` tool on declarative observations (e.g. "I put my keys on the counter") — diagnose via Langfuse traces once populated. Options: dedicated extraction node, stronger system prompt examples, or Gemma fine-tune signal @amanie
+- [ ] Self-host Langfuse (docker compose) before any real patient data flows — cloud tier ok for hackathon synthetic data only @amanie
 - [ ] Image upload + camera capture — identify people directly from chat @TBD
 - [ ] Conversation history — browse past chats, view older identified photos @TBD
 
