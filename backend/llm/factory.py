@@ -19,24 +19,25 @@ def make_chat_model(config: ModelConfig, backend: Backend) -> BaseChatModel:
         case Backend.OLLAMA:
             from langchain_ollama import ChatOllama
 
-            # Google's prescribed settings for Gemma 4 function calling —
-            # https://ai.google.dev/gemma/docs/capabilities/text/function-calling-gemma4
-            # temperature=0 (greedy decoding) — Google recommends do_sample=False
-            # for tool-calling reliability; sampling noise degrades tool selection.
-            # reasoning=True — enables Gemma 4's native thinking mode; Google
-            # states this "significantly enhances function-calling accuracy."
-            # Reasoning tokens land in response.additional_kwargs.reasoning_content
-            # (visible in Langfuse), keeping the main content clean.
-            # num_ctx=8192 — matches MAX_CONTEXT_TOKENS in context.py. Ollama's
-            # default 32K KV cache quadruples per-token attention compute for
-            # context we never use.
-            # keep_alive=-1 — keep the model resident between requests; default
-            # 5min unload triggers cold reloads during dev iteration.
+            # temperature=0 — greedy decoding. We dispatch tools deterministically
+            # via the structured-output router, not via LLM function-calling, so
+            # sampling noise has no tool-selection cost to avoid — but greedy still
+            # stabilizes the router's JSON output.
+            # reasoning=False — Gemma 4's default is thinking-on, which adds a hidden
+            # <think>...</think> block of hundreds of tokens before every visible
+            # response (confirmed via `ollama run` at 12s for "say hi" vs 0.5s with
+            # `think: false` at the HTTP level). We don't do function-calling where
+            # Google's thinking benefit applies; structured output + specialized
+            # reply prompts don't need it. Maps to Ollama's `think` request field.
+            # num_ctx=4096 — patient conversations stay well under this; KV cache
+            # allocation scales with num_ctx, so smaller = faster on Metal.
+            # keep_alive=-1 — keep the model resident; default 5min unload causes
+            # cold reloads during dev iteration.
             return ChatOllama(
                 model=config.ollama_tag,
                 temperature=0,
-                reasoning=True,
-                num_ctx=8192,
+                reasoning=False,
+                num_ctx=4096,
                 keep_alive=-1,
             )
 

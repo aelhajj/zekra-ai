@@ -8,7 +8,7 @@ All tools return human-readable strings for the model to reason about.
 import datetime as dt
 import json
 
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 
 from backend.errors import GraphError
 from backend.graph.store import GraphStore
@@ -70,8 +70,13 @@ def _past_due_times(times: list[str], now: dt.datetime) -> list[str]:
     return past
 
 
-def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
-    """Create tools bound to a specific GraphStore and optional FaceEmbedder."""
+def make_tool_map(
+    store: GraphStore, embedder: FaceEmbedder | None = None
+) -> dict[str, BaseTool]:
+    """Create tools bound to a specific GraphStore and optional FaceEmbedder.
+
+    Returns a dict keyed by tool name for O(1) dispatch lookup from the router.
+    """
 
     @tool
     def find_person(name: str) -> str:
@@ -438,16 +443,16 @@ def make_tools(store: GraphStore, embedder: FaceEmbedder | None = None) -> list:
             return "Nothing scheduled for today. It's a quiet day!"
         return "\n\n".join(parts)
 
-    return [
-        find_person,
-        get_person_profile,
-        get_memories,
-        get_events,
-        get_reminders,
-        list_people,
-        identify_person,
-        make_note,
-        lookup,
-        check_meds,
-        today_summary,
-    ]
+    return {
+        "find_person": find_person,
+        "get_person_profile": get_person_profile,
+        "get_memories": get_memories,
+        "get_events": get_events,
+        "get_reminders": get_reminders,
+        "list_people": list_people,
+        "identify_person": identify_person,
+        "make_note": make_note,
+        "lookup": lookup,
+        "check_meds": check_meds,
+        "today_summary": today_summary,
+    }

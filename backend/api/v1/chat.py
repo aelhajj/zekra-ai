@@ -16,6 +16,10 @@ from backend.logging import logger
 
 router = APIRouter(tags=["chat"])
 
+# Nodes that produce patient-facing text. The router node also calls the LLM
+# (via chat_structured → invoke) but its JSON output must not reach the client.
+_REPLY_NODES = {"reply", "note_reply", "identify_reply"}
+
 
 def _run_config(tracer: BaseCallbackHandler | None) -> dict:
     """LangGraph run config: attach the Langfuse tracer when enabled."""
@@ -62,17 +66,25 @@ async def _stream_agent(
     messages: list[BaseMessage],
     tracer: BaseCallbackHandler | None,
 ) -> AsyncGenerator[str]:
-    """Stream agent response as plain text (TextStreamChatTransport on frontend)."""
+    """Stream agent response as plain text (TextStreamChatTransport on frontend).
+
+    Only the reply-family nodes' tokens reach the client (see `_REPLY_NODES`).
+    The router node also invokes the chat model via `chat_structured`, and its
+    raw JSON would leak into the stream without the langgraph_node filter.
+    """
     try:
         async for event in agent.astream_events(
             {"messages": messages},
             version="v2",
             config=_run_config(tracer),
         ):
-            if event["event"] == "on_chat_model_stream":
-                content = event["data"]["chunk"].content
-                if content:
-                    yield content
+            if event["event"] != "on_chat_model_stream":
+                continue
+            if event.get("metadata", {}).get("langgraph_node") not in _REPLY_NODES:
+                continue
+            content = event["data"]["chunk"].content
+            if content:
+                yield content
     except Exception:
         logger.exception("Error during chat stream")
         yield "\n\nSorry, something went wrong. Please try again."
