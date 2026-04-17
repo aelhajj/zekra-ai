@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from backend.agent.prompts import load_system_prompt
 from backend.agent.state import AgentState
 from backend.llm.client import LLMClient
-from backend.llm.context import prepare_messages
+from backend.llm.context import prepare_messages_for_agent
 from backend.logging import logger
 
 
@@ -139,7 +139,7 @@ async def router_node(state: AgentState) -> dict:
     never sees a crash.
     """
     system_message = load_system_prompt("router")
-    messages = prepare_messages(state["messages"], system_message)
+    messages = prepare_messages_for_agent(state["messages"], system_message)
     decision: RouterDecision
     try:
         # asyncio.to_thread loses the generic return type; cast recovers it

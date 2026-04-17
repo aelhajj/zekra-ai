@@ -62,14 +62,21 @@ Output: {"decision":{"action":"answer"},"reasoning":"pure greeting"}
 User: "I feel sad today."
 Output: {"decision":{"action":"answer"},"reasoning":"emotional moment, reply warmly"}
 
-Loop example — tool already ran:
+Loop example — tool already ran (previous assistant turn fed you a markdown block like):
+
+```
+**Tool result — `find_person`:**
+
+```
+1. name=Ahmad, relationship=grandson, description=brings pastries every Sunday
+```
+```
 
 User: "Who is Ahmad?"
-[tool find_person returned: "Ahmad, grandson, brings pastries every Sunday"]
 Output: {"decision":{"action":"answer"},"reasoning":"person info already retrieved"}
 
 User: "Where are my glasses?"
-[tool lookup returned: "No observations found for 'glasses'."]
+(previous tool block: `**Tool result — `lookup`:** ... No observations found for 'glasses'.`)
 Output: {"decision":{"action":"answer"},"reasoning":"no data, let reply acknowledge gracefully"}
 
 Now classify the latest patient message. Return JSON only.

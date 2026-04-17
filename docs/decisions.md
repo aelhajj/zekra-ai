@@ -908,12 +908,6 @@ Five distinct models, with `Reminder` acting as the unified **proactive surfacin
 ### Mental model
 Think iOS: **Calendar** = Event, **Reminders** = Reminder, **Notes** = Note, **Health** = MedSchedule/MedLog, **Photos/Shared Albums** = Memory, **Notifications** = the Reminder-as-surfacing-layer that ties it all together.
 
-### Implementation impact
-- Rename `MemoryEntry` → `Note` in [backend/models/graph.py](../backend/models/graph.py), Kuzu schema, [backend/memory/store.py](../backend/memory/store.py), agent tools. No backward-compat (pre-production).
-- Restructure `Reminder`: drop categorical `category` field usage for keys/meds, add `trigger_at`/`recurrence`/`done`.
-- Add Kuzu edges: `FOR_EVENT`, `FOR_MEDICATION`.
-- Rewrite Phase 7 REST CRUD around four top-level resources (Memory, Note, Reminder, Event) + Relationships.
-
 ### Canonical reference
 [docs/domain-model.md](domain-model.md) — the "which model do I use?" guide with disambiguation examples. Read that first before modeling new user-facing concepts.
 
@@ -942,3 +936,87 @@ Per agent turn: full prompt sent to Gemma, model response (text + tool_calls + t
 
 ### Privacy / clinical note
 Patient observations flow through Langfuse Cloud when tracing is enabled. For production or real patient data, switch to self-hosted Langfuse — do **not** send PHI to the cloud tier. Hackathon synthetic data is fine.
+
+## 2026-04-12: Router-over-ReAct agent architecture for small-LLM reliability
+
+### Problem
+The chat agent used LangChain's `bind_tools` + LangGraph's `ToolNode`/`tools_condition` ReAct loop. Gemma 4 E2B (2.3B active params, on-device) would not reliably emit `make_note` tool calls on declarative statements ("I left my keys on the counter") — the failure mode Langfuse had been instrumented to catch. Prompt coercion ("this is the ONLY way to remember!") got it working only when phrased as a life-or-death instruction. Root cause: small models collapse under compound decisions (classify the utterance + pick a tool + extract args + converse — all in one forward pass). Scaling up the model was off the table: competition requires Gemma 4, accessibility scoring (15% of total) explicitly rewards on-device consumer hardware, and the user's M4 cannot host Gemma 4 27B locally.
+
+### Decision
+Decompose the single compound decision into narrow, bounded steps that a 2B handles reliably:
+
+1. **Structured-output router** — one LLM call per turn picks an action from a Pydantic discriminated union (one model per tool). Replaces free-form tool-calling entirely. Salvage + retry via existing `LLMClient.chat_structured` today; upgrade path is native `ChatOllama.with_structured_output` (constrained decoding) for ~100% JSON validity on the first pass.
+2. **Deterministic dispatcher** — maps the chosen action name to a Python callable via `make_tool_map(store)` and invokes it directly. No LLM involvement in whether-to-call-the-tool.
+3. **Specialized reply nodes, no tool binding** — three reply prompts: generic `reply`, `note_reply` (acknowledges saves, one-sentence, multilingual), `identify_reply` (applies face-match confidence tiers). Each is a single narrow job for a 2B; the reply model has zero tools bound. Tool selection is the router's problem, not the reply model's.
+4. **Bounded loop** — router runs on first turn; if it picks a tool, dispatch → sanitize → router again (seeing the tool observation). Router may then emit `answer` or call another tool. Hard cap `MAX_HOPS = 3` prevents runaway loops on a small model. One-shot is the common case (`make_note`, `lookup`, `today_summary`); the loop only engages when chaining genuinely helps (`find_person` → `get_memories`).
+
+### Graph shape
+```
+router ──answer OR hop_count ≥ MAX──▶ (by last tool)
+  │                                     ├──make_note──▶ note_reply
+  │                                     ├──identify_person──▶ identify_reply
+  │                                     └──other / none──▶ reply
+  │                                                       │
+  │ tool name                                             ▼
+  └──▶ dispatch ──▶ sanitize ──▶ router (loop)         validate ──▶ END
+```
+
+### Performance gotchas (learned the hard way)
+- **Gemma 4 is thinking-by-default.** Ollama's built-in `gemma4` renderer injects a `<think>...</think>` block of hundreds of hidden tokens before every visible response, controlled by the request-level `think` field (not the Modelfile `TEMPLATE`). On M4, "say hi" = 12 seconds via `ollama run`. Fix: `reasoning=False` in [backend/llm/factory.py](../backend/llm/factory.py) — maps to Ollama's `think: false`. Confirmed via `curl /api/chat -d '{..., "think": false}'` → 534ms total vs ~12s. Google's earlier "reasoning improves function-calling" advice does not apply here because we no longer do function-calling.
+- **Router system prompt length is the TTFT bottleneck after thinking.** On a 2B on M4, prompt_eval is ~300 tok/s. A 1800-token router prompt costs ~6s of prompt_eval *per router call*. Target: keep the router prompt under ~500 tokens — one-line tool catalog, 4–6 few-shots, tight output spec, no duplication.
+- **`num_ctx=8192` → `num_ctx=4096`.** Patient conversations don't approach 4K tokens; smaller KV cache is bandwidth-cheaper on Apple Silicon.
+
+### Alternatives considered
+- **Keep ReAct, heavier prompt engineering**: shown to fail on `make_note` even with threat-level prompts. The compound-decision bottleneck is architectural, not prosody.
+- **Bigger model as "agentic brain" (ReAct on Gemma 4 27B)**: cannot run locally on the user's hardware, hurts accessibility score, and competition rules require Gemma 4 as primary. Rejected.
+- **Plan-step hybrid (router emits `list[Action]` instead of single action)**: considered. Keeps structured output, enables 2–3 action batches. Parked — current one-shot-with-bounded-loop covers the real tool chains (`find_person` → `get_memories`), and a list-of-actions schema is more for a 2B to emit reliably. Revisit if observed chains exceed what the loop handles.
+- **Code-agent pattern (smolagents' `CodeAgent`)**: emit Python snippets instead of JSON — reportedly ~30% fewer steps on hard benchmarks because LLMs are pretrained on dense Python. Rejected for Zekra: patient-facing + no sandbox path for medical data execution.
+
+### Research alignment
+This architecture matches the recipe in NVIDIA's [*Small Language Models are the Future of Agentic AI*](https://arxiv.org/html/2506.02153v2) (Belcak et al., 2025):
+- "Lego-like composition" — many small specialists, not one generalist. ✓
+- Format specialization — each SLM post-trained on one output format; structured output over multi-format free-form. ✓
+- Code as orchestrator, not the LLM — control flow in Python, LLM calls are bounded. ✓
+- LLM reserved for residual open-domain reasoning; **zero** open-domain needs in Zekra since every task decomposes.
+- Their six-step LLM→SLM conversion algorithm (step 1: log every LLM call) — already running via Langfuse; sets up future Adapter 1 fine-tuning on routed decisions.
+
+See [docs/resources.md](resources.md) § *Small-LLM Agent Architecture Research* for citations. Implementation conventions and invariants live in [backend/CLAUDE.md § Agent](../backend/CLAUDE.md).
+
+## 2026-04-12: Collapse specialized reply nodes into a single reply
+
+### Problem
+The original router-over-ReAct design (above) split post-tool replies into three narrow prompts — `reply`, `note_reply`, `identify_reply` — and routed based on the **last** tool observed. This assumes a turn has one salient tool. Compound turns break it: a patient message like *"do I have meds to take? btw I put my keys on the counter"* correctly dispatches `check_meds` then `make_note`, routes to `note_reply` (whose prompt is "one-sentence acknowledgment of the save, nothing else"), and drops the meds answer entirely. More generally, any single-tool turn that also carries conversational content (emotional register, follow-up question) gets flattened because the specialized prompt has no room for it.
+
+### Decision
+One `reply` node. Per-tool guidance (note acknowledgment style, identify confidence tiers, etc.) moves from prompt-selection into the reply prompt itself as short conditional paragraphs. The router still runs the bounded loop (dispatch → sanitize → router) and chooses when to stop calling tools; the reply prompt then composes all accumulated tool results plus the conversation into one answer.
+
+### Why this is still SLM-safe
+The NVIDIA SLM paper's argument for specialization is about **task** boundaries (router vs. reply vs. sanitize), not sub-variants of the same task. Composing N tool results into one warm reply is a single task — the 2B can follow a structured prompt with explicit per-tool clauses. Empirically the generic `reply` prompt was already doing this for every non-note, non-identify tool.
+
+### Tradeoff
+Reply prompt is longer (prompt_eval cost grows slightly on every final answer). Acceptable because (a) it runs once per turn, not in the hot loop, and (b) the router prompt — the TTFT-critical one — is unchanged.
+
+### What doesn't change
+Invariants from the 2026-04-12 Router-over-ReAct decision all hold: reply is still never tool-bound, router prompt stays under ~500 tokens, state stays JSON-serializable, `MAX_HOPS = 3` still caps the loop.
+
+## 2026-04-12: Validate retries with feedback instead of redact-only
+
+### Problem
+The validate layer detected banned phrases via `validate_response` and redacted them into `sanitized_text`, but the redacted text was used verbatim — so the patient could see context-destroying gaps like `"[...] when we used to sit in the garden."`. Worse, `/chat/stream` was shipping `reply` tokens live via `astream_events`, so the banned phrase crossed the wire before validate ran at all. Pure-redaction was neither clinically acceptable nor actually applied to streamed output.
+
+### Decision
+1. **Retry with feedback.** When `validate` flags the reply, strip the flagged AIMessage, append a feedback `HumanMessage` naming the banned phrases, and loop back to `reply`. The reply model sees the feedback as the most recent turn in its context and regenerates. Bounded at `MAX_VALIDATE_RETRIES = 2`.
+2. **Sanitized floor on cap hit.** If the model is stuck and still flags after the retry cap, the sanitized (redacted) text is used as the final floor — never the raw flagged text. The patient may see `[...]` gaps, but never a banned phrase.
+3. **Feedback messages don't persist.** Feedback `HumanMessage`s are tagged with `additional_kwargs={"validation_feedback": True}` and removed via `RemoveMessage` on exit (both the safe and cap paths). End-of-turn `state["messages"]` looks exactly like the patient-facing conversation, so follow-up turns don't see retry machinery.
+4. **Buffer before streaming.** `/chat/stream` switched from `astream_events` (live token filter) to `ainvoke` followed by chunk-yielding the final `AIMessage`. Banned tokens from an intermediate retry never cross the wire.
+
+### Alternatives considered
+- **Redact-only, keep streaming** — original design. Rejected: clinical unsafe and ineffective against streamed leakage.
+- **Hybrid streaming with cancel-on-retry marker** — stream reply tokens live, emit a control marker on retry for the frontend to clear. Rejected: fragile cross-layer contract, requires frontend cooperation, and the latency win on a 2B is small.
+- **Side-channel feedback via a state field instead of `state["messages"]`** — would have avoided the cleanup problem entirely. Rejected: the feedback is genuinely a follow-up instruction the reply model needs to read in-context, and `prepare_messages_for_agent` already handles arbitrary history; inventing a parallel channel would duplicate that plumbing. `RemoveMessage` cleanup is the idiomatic LangGraph solution.
+
+### Tradeoff
+~1–2s of silent wait on a 2B before the first streamed token reaches the client (vs. today's live token drip). Acceptable in a patient-facing app where clinical safety dominates UX latency; revisit only if user studies show the wait is harmful.
+
+### What doesn't change
+Router-over-ReAct invariants hold: `MAX_HOPS = 3` still caps the tool loop, reply is never tool-bound, router prompt still under ~500 tokens, state still JSON-serializable.
