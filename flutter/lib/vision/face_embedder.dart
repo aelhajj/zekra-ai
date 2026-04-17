@@ -1,9 +1,9 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:uuid/uuid.dart';
 
 import 'face_detector.dart';
+export 'math_utils.dart' show l2Normalize, dot;
 
 /// One face detected in a photo, ready to be persisted as a FaceDetection entity.
 ///
@@ -152,24 +152,4 @@ class FaceEmbedder {
   }
 
   void dispose() => _detector.dispose();
-}
-
-/// L2-normalize a vector.
-List<double> l2Normalize(List<double> vector) {
-  var norm = 0.0;
-  for (final v in vector) {
-    norm += v * v;
-  }
-  norm = math.sqrt(norm);
-  if (norm == 0) return vector;
-  return [for (final v in vector) v / norm];
-}
-
-/// Cosine similarity between two L2-normalized vectors.
-double cosineSimilarity(List<double> a, List<double> b) {
-  var dot = 0.0;
-  for (var i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-  }
-  return dot;
 }

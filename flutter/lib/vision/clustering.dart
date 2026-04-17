@@ -1,8 +1,7 @@
-import 'dart:math' as math;
-
 import 'package:uuid/uuid.dart';
 
 import 'face_embedder.dart';
+import 'math_utils.dart' as vec;
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -89,13 +88,13 @@ List<Cluster> dbscanWithCoOccurrence(
   final embeddings = detections.map((d) => d.embedding).toList();
 
   // L2-normalize embeddings
-  final normalized = embeddings.map(_l2Normalize).toList();
+  final normalized = embeddings.map(vec.l2Normalize).toList();
 
   // Build cosine distance matrix
   final distanceMatrix = List.generate(n, (_) => List.filled(n, 0.0));
   for (var i = 0; i < n; i++) {
     for (var j = i + 1; j < n; j++) {
-      final similarity = _dot(normalized[i], normalized[j]);
+      final similarity = vec.dot(normalized[i], normalized[j]);
       final distance = 1.0 - similarity;
       distanceMatrix[i][j] = distance;
       distanceMatrix[j][i] = distance;
@@ -243,10 +242,10 @@ Cluster _buildCluster({
   for (var d = 0; d < dim; d++) {
     mean[d] /= memberIndices.length;
   }
-  final centroid = _l2Normalize(mean);
+  final centroid = vec.l2Normalize(mean);
 
   // Pick representative thumbnails closest to centroid
-  final distances = memberIndices.map((idx) => 1.0 - _dot(normalized[idx], centroid)).toList();
+  final distances = memberIndices.map((idx) => 1.0 - vec.dot(normalized[idx], centroid)).toList();
   final sortedLocalIndices = List.generate(memberIndices.length, (i) => i)
     ..sort((a, b) => distances[a].compareTo(distances[b]));
   final representatives = sortedLocalIndices
@@ -291,7 +290,7 @@ List<MergeHint> proposeMerges(
 
   for (var i = 0; i < clusters.length; i++) {
     for (var j = i + 1; j < clusters.length; j++) {
-      final similarity = _dot(clusters[i].centroid, clusters[j].centroid);
+      final similarity = vec.dot(clusters[i].centroid, clusters[j].centroid);
       if (similarity < minCosine) continue;
 
       var score = similarity;
@@ -346,7 +345,7 @@ Cluster mergeClusterPair(
   // Recompute centroid
   final embeddings = combinedFaceIds
       .where((fid) => faceEmbeddings.containsKey(fid))
-      .map((fid) => _l2Normalize(faceEmbeddings[fid]!))
+      .map((fid) => vec.l2Normalize(faceEmbeddings[fid]!))
       .toList();
 
   final dim = embeddings.first.length;
@@ -359,14 +358,14 @@ Cluster mergeClusterPair(
   for (var d = 0; d < dim; d++) {
     mean[d] /= embeddings.length;
   }
-  final centroid = _l2Normalize(mean);
+  final centroid = vec.l2Normalize(mean);
 
   // Representative thumbnails closest to new centroid
   final faceIdsWithEmbeddings = combinedFaceIds
       .where((fid) => faceEmbeddings.containsKey(fid))
       .toList();
   final distances = faceIdsWithEmbeddings
-      .map((fid) => 1.0 - _dot(_l2Normalize(faceEmbeddings[fid]!), centroid))
+      .map((fid) => 1.0 - vec.dot(vec.l2Normalize(faceEmbeddings[fid]!), centroid))
       .toList();
   final sortedIndices = List.generate(faceIdsWithEmbeddings.length, (i) => i)
     ..sort((a, b) => distances[a].compareTo(distances[b]));
@@ -459,25 +458,7 @@ List<Cluster> applyMerges(
   return clusterMap.values.toList();
 }
 
-// ─── Math helpers ────────────────────────────────────────────────────────────
-
-List<double> _l2Normalize(List<double> vector) {
-  var norm = 0.0;
-  for (final v in vector) {
-    norm += v * v;
-  }
-  norm = math.sqrt(norm);
-  if (norm == 0) return vector;
-  return [for (final v in vector) v / norm];
-}
-
-double _dot(List<double> a, List<double> b) {
-  var result = 0.0;
-  for (var i = 0; i < a.length; i++) {
-    result += a[i] * b[i];
-  }
-  return result;
-}
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
 bool _hasTemporalGap(
   (String, String)? rangeA,
