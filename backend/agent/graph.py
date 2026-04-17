@@ -165,12 +165,17 @@ def create_agent(store: GraphStore) -> CompiledStateGraph:
 
         args = action.model_dump(exclude={"action"})
         result = tool.invoke(args)
+        tool_call_id = f"router-{uuid.uuid4().hex[:8]}"
+        ai_message = AIMessage(
+            content="",
+            tool_calls=[{"id": tool_call_id, "name": action_name, "args": args}],
+        )
         tool_message = ToolMessage(
             content=str(result),
-            tool_call_id=f"router-{uuid.uuid4().hex[:8]}",
+            tool_call_id=tool_call_id,
             name=action_name,
         )
-        return {"messages": [tool_message], "hop_count": hop_count}
+        return {"messages": [ai_message, tool_message], "hop_count": hop_count}
 
     def sanitize(state: AgentState) -> dict:
         sanitized: list[ToolMessage] = []
