@@ -1020,3 +1020,73 @@ The validate layer detected banned phrases via `validate_response` and redacted 
 
 ### What doesn't change
 Router-over-ReAct invariants hold: `MAX_HOPS = 3` still caps the tool loop, reply is never tool-bound, router prompt still under ~500 tokens, state still JSON-serializable.
+
+## 2026-04-17: Full Dart migration — Genkit + ObjectBox + flutter_gemma
+
+### Decision
+Migrate the entire Zekra stack from Python (FastAPI + LangGraph + Kuzu + Ollama) to Dart/Flutter (Genkit + ObjectBox + flutter_gemma). No Python backend dependency remains. Both patient and caregiver roles run in the same Flutter app.
+
+### Why
+- **Kuzu is dead** — archived Oct 2025 (Apple acquisition), frozen at v0.11.3, Python-only, no Dart bindings. Keeping it means keeping Python.
+- **LangGraph is Python-only** — no Dart port. Genkit Dart (Google-official, Apache 2.0) provides flows, tool calling, `interrupt()`/`interruptRespond()` for HITL, and built-in OpenTelemetry tracing.
+- **Past winners validated Flutter** — Gemma Vision (1st place + AI Edge prize, Gemma 3n Impact Challenge) shipped a pure Flutter app with `flutter_gemma` + MediaPipe. Judges are familiar with the ecosystem.
+- **Single codebase** — one Dart codebase for patient app, caregiver features, offline mode, and wearable (stretch). Eliminates the Python backend + React frontend + Flutter patient app three-way split.
+- **Offline-first** — no server process needed. All inference, data, and agent logic on-device.
+
+### Target stack
+
+| Role | Python (current) | Dart (target) |
+|---|---|---|
+| Agent framework | LangGraph (StateGraph, conditional edges, interrupt/resume) | Genkit Dart (flows, tools, interrupts) |
+| Data store | Kuzu (graph DB, HNSW vector index) | ObjectBox (entities, ToOne/ToMany relationships, HNSW vector search) |
+| LLM inference | Ollama (Gemma 4 E2B) | flutter_gemma (Gemma 4 E2B via LiteRT) |
+| Face embeddings | InsightFace (ArcFace ONNX via Python) | onnxruntime_flutter (same ArcFace ONNX model) |
+| Face detection | InsightFace SCRFD | MediaPipe Face Detection (Flutter) |
+| Speech I/O | N/A (web frontend) | speech_to_text + flutter_tts |
+| Tracing | Langfuse (LangChain CallbackHandler) | OpenTelemetry (Genkit built-in) |
+| API layer | FastAPI REST endpoints | N/A — all local, no server |
+| Background jobs | APScheduler (Phase 7.5, not yet built) | workmanager / android_alarm_manager_plus |
+| Notifications | N/A | flutter_local_notifications |
+| State management | LangGraph SqliteSaver + custom session registry | ObjectBox + custom state persistence (same pattern, already hand-rolled) |
+
+### Graph DB → ObjectBox mapping
+At Zekra's scale (one family, 50–100 people, hundreds of memories), a graph database is architectural overkill. ObjectBox provides:
+- **Entities** = graph nodes (Person, Photo, FaceDetection, Memory, Note, Reminder, Event, MedSchedule, MedLog)
+- **ToOne / ToMany** = graph edges (OF_PERSON, HAS_FACE, HAS_MEMORY, SHARED_MEMORY, FOR_EVENT, FOR_MEDICATION, etc.)
+- **HNSW vector search** = face embedding similarity (`nearestNeighborsF32()` with cosine distance on FaceDetection.embedding)
+- **Relationships via Backlink** = bidirectional traversal (Person ↔ Photos, Memory ↔ People)
+
+Multi-hop Cypher queries like `MATCH (p:Person)-[:HAS_FACE]->(f:FaceDetection) WHERE ...` become ObjectBox relationship traversals: `person.photos.map((p) => p.faces)`. At 50–100 people, this is trivially fast in-memory.
+
+### LangGraph → Genkit mapping
+- `StateGraph` → Genkit `defineFlow()` with Dart control flow (if/else, loops)
+- Conditional edges → Dart `if`/`switch` statements inside the flow function
+- `interrupt()` → Genkit `interrupt()` (pauses flow for external input)
+- `Command(resume=)` → `interruptRespond()` / `interruptRestart()`
+- `SqliteSaver` checkpointing → custom ObjectBox state persistence (already hand-rolled in Python via `ingest_sessions` table)
+- Langfuse tracing → Genkit built-in OpenTelemetry
+
+### Agent architecture preserved
+The router-over-ReAct pattern (2026-04-12 decision) ports directly:
+- Structured-output router → Genkit `generate()` with output schema
+- Deterministic dispatcher → Dart `switch` on action name → Genkit `defineTool()` functions
+- Bounded loop (MAX_HOPS=3) → Dart `for` loop in the flow
+- Validate with feedback retry → same pattern in Dart
+- Sanitize tool results → same pattern in Dart
+
+### Open questions
+1. **Caregiver dashboard** — the React frontend (`frontend/`) is replaced by caregiver views in the Flutter app. Scope TBD.
+2. **Data migration** — one-time Python script exports Kuzu → JSON, Dart imports JSON → ObjectBox.
+3. **Checkpointing gap** — Genkit doesn't persist flow state across process restarts like LangGraph's SqliteSaver. Mitigated: we already hand-roll state persistence via `ingest_sessions`; same pattern in ObjectBox.
+4. **Background jobs** — APScheduler (Phase 7.5) replaced by `workmanager` or `android_alarm_manager_plus` for medication reminder materialization and Note decay pruning.
+
+### Reference implementations
+- **Gemma Vision** (TGTech06/gemma-vision) — 1st place Gemma 3n Impact Challenge. Pure Flutter, flutter_gemma, MediaPipe, speech_to_text, flutter_tts. No fine-tuning, won on UX + engineering. Speech service directly reusable.
+- **Genkit Dart** — Google-official, v0.12.1, Apache 2.0. Flows, tools, interrupts, streaming, OpenTelemetry.
+- **ObjectBox** — Production-ready on-device DB with HNSW vector search for Flutter. v4.0+.
+
+### What stays the same
+- ArcFace MobileFaceNet ONNX model — same `.onnx` file, same 512-dim embeddings
+- Domain model — Person, Photo, FaceDetection, Memory, Note, Reminder, Event, MedSchedule, MedLog, Relationship
+- Agent guardrails — clinical safety validation, banned phrases, confidence tiers, patient_visible filtering
+- Fine-tuned LoRA adapters — Adapter 1 (care dialogue) + Adapter 2 (face verification), merged into base weights for LiteRT

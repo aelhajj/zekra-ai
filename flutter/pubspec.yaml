@@ -1,0 +1,50 @@
+name: zekra
+description: "Zekra — Alzheimer's memory care app. Face recognition + KG of people through time + Gemma 4 on-device."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.11.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Data layer — ObjectBox embedded DB with HNSW vector search
+  objectbox: ^5.3.1
+  objectbox_flutter_libs: any
+
+  # State management
+  flutter_riverpod: ^3.3.1
+
+  # Agent framework — Genkit Dart with on-device Gemma
+  genkit: ^0.12.0
+  genkit_flutter_gemma: any
+  flutter_gemma: any
+
+  # Vision — face detection + ArcFace embedding
+  onnxruntime: any
+  google_mlkit_face_detection: ^0.13.2
+
+  # Speech I/O
+  speech_to_text: ^7.0.0
+  flutter_tts: ^4.0.0
+
+  # Camera + media
+  camera: ^0.12.0+1
+  image_picker: ^1.0.0
+
+  # Platform utilities
+  path_provider: ^2.0.0
+  flutter_local_notifications: ^21.0.0
+  uuid: ^4.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  build_runner: ^2.0.0
+  objectbox_generator: ^5.3.1
+
+flutter:
+  uses-material-design: true
