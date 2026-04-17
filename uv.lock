@@ -3360,6 +3360,8 @@ dev = [
     { name = "ty" },
 ]
 train = [
+    { name = "accelerate" },
+    { name = "peft" },
     { name = "safetensors" },
     { name = "transformers" },
     { name = "trl" },
@@ -3399,6 +3401,8 @@ dev = [
     { name = "ty", specifier = ">=0.0.28" },
 ]
 train = [
+    { name = "accelerate", specifier = ">=1.0" },
+    { name = "peft", specifier = ">=0.18" },
     { name = "safetensors" },
     { name = "transformers", specifier = ">=4.52" },
     { name = "trl", specifier = ">=0.16" },

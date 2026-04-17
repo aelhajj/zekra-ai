@@ -1,12 +1,13 @@
 """Chat endpoints for agent conversation."""
 
+import asyncio
 import time
 from collections.abc import AsyncGenerator
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 
 from backend.api.dependencies import get_agent, get_langfuse_handler
@@ -16,9 +17,9 @@ from backend.logging import logger
 
 router = APIRouter(tags=["chat"])
 
-# Nodes that produce patient-facing text. The router node also calls the LLM
-# (via chat_structured → invoke) but its JSON output must not reach the client.
-_REPLY_NODES = {"reply", "note_reply", "identify_reply"}
+# Chunk size for simulated streaming after buffered completion.
+_STREAM_CHUNK_SIZE = 20
+_STREAM_CHUNK_DELAY_S = 0.01
 
 
 def _run_config(tracer: BaseCallbackHandler | None) -> dict:
@@ -68,23 +69,24 @@ async def _stream_agent(
 ) -> AsyncGenerator[str]:
     """Stream agent response as plain text (TextStreamChatTransport on frontend).
 
-    Only the reply-family nodes' tokens reach the client (see `_REPLY_NODES`).
-    The router node also invokes the chat model via `chat_structured`, and its
-    raw JSON would leak into the stream without the langgraph_node filter.
+    Runs the graph to completion with `ainvoke` then chunk-yields the final
+    validated `AIMessage`. Token-by-token streaming from the raw `reply` node
+    would leak banned phrases to the client before `validate` could catch
+    them and force a retry; buffering until the graph exits means the client
+    only ever sees the final safe response.
     """
     try:
-        async for event in agent.astream_events(
+        final_state = await agent.ainvoke(
             {"messages": messages},
-            version="v2",
             config=_run_config(tracer),
-        ):
-            if event["event"] != "on_chat_model_stream":
-                continue
-            if event.get("metadata", {}).get("langgraph_node") not in _REPLY_NODES:
-                continue
-            content = event["data"]["chunk"].content
-            if content:
-                yield content
+        )
+        final_message = final_state["messages"][-1]
+        if not isinstance(final_message, AIMessage) or not final_message.content:
+            return
+        content = str(final_message.content)
+        for start in range(0, len(content), _STREAM_CHUNK_SIZE):
+            yield content[start : start + _STREAM_CHUNK_SIZE]
+            await asyncio.sleep(_STREAM_CHUNK_DELAY_S)
     except Exception:
         logger.exception("Error during chat stream")
         yield "\n\nSorry, something went wrong. Please try again."

@@ -20,12 +20,23 @@ from backend.vision import FaceEmbedder
 from backend.vision.search import get_candidate_context, search_by_vector
 
 
-def _safe_str(result: object) -> str:
-    """Convert a query result to string, handling edge cases."""
-    try:
-        return str(result)
-    except (TypeError, ValueError):
-        return "Error converting result to string"
+def _format_rows(rows: list[dict]) -> str:
+    """Render Kuzu query rows as a numbered list for LLM consumption.
+
+    Strips the `node.` prefix from column names so the model sees
+    `name=Ahmad` instead of `p.name=Ahmad`.
+    """
+    if not rows:
+        return ""
+    lines: list[str] = []
+    for index, row in enumerate(rows, 1):
+        fields = ", ".join(
+            f"{key.rsplit('.', 1)[-1]}={value}"
+            for key, value in row.items()
+            if value is not None and value != ""
+        )
+        lines.append(f"{index}. {fields}" if fields else f"{index}. (empty row)")
+    return "\n".join(lines)
 
 
 def _format_reminder(reminder) -> str:  # type: ignore[no-untyped-def]
@@ -98,7 +109,7 @@ def make_tool_map(
             )
             if not rows:
                 return f"No person found matching '{name}'. Try a different name or spelling."
-            return _safe_str(rows)
+            return _format_rows(rows)
         except GraphError as e:
             logger.warning("find_person failed: %s", e)
             return f"Search failed: {e}. Try a different name."
@@ -135,11 +146,11 @@ def make_tool_map(
                 params={"id": person_id},
             )
 
-            output = f"Person: {_safe_str(person)}"
+            output = f"Person: {_format_rows(person)}"
             if photos:
-                output += f"\n\nPhotos:\n{_safe_str(photos)}"
+                output += f"\n\nPhotos:\n{_format_rows(photos)}"
             if relations:
-                output += f"\n\nRelated people:\n{_safe_str(relations)}"
+                output += f"\n\nRelated people:\n{_format_rows(relations)}"
             return output
         except GraphError as e:
             logger.warning("get_person_profile failed: %s", e)
@@ -174,7 +185,7 @@ def make_tool_map(
                 return "No memories found." + (
                     " Try searching without a person filter." if person_id else ""
                 )
-            return _safe_str(rows)
+            return _format_rows(rows)
         except GraphError as e:
             logger.warning("get_memories failed: %s", e)
             return f"Failed to get memories: {e}"
@@ -198,7 +209,7 @@ def make_tool_map(
             )
             if not rows:
                 return "No events found."
-            return _safe_str(rows)
+            return _format_rows(rows)
         except GraphError as e:
             logger.warning("get_events failed: %s", e)
             return f"Failed to get events: {e}"
@@ -241,7 +252,7 @@ def make_tool_map(
             )
             if not rows:
                 return "No people found in the knowledge graph."
-            return _safe_str(rows)
+            return _format_rows(rows)
         except GraphError as e:
             logger.warning("list_people failed: %s", e)
             return f"Failed to list people: {e}"

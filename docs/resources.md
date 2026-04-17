@@ -500,3 +500,25 @@ These teach the communication *patterns* we need: empathy, validation, active li
 - **Red Teaming in Healthcare (PMC 2025)**: https://pmc.ncbi.nlm.nih.gov/articles/PMC11889229/ — Multi-turn stress tests reveal 2-3x higher error rates than single-turn. 50% error rate for advice queries in multi-turn.
 - **Chatbot Red-Teaming Protocol (Nature 2026)**: https://www.nature.com/articles/s41598-026-45719-3 — Systematic adversarial testing protocol for safety-critical conversational agents.
 - **Model Collapse in Synthetic Data**: https://arxiv.org/html/2510.16657v1 — Risks of recursive synthetic data training, quality degradation over generations.
+
+## Small-LLM Agent Architecture Research
+
+Sources that informed the router-over-ReAct architecture decision ([decisions.md § 2026-04-12: Router-over-ReAct](decisions.md)). Relevant to the Kaggle writeup as justification for why the Zekra agent is *structured* rather than ReAct-style.
+
+### Core position papers
+- **Small Language Models are the Future of Agentic AI** (NVIDIA, Belcak et al., 2025): https://arxiv.org/abs/2506.02153 ([HTML](https://arxiv.org/html/2506.02153v2)) — Argues SLMs (≤10B) are *better* than LLMs for schema- and API-constrained agentic work. Specific recipes: "Lego-like composition" of specialists, format specialization during post-training, code as orchestrator, LLM only as residual fallback. Six-step LLM→SLM conversion algorithm (log → curate → cluster → pick SLM → LoRA fine-tune → iterate). Case studies: MetaGPT (60% of LLM calls replaceable by SLMs), Open Operator (40%), Cradle (70%). Benchmarks: `xLAM-2-8B` beats frontier models on Berkeley Function Calling Leaderboard and Tau-Bench. **This is Zekra's architectural playbook.**
+- **Small Language Models for Agentic Systems: A Survey of Architectures, Capabilities, and Deployment Trade-offs** (2025): https://arxiv.org/abs/2510.03847 — Literature survey of SLM agent designs, useful citation density for the writeup.
+
+### Structured output & constrained decoding
+- **XGrammar: Flexible and Efficient Structured Generation** (2024): https://arxiv.org/pdf/2411.15100 — Pushdown-automaton-based grammar constraints on LLM output. Used by vLLM; token-level enforcement of JSON schema. Upgrade path from `LLMClient.chat_structured` salvage+retry.
+- **Generating Structured Outputs from Language Models: Benchmark and Studies** (2025): https://arxiv.org/html/2501.10868v1 — JSONSchemaBench (10K real JSON schemas) evaluated across Guidance, Outlines, Llama.cpp, XGrammar, OpenAI, Gemini. Empirical: constrained decoding lets 7B match 70B on structured tasks; some providers report ~95% tool-use error reduction.
+- **Outlines — LangChain integration**: https://python.langchain.com/api_reference/community/llms/langchain_community.llms.outlines.Outlines.html — Grammar + regex + FSM constraints, not JSON-only. Drop-in for stricter guarantees than Ollama's native `format=json`.
+- **Ollama native structured outputs**: https://docs.ollama.com/capabilities/structured-outputs — First-party constrained JSON mode, exposed in LangChain via [`ChatOllama.with_structured_output`](https://reference.langchain.com/python/langchain-ollama/chat_models/ChatOllama/with_structured_output).
+- **A Guide to Structured Outputs Using Constrained Decoding** (Aidan Cooper, 2024): https://www.aidancooper.co.uk/constrained-decoding/ — Readable intro. Explains logit masking, FSM reformulation, and why constrained decoding closes most of the gap between small and large models for schema-shaped tasks.
+- **Awesome-LLM-Constrained-Decoding** (curated paper list): https://github.com/Saibo-creator/Awesome-LLM-Constrained-Decoding — Reference collection; parked for follow-up if the router ever needs more than Ollama's native mode.
+
+### Contrarian direction: code-as-action
+- **HuggingFace smolagents — CodeAgent vs ToolCallingAgent**: https://huggingface.co/blog/smolagents — Emit Python snippets as "tool calls" instead of JSON. ~30% fewer steps on hard benchmarks; rationale is that LLMs see vastly more dense Python than JSON tool-call traces in pretraining. **Rejected for Zekra** — patient-facing app, no sandbox path for code execution on medical data. Documented for writeup as "considered and rejected" with reasoning.
+
+### Operational / vendor material
+- **LLM Agents: The Enterprise Technical Guide (2025)** (Aisera): https://aisera.com/blog/llm-agents/ — Describes "agent society" pattern: orchestrator dispatches to narrow specialists (researcher, coder, communicator). Same pattern as Zekra's router dispatching to tool callables, with per-tool guidance folded into a single `reply` prompt (see [decisions.md § 2026-04-12 Collapse specialized reply nodes](decisions.md)).

@@ -230,3 +230,4 @@ lora_faces/
 
 # Lock files (keep uv.lock, ignore npm)
 package-lock.json
+models/

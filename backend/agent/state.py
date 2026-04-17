@@ -18,7 +18,12 @@ class AgentState(MessagesState):
 
     `hop_count` tracks how many tool dispatches have run this turn. Capped in
     `graph.py` to keep the router loop bounded on a small model.
+
+    `validate_retries` tracks how many times the reply has been regenerated
+    this turn after `validate` flagged banned phrases. Capped at
+    `MAX_VALIDATE_RETRIES` in `graph.py`; resets to 0 at turn end.
     """
 
     decision: NotRequired[dict]
     hop_count: NotRequired[int]
+    validate_retries: NotRequired[int]

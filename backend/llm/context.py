@@ -32,21 +32,25 @@ def from_chat_messages(messages: list[ChatMessage]) -> list[BaseMessage]:
 MAX_CONTEXT_TOKENS = 8000
 
 
-def prepare_messages(
+def prepare_messages_for_agent(
     messages: Sequence[BaseMessage],
     system_message: SystemMessage,
 ) -> list[BaseMessage]:
-    """Trim conversation history and prepend the system prompt.
+    """Prepare messages for an agent-loop LLM call.
+
+    Trims to the context budget and prepends the system prompt. AIMessage
+    tool_calls and ToolMessage pairs are passed through as-is — ChatOllama
+    handles role=tool natively.
 
     Args:
         messages: Full conversation history (human + AI + tool messages).
         system_message: The system prompt to prepend.
 
     Returns:
-        Trimmed message list ready for LLM invocation.
+        Message list ready for LLM invocation.
     """
     trimmed = trim_messages(
-        messages,
+        list(messages),
         max_tokens=MAX_CONTEXT_TOKENS,
         token_counter="approximate",
         strategy="last",
