@@ -18,6 +18,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!flutter/lib/
 lib64/
 parts/
 sdist/
@@ -216,6 +217,7 @@ __marimo__/
 
 # Data (photos, profiles, packs)
 data/
+!flutter/lib/data/
 packs/
 
 # Frontend build + deps
@@ -231,3 +233,4 @@ lora_faces/
 # Lock files (keep uv.lock, ignore npm)
 package-lock.json
 models/
+!flutter/lib/models/
