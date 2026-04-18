@@ -101,9 +101,15 @@ class ChatAgent {
     }
 
     // ─── Reply + validate loop ─────────────────────────────────────────
+    // Strip router JSON from history — the reply model only sees user/assistant
+    // messages and tool results, not the routing decisions.
+    final replyMessages = messages
+        .where((m) => !(m.role == 'assistant' && m.content.startsWith('Tool call:')))
+        .toList();
+
     var validateRetries = 0;
     while (true) {
-      final reply = await generate(replyPrompt, messages);
+      final reply = await generate(replyPrompt, replyMessages);
       final validation = validateResponse(reply);
 
       if (validation.isSafe) return reply;

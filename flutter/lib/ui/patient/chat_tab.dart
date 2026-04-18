@@ -31,28 +31,13 @@ class _ChatTabState extends State<ChatTab> {
     super.initState();
     _store = ZekraStore(objectboxStore);
 
-    // Use real Gemma if available, otherwise fall back to placeholder
-    final generateFn = gemmaService.isReady
-        ? gemmaService.generate
-        : _placeholderGenerate;
-
+    // Agent always delegates to gemmaService.generate — if the model isn't
+    // loaded yet, the generate call will throw and the chat shows an error.
     _agent = ChatAgent(
       store: _store,
-      generate: generateFn,
+      generate: gemmaService.generate,
       embedder: faceEmbedder,
     );
-  }
-
-  /// Fallback when Gemma model isn't loaded yet.
-  Future<String> _placeholderGenerate(String systemPrompt, List<ChatMessage> messages) async {
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    if (systemPrompt.contains('router')) {
-      return '{"action": "answer", "reasoning": "placeholder"}';
-    }
-    return 'I\'m Zekra, your memory assistant. '
-        'The AI model is not loaded yet — download a Gemma model to enable '
-        'intelligent conversations. In the meantime, you can add people and '
-        'memories in the Manage tab.';
   }
 
   Future<void> _send() async {

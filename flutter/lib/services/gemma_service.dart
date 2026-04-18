@@ -15,15 +15,14 @@ class GemmaService {
   /// Whether the model is loaded and ready for inference.
   bool get isReady => _initialized && _model != null;
 
-  /// Initialize flutter_gemma and install the model.
+  /// Initialize flutter_gemma and load the model.
   ///
-  /// Call once at app startup. [modelUrl] is a network URL (e.g. HuggingFace),
-  /// [modelAsset] is a bundled asset path.
+  /// [modelPath] is a local file path to a `.litertlm` file on-device.
+  /// Push via: `adb push model.litertlm /data/local/tmp/`
   ///
-  /// Pass [onProgress] to show download progress to the user.
+  /// If no path is given, checks for a previously installed model.
   Future<void> initialize({
-    String? modelUrl,
-    String? modelAsset,
+    String? modelPath,
     void Function(double progress)? onProgress,
   }) async {
     if (_initialized || _installing) return;
@@ -32,23 +31,18 @@ class GemmaService {
     try {
       await FlutterGemma.initialize();
 
-      if (modelUrl != null) {
+      if (modelPath != null) {
         await FlutterGemma.installModel(modelType: ModelType.gemmaIt)
-            .fromNetwork(modelUrl)
-            .withProgress((progress) => onProgress?.call(progress.toDouble()))
+            .fromFile(modelPath)
             .install();
-      } else if (modelAsset != null) {
-        await FlutterGemma.installModel(modelType: ModelType.gemmaIt)
-            .fromAsset(modelAsset)
-            .install();
+        debugPrint('GemmaService: Installed model from $modelPath');
       } else {
-        // No model path — check if one was previously installed
-        debugPrint('GemmaService: No model path provided, checking for existing model');
+        debugPrint('GemmaService: No model path, checking for existing model');
       }
 
       _model = await FlutterGemma.getActiveModel(
         maxTokens: 2048,
-        preferredBackend: PreferredBackend.cpu,
+        preferredBackend: PreferredBackend.gpu,
       );
 
       _initialized = true;

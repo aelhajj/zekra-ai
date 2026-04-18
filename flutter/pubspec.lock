@@ -346,10 +346,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_gemma
-      sha256: "9808f0b5ce49ef2703f28a7881743e37b2334503111a343cc3ea0b28ea9bbbf6"
+      sha256: "0bf39e165c34e9df38f1c4ed346d07e5b8e7bf14019abe994e88303a53edadf6"
       url: "https://pub.dev"
     source: hosted
-    version: "0.13.3"
+    version: "0.13.5"
   flutter_lints:
     dependency: "direct dev"
     description:
