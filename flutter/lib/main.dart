@@ -3,14 +3,25 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'objectbox.g.dart';
+import 'ui/caregiver/manage_tab.dart';
+import 'ui/patient/chat_tab.dart';
+import 'ui/patient/identify_tab.dart';
+import 'ui/patient/today_tab.dart';
+import 'ui/shared/theme.dart';
 
-late final Store objectboxStore;
+Store? objectboxStore;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  final dir = await getApplicationDocumentsDirectory();
-  objectboxStore = await openStore(directory: '${dir.path}/zekra-objectbox');
+  try {
+    final dir = await getApplicationDocumentsDirectory();
+    debugPrint('ObjectBox directory: ${dir.path}/zekra-objectbox');
+    objectboxStore = await openStore(directory: '${dir.path}/zekra-objectbox');
+    debugPrint('ObjectBox store opened successfully');
+  } catch (e) {
+    debugPrint('ObjectBox init failed: $e');
+  }
 
   runApp(const ProviderScope(child: ZekraApp()));
 }
@@ -23,15 +34,7 @@ class ZekraApp extends StatelessWidget {
     return MaterialApp(
       title: 'Zekra',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1B5E20),
-        useMaterial3: true,
-        textTheme: const TextTheme(
-          bodyLarge: TextStyle(fontSize: 20),
-          bodyMedium: TextStyle(fontSize: 18),
-          titleLarge: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-        ),
-      ),
+      theme: zekraTheme(),
       home: const HomeScreen(),
     );
   }
@@ -53,10 +56,10 @@ class _HomeScreenState extends State<HomeScreen> {
       body: IndexedStack(
         index: _currentTab,
         children: const [
-          _TabPlaceholder(label: 'Identify'),
-          _TabPlaceholder(label: 'Chat'),
-          _TabPlaceholder(label: 'Today'),
-          _TabPlaceholder(label: 'Manage'),
+          IdentifyTab(),
+          ChatTab(),
+          TodayTab(),
+          ManageTab(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -69,18 +72,6 @@ class _HomeScreenState extends State<HomeScreen> {
           NavigationDestination(icon: Icon(Icons.people, size: 32), label: 'Manage'),
         ],
       ),
-    );
-  }
-}
-
-class _TabPlaceholder extends StatelessWidget {
-  final String label;
-  const _TabPlaceholder({required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Text(label, style: Theme.of(context).textTheme.titleLarge),
     );
   }
 }

@@ -1,0 +1,316 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../../data/zekra_store.dart';
+import '../../main.dart';
+import '../../vision/face_search.dart';
+import '../shared/theme.dart';
+
+class IdentifyTab extends StatefulWidget {
+  const IdentifyTab({super.key});
+
+  @override
+  State<IdentifyTab> createState() => _IdentifyTabState();
+}
+
+class _IdentifyTabState extends State<IdentifyTab> {
+  final _picker = ImagePicker();
+  String? _imagePath;
+  bool _loading = false;
+  List<CandidateContext>? _results;
+  String? _errorMessage;
+
+  Future<void> _pickImage(ImageSource source) async {
+    final picked = await _picker.pickImage(source: source, imageQuality: 85);
+    if (picked == null) return;
+
+    setState(() {
+      _imagePath = picked.path;
+      _loading = true;
+      _results = null;
+      _errorMessage = null;
+    });
+
+    try {
+      await _identifyFace(picked.path);
+    } catch (e) {
+      setState(() => _errorMessage = 'Could not identify the face. Please try again.');
+    } finally {
+      setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _identifyFace(String imagePath) async {
+    // TODO(onnx-wiring): Wire real face embedding once ONNX model is bundled.
+    // For now, show a placeholder result using the first person in the store.
+    final store = ZekraStore(objectboxStore);
+    final people = store.listPeople();
+
+    if (people.isEmpty) {
+      setState(() => _errorMessage = 'No people in the database yet. '
+          'Ask your caregiver to add family members.');
+      return;
+    }
+
+    // Placeholder: return the first person with their memories
+    final person = people.first;
+    final memories = store.memoriesForPerson(person.uid);
+    final memoryMaps = memories.take(5).map((m) {
+      return <String, String>{'title': m.title, 'description': m.description};
+    }).toList();
+
+    setState(() {
+      _results = [
+        CandidateContext(
+          candidate: FaceCandidate(
+            personId: person.uid,
+            personName: person.name,
+            faceId: 'placeholder',
+            score: 0.95,
+          ),
+          relationship: person.relationship,
+          description: person.description ?? '',
+          memories: memoryMaps,
+        ),
+      ];
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: edgeInsets,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            gapMedium,
+            Text(
+              'Who is this?',
+              style: theme.textTheme.headlineLarge,
+              textAlign: TextAlign.center,
+            ),
+            gapSmall,
+            Text(
+              'Take a photo or choose one to find out',
+              style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
+              textAlign: TextAlign.center,
+            ),
+            gapLarge,
+
+            // Photo capture buttons
+            Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    label: 'Take a photo with camera',
+                    child: FilledButton.icon(
+                      onPressed: _loading ? null : () => _pickImage(ImageSource.camera),
+                      icon: const Icon(Icons.camera_alt, size: 28),
+                      label: const Text('Camera'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Semantics(
+                    label: 'Choose a photo from gallery',
+                    child: OutlinedButton.icon(
+                      onPressed: _loading ? null : () => _pickImage(ImageSource.gallery),
+                      icon: const Icon(Icons.photo_library, size: 28),
+                      label: const Text('Gallery'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            gapLarge,
+
+            // Selected image preview
+            if (_imagePath != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Image.file(
+                  File(_imagePath!),
+                  height: 280,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                ),
+              ),
+              gapMedium,
+            ],
+
+            // Loading indicator
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(
+                  child: Column(
+                    children: [
+                      CircularProgressIndicator(),
+                      gapMedium,
+                      Text('Identifying face...'),
+                    ],
+                  ),
+                ),
+              ),
+
+            // Error state
+            if (_errorMessage != null)
+              Card(
+                color: colors.errorContainer,
+                child: Padding(
+                  padding: edgeInsets,
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline, color: colors.onErrorContainer, size: 28),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _errorMessage!,
+                          style: theme.textTheme.bodyLarge?.copyWith(color: colors.onErrorContainer),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            // Results
+            if (_results != null && _results!.isNotEmpty) ...[
+              for (final result in _results!) _PersonResultCard(context: result),
+            ],
+
+            // Empty state (no image selected yet)
+            if (_imagePath == null && !_loading)
+              Padding(
+                padding: const EdgeInsets.only(top: 48),
+                child: Column(
+                  children: [
+                    Icon(Icons.face, size: 80, color: colors.outlineVariant),
+                    gapMedium,
+                    Text(
+                      'Point the camera at someone\nyou want to recognize',
+                      style: theme.textTheme.bodyLarge?.copyWith(color: colors.outlineVariant),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PersonResultCard extends StatelessWidget {
+  final CandidateContext context;
+  const _PersonResultCard({required this.context});
+
+  @override
+  Widget build(BuildContext buildContext) {
+    final theme = Theme.of(buildContext);
+    final colors = theme.colorScheme;
+    final candidate = context.candidate;
+
+    return Card(
+      child: Padding(
+        padding: edgeInsets,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Person header
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 32,
+                  backgroundColor: colors.primaryContainer,
+                  child: Text(
+                    candidate.personName.isNotEmpty ? candidate.personName[0].toUpperCase() : '?',
+                    style: theme.textTheme.headlineLarge?.copyWith(color: colors.onPrimaryContainer),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Semantics(
+                        label: 'This person is ${candidate.personName}',
+                        child: Text(candidate.personName, style: theme.textTheme.headlineMedium),
+                      ),
+                      Text(
+                        context.relationship,
+                        style: theme.textTheme.bodyLarge?.copyWith(color: colors.primary),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+
+            if (context.description.isNotEmpty) ...[
+              gapMedium,
+              Text(context.description, style: theme.textTheme.bodyLarge),
+            ],
+
+            // Memories section
+            if (context.memories.isNotEmpty) ...[
+              gapLarge,
+              Text('Shared memories', style: theme.textTheme.titleMedium),
+              gapSmall,
+              for (final memory in context.memories) ...[
+                _MemoryTile(
+                  title: memory['title'] ?? '',
+                  description: memory['description'] ?? '',
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MemoryTile extends StatelessWidget {
+  final String title;
+  final String description;
+  const _MemoryTile({required this.title, required this.description});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Semantics(
+        label: 'Memory: $title. $description',
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: theme.textTheme.titleMedium),
+              if (description.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(description, style: theme.textTheme.bodyMedium),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
