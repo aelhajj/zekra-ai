@@ -234,3 +234,4 @@ lora_faces/
 package-lock.json
 models/
 !flutter/lib/models/
+merged_lora_faces/
