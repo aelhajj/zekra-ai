@@ -43,38 +43,60 @@ class _IdentifyTabState extends State<IdentifyTab> {
   }
 
   Future<void> _identifyFace(String imagePath) async {
-    // TODO(onnx-wiring): Wire real face embedding once ONNX model is bundled.
-    // For now, show a placeholder result using the first person in the store.
     final store = ZekraStore(objectboxStore);
-    final people = store.listPeople();
 
-    if (people.isEmpty) {
-      setState(() => _errorMessage = 'No people in the database yet. '
-          'Ask your caregiver to add family members.');
+    // Step 1: Get face embedding from the image via ONNX ArcFace
+    final embedding = await faceEmbedder.embed(imagePath);
+
+    if (embedding == null) {
+      // No face detected or ONNX model not loaded
+      // Fall back to showing first person (useful for demo/testing)
+      final people = store.listPeople();
+      if (people.isEmpty) {
+        setState(() => _errorMessage = 'No people in the database yet. '
+            'Ask your caregiver to add family members.');
+        return;
+      }
+
+      final person = people.first;
+      final memories = store.memoriesForPerson(person.uid);
+      final memoryMaps = memories.take(5).map((m) {
+        return <String, String>{'title': m.title, 'description': m.description};
+      }).toList();
+
+      setState(() {
+        _results = [
+          CandidateContext(
+            candidate: FaceCandidate(
+              personId: person.uid,
+              personName: person.name,
+              faceId: 'demo',
+              score: 0.0,
+            ),
+            relationship: person.relationship,
+            description: person.description ?? '',
+            memories: memoryMaps,
+          ),
+        ];
+        _errorMessage = 'Face model not loaded — showing demo result.';
+      });
       return;
     }
 
-    // Placeholder: return the first person with their memories
-    final person = people.first;
-    final memories = store.memoriesForPerson(person.uid);
-    final memoryMaps = memories.take(5).map((m) {
-      return <String, String>{'title': m.title, 'description': m.description};
-    }).toList();
+    // Step 2: Search HNSW index for matching faces
+    final candidates = searchByVector(store, embedding, topK: 3);
+
+    if (candidates.isEmpty) {
+      setState(() => _errorMessage = 'I don\'t recognize this person yet. '
+          'Ask your caregiver to add their photos.');
+      return;
+    }
+
+    // Step 3: Get full context (profile + memories) for each candidate
+    final results = getCandidateContext(store, candidates);
 
     setState(() {
-      _results = [
-        CandidateContext(
-          candidate: FaceCandidate(
-            personId: person.uid,
-            personName: person.name,
-            faceId: 'placeholder',
-            score: 0.95,
-          ),
-          relationship: person.relationship,
-          description: person.description ?? '',
-          memories: memoryMaps,
-        ),
-      ];
+      _results = results;
     });
   }
 

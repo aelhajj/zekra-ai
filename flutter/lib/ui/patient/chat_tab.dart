@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../agent/chat_flow.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
+import '../../vision/face_search.dart';
 import '../shared/theme.dart';
 
 class ChatTab extends StatefulWidget {
@@ -23,27 +24,35 @@ class _ChatTabState extends State<ChatTab> {
   bool _sending = false;
 
   late final ZekraStore _store;
-  ChatAgent? _agent;
+  late final ChatAgent _agent;
 
   @override
   void initState() {
     super.initState();
     _store = ZekraStore(objectboxStore);
+
+    // Use real Gemma if available, otherwise fall back to placeholder
+    final generateFn = gemmaService.isReady
+        ? gemmaService.generate
+        : _placeholderGenerate;
+
     _agent = ChatAgent(
       store: _store,
-      generate: _placeholderGenerate,
+      generate: generateFn,
+      embedder: faceEmbedder,
     );
   }
 
-  /// Placeholder LLM until flutter_gemma is wired.
+  /// Fallback when Gemma model isn't loaded yet.
   Future<String> _placeholderGenerate(String systemPrompt, List<ChatMessage> messages) async {
     await Future<void>.delayed(const Duration(milliseconds: 500));
     if (systemPrompt.contains('router')) {
       return '{"action": "answer", "reasoning": "placeholder"}';
     }
     return 'I\'m Zekra, your memory assistant. '
-        'Once the language model is connected, I\'ll be able to help you '
-        'remember people, events, and important things in your life.';
+        'The AI model is not loaded yet — download a Gemma model to enable '
+        'intelligent conversations. In the meantime, you can add people and '
+        'memories in the Manage tab.';
   }
 
   Future<void> _send() async {
@@ -63,7 +72,7 @@ class _ChatTabState extends State<ChatTab> {
           .where((m) => m.role == 'user' || m.role == 'assistant')
           .map((m) => ChatMessage(role: m.role, content: m.text))
           .toList();
-      final reply = await _agent!.chat(agentMessages);
+      final reply = await _agent.chat(agentMessages);
       setState(() {
         _messages.add(_DisplayMessage(role: 'assistant', text: reply));
       });
@@ -96,37 +105,55 @@ class _ChatTabState extends State<ChatTab> {
     _scrollToBottom();
 
     try {
-      // TODO(onnx-wiring): Wire real face embedding. Placeholder uses first person.
-      final people = _store.listPeople();
-      if (people.isEmpty) {
-        setState(() {
-          _messages.add(const _DisplayMessage(
-            role: 'assistant',
-            text: 'I don\'t recognize anyone yet. '
-                'Ask your caregiver to add family members first.',
-          ));
-        });
-        return;
-      }
+      // Try real face embedding first
+      final embedding = await faceEmbedder.embed(picked.path);
 
-      final person = people.first;
-      final memories = _store.memoriesForPerson(person.uid);
-      final memoryLines = memories.take(3).map((m) => '• ${m.title}: ${m.description}').join('\n');
+      String replyText;
 
-      final reply = StringBuffer()
-        ..writeln('This looks like ${person.name} — your ${person.relationship}.')
-        ..writeln();
-      if ((person.description ?? '').isNotEmpty) {
-        reply.writeln(person.description);
-        reply.writeln();
-      }
-      if (memoryLines.isNotEmpty) {
-        reply.writeln('Some memories you share:');
-        reply.writeln(memoryLines);
+      if (embedding != null) {
+        // Search HNSW for matches
+        final candidates = searchByVector(_store, embedding, topK: 1);
+        if (candidates.isEmpty) {
+          replyText = 'I don\'t recognize this person yet. '
+              'Ask your caregiver to add their photos.';
+        } else {
+          final match = candidates.first;
+          final person = _store.getPersonByUid(match.personId);
+          if (person == null) {
+            replyText = 'I found a match but couldn\'t load their profile.';
+          } else {
+            final memories = _store.memoriesForPerson(person.uid);
+            final memoryLines = memories.take(3).map((m) => '• ${m.title}: ${m.description}').join('\n');
+
+            final reply = StringBuffer()
+              ..writeln('This looks like ${person.name} — your ${person.relationship}.')
+              ..writeln();
+            if ((person.description ?? '').isNotEmpty) {
+              reply.writeln(person.description);
+              reply.writeln();
+            }
+            if (memoryLines.isNotEmpty) {
+              reply.writeln('Some memories you share:');
+              reply.writeln(memoryLines);
+            }
+            replyText = reply.toString().trimRight();
+          }
+        }
+      } else {
+        // Fallback: face model not loaded, show first person as demo
+        final people = _store.listPeople();
+        if (people.isEmpty) {
+          replyText = 'I don\'t recognize anyone yet. '
+              'Ask your caregiver to add family members first.';
+        } else {
+          final person = people.first;
+          replyText = 'Face model not loaded — in demo mode.\n\n'
+              'This could be ${person.name} (${person.relationship}).';
+        }
       }
 
       setState(() {
-        _messages.add(_DisplayMessage(role: 'assistant', text: reply.toString().trimRight()));
+        _messages.add(_DisplayMessage(role: 'assistant', text: replyText));
       });
     } catch (e) {
       setState(() {
