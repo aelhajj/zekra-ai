@@ -25,8 +25,9 @@ final faceEmbedder = FaceEmbedder();
 /// App documents directory path, set in main().
 late final String appDocumentsPath;
 
-/// ArcFace model filename — push to device documents dir via adb.
+/// Model filenames — push to device documents dir via adb.
 const arcfaceModelFilename = 'w600k_r50.onnx';
+const gemmaModelFilename = 'model.litertlm';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -98,10 +99,17 @@ class _HomeScreenState extends State<HomeScreen> {
       statusParts.add('Face model not found');
     }
 
-    // Try Gemma
+    // Try Gemma — load from device documents dir
+    final gemmaPath = '$appDocumentsPath/$gemmaModelFilename';
     try {
-      await gemmaService.initialize();
-      statusParts.add('AI model ready');
+      if (File(gemmaPath).existsSync()) {
+        await gemmaService.initialize(modelPath: gemmaPath);
+        statusParts.add('AI model ready');
+      } else {
+        debugPrint('Gemma model not found at $gemmaPath');
+        debugPrint('Push via: adb push model.litertlm /sdcard/Download/');
+        statusParts.add('AI model not found');
+      }
     } catch (e) {
       debugPrint('Gemma init: $e');
       statusParts.add('AI offline');

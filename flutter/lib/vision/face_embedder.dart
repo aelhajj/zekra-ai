@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:image/image.dart' as img;
 import 'package:onnxruntime/onnxruntime.dart';
 import 'package:uuid/uuid.dart';
 
@@ -244,8 +245,6 @@ class FaceEmbedder {
   /// Crop face region from image bytes and resize to 112x112 RGB.
   ///
   /// Returns 112*112*3 = 37632 bytes in HWC RGB order, or null on failure.
-  /// Uses raw JPEG byte manipulation for the crop. For production, wire
-  /// the `image` package for proper decoding + bilinear resize.
   Future<Uint8List?> _cropAndResize(Uint8List imageBytes, DetectedFaceResult face) async {
     // Use compute() to avoid blocking the UI thread
     return compute(_cropAndResizeIsolate, _CropParams(imageBytes, face.boundingBox));
@@ -258,9 +257,21 @@ class FaceEmbedder {
     String outputPath,
   ) async {
     try {
-      await File(imagePath).copy(outputPath);
+      final imageBytes = await File(imagePath).readAsBytes();
+      final thumbnail = await compute(
+        _cropThumbnailIsolate,
+        _CropParams(imageBytes, face.boundingBox),
+      );
+      if (thumbnail != null) {
+        await File(outputPath).writeAsBytes(thumbnail);
+      } else {
+        await File(imagePath).copy(outputPath);
+      }
     } catch (_) {
-      // Best-effort thumbnail
+      // Best-effort thumbnail — fall back to full image copy
+      try {
+        await File(imagePath).copy(outputPath);
+      } catch (_) {}
     }
   }
 
@@ -281,39 +292,89 @@ class _CropParams {
   _CropParams(this.imageBytes, this.boundingBox);
 }
 
-/// Decode, crop, and resize face to 112x112 RGB in an isolate.
+/// Decode, crop face bbox with margin, and resize to 112x112 RGB in an isolate.
 ///
-/// This is a simplified implementation that works with raw pixel data.
-/// For JPEG/PNG input, we need the `image` Dart package for proper decoding.
-/// For now, this generates a placeholder 112x112 image from the raw bytes
-/// to exercise the ONNX pipeline. The actual face alignment should use
-/// affine transform based on the 5-point landmarks for best accuracy.
+/// Returns 112*112*3 = 37632 bytes in HWC RGB order, or null on failure.
+/// Uses the `image` package for format-agnostic decoding + bilinear resize.
 Uint8List? _cropAndResizeIsolate(_CropParams params) {
   try {
-    // Placeholder: generate a deterministic 112x112 RGB image from the input bytes.
-    // This exercises the full ONNX pipeline. Real implementation needs:
-    //   1. JPEG/PNG decode (via `image` package)
-    //   2. Crop to bounding box with margin
-    //   3. Affine align using 5-point landmarks to canonical positions
-    //   4. Bilinear resize to 112x112
-    //
-    // The `image` package dependency should be added when wiring this properly:
-    //   import 'package:image/image.dart' as img;
-    //   final decoded = img.decodeImage(params.imageBytes);
-    //   final cropped = img.copyCrop(decoded, x: x1, y: y1, width: w, height: h);
-    //   final resized = img.copyResize(cropped, width: 112, height: 112);
-    //   return resized.getBytes(order: img.ChannelOrder.rgb);
+    final decoded = img.decodeImage(params.imageBytes);
+    if (decoded == null) return null;
 
+    final bbox = params.boundingBox;
+    final x1Raw = bbox[0];
+    final y1Raw = bbox[1];
+    final x2Raw = bbox[2];
+    final y2Raw = bbox[3];
+
+    // Add 20% margin around the face for better ArcFace accuracy
+    final bboxWidth = x2Raw - x1Raw;
+    final bboxHeight = y2Raw - y1Raw;
+    final marginX = bboxWidth * 0.2;
+    final marginY = bboxHeight * 0.2;
+
+    final x1 = (x1Raw - marginX).clamp(0, decoded.width - 1).toInt();
+    final y1 = (y1Raw - marginY).clamp(0, decoded.height - 1).toInt();
+    final x2 = (x2Raw + marginX).clamp(1, decoded.width).toInt();
+    final y2 = (y2Raw + marginY).clamp(1, decoded.height).toInt();
+
+    final cropWidth = x2 - x1;
+    final cropHeight = y2 - y1;
+    if (cropWidth <= 0 || cropHeight <= 0) return null;
+
+    final cropped = img.copyCrop(decoded, x: x1, y: y1, width: cropWidth, height: cropHeight);
+    final resized = img.copyResize(cropped, width: 112, height: 112, interpolation: img.Interpolation.linear);
+
+    // Convert to HWC RGB uint8
     const size = 112 * 112 * 3;
     final pixels = Uint8List(size);
-
-    // Fill with a pattern derived from the image bytes to get non-zero embeddings
-    final src = params.imageBytes;
-    for (var i = 0; i < size; i++) {
-      pixels[i] = src[i % src.length];
+    for (var y = 0; y < 112; y++) {
+      for (var x = 0; x < 112; x++) {
+        final pixel = resized.getPixel(x, y);
+        final idx = (y * 112 + x) * 3;
+        pixels[idx] = pixel.r.toInt();
+        pixels[idx + 1] = pixel.g.toInt();
+        pixels[idx + 2] = pixel.b.toInt();
+      }
     }
 
     return pixels;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Crop face bbox from image and encode as JPEG thumbnail in an isolate.
+Uint8List? _cropThumbnailIsolate(_CropParams params) {
+  try {
+    final decoded = img.decodeImage(params.imageBytes);
+    if (decoded == null) return null;
+
+    final bbox = params.boundingBox;
+    final bboxWidth = bbox[2] - bbox[0];
+    final bboxHeight = bbox[3] - bbox[1];
+    final marginX = bboxWidth * 0.3;
+    final marginY = bboxHeight * 0.3;
+
+    final x1 = (bbox[0] - marginX).clamp(0, decoded.width - 1).toInt();
+    final y1 = (bbox[1] - marginY).clamp(0, decoded.height - 1).toInt();
+    final x2 = (bbox[2] + marginX).clamp(1, decoded.width).toInt();
+    final y2 = (bbox[3] + marginY).clamp(1, decoded.height).toInt();
+
+    final cropWidth = x2 - x1;
+    final cropHeight = y2 - y1;
+    if (cropWidth <= 0 || cropHeight <= 0) return null;
+
+    final cropped = img.copyCrop(decoded, x: x1, y: y1, width: cropWidth, height: cropHeight);
+    // Resize thumbnail to reasonable display size
+    final maxDim = cropWidth > cropHeight ? cropWidth : cropHeight;
+    final targetSize = maxDim > 200 ? 200 : maxDim;
+    final resized = img.copyResize(cropped,
+        width: cropWidth >= cropHeight ? targetSize : -1,
+        height: cropHeight > cropWidth ? targetSize : -1,
+        interpolation: img.Interpolation.linear);
+
+    return Uint8List.fromList(img.encodeJpg(resized, quality: 85));
   } catch (_) {
     return null;
   }
