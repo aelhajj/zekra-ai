@@ -30,6 +30,9 @@ dependencies:
   speech_to_text: ^7.0.0
   flutter_tts: ^4.0.0
 
+  # Image processing — decode, crop, resize for ArcFace input
+  image: ^4.5.3
+
   # Camera + media
   camera: ^0.12.0+1
   image_picker: ^1.0.0

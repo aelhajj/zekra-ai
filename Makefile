@@ -1,4 +1,4 @@
-.PHONY: run dev setup-kg setup-db reset-db lint format typecheck test install-runtime typecheck-runtime dev-frontend build-frontend
+.PHONY: run dev setup-kg setup-db reset-db lint format typecheck test install-runtime typecheck-runtime dev-frontend build-frontend deploy-pixel flutter-analyze
 
 # --- Python backend (hub mode) ---
 
@@ -47,6 +47,14 @@ install-runtime:
 
 typecheck-runtime:
 	cd runtime && npx tsc --noEmit
+
+# --- Flutter ---
+
+deploy-pixel:
+	bash scripts/deploy_pixel.sh
+
+flutter-analyze:
+	cd flutter && flutter analyze
 
 # --- Frontend ---
 
