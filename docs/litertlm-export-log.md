@@ -116,11 +116,34 @@ Format: date (local), commit SHA, what changed, bundle outcome, lesson.
 - Rewrote cell 22 to include this file directly instead of hand-constructing the proto.
 - **Not yet tested on device.**
 
+### 2026-04-21 — CPU backend loads spliced bundle end-to-end
+- Flipped `preferredBackend` to `PreferredBackend.cpu` in [flutter/lib/services/gemma_service.dart](../flutter/lib/services/gemma_service.dart). Fine-tuned bundle initializes and generates tokens on the Pixel 9 Pro. The full structural fixes (official `llm_metadata.pb`, section splicing for audio/sentinels/mtp_drafter, correct section order, `data_writer` kwarg for `_SectionObject`) stand — they were necessary, just not sufficient for GPU.
+- GPU still fails. Ran with verbose `LiteRtLmEngine`/`MlDrift`/`tflite` log tags (`adb shell setprop log.tag.tflite VERBOSE` etc.) and captured the precise failure:
+  ```
+  E tflite: Following operations are not supported by GPU delegate:
+  E tflite: MUL: Expected 1 const input tensor(s), but node has 2 const input(s).
+  E tflite: 785 operations will run on the GPU, and the remaining 81 operations will run on the CPU.
+  I tflite: Replacing 785 out of 866 node(s) with delegate (LITERT_CL) node, yielding 2 partitions for subgraph 0.
+  E tflite: Hint fully delegated to single delegate is set, but the graph is not fully delegated.
+  E LiteRtLmEngine: INTERNAL: ERROR: [third_party/odml/litert_lm/runtime/executor/llm_litert_compiled_model_executor.cc:1955]
+  ```
+- Root cause: our exported `prefill_decode.tflite` contains 81 `MUL(const, const)` ops. The OpenCL delegate requires MUL to have exactly one constant input (weight × activation). `--experimental_lightweight_conversion` skips MLIR folding passes, so residual scale×weight multiplications from the LoRA-merged weights survive as unfolded MUL ops. LiteRT-LM asserts *fully* delegated — CPU partitions are not tolerated — so init fails.
+
 ---
 
 ## Next attempt (pre-register hypothesis here before running)
 
-### Attempt N+1: diagnostic — does the merged model itself produce correct output?
+### Attempt N+2: post-export constant folding to unblock GPU delegation
+- Hypothesis: folding all `MUL(const, const)` ops into a single pre-computed constant eliminates the 81 unsupported ops, restoring full GPU delegation and fixing the `llm_litert_compiled_model_executor.cc:1955` INTERNAL error.
+- Change: new cell 25 in [notebooks/merge_lora.ipynb](../notebooks/merge_lora.ipynb) runs after the litert-torch export and before the bundle step. For every `.tflite` in `LITERT_OUTPUT_DIR`:
+  1. Parse via `tflite.ModelT` (object API, mutable).
+  2. For every `MUL` op whose both input tensors are non-empty constants and unquantized, compute `np.multiply`, write into the output tensor's buffer, set the output tensor's shape to the broadcasted result, remove the op.
+  3. Re-serialize with flatbuffers.
+- Success criterion: device logcat shows `Replacing 866 out of 866 node(s)` (or close), no `MUL: Expected 1 const input` line, engine init completes on GPU. If still partial, capture any new unsupported-op names — the same recipe extends to other foldable patterns.
+- Risk: folding that breaks quantized tensors would corrupt weights. Pass explicitly skips tensors with any `scale`/`zero_point` in `quantization`.
+- If fails: inspect the *new* unsupported ops in logcat; they'll hint at what other pass the lightweight conversion skipped.
+
+### Attempt N+1 (deferred): diagnostic — does the merged model itself produce correct output?
 - Goal: isolate whether the breakage is in fine-tuning/merge or in export.
 - Change: in the notebook, after `save_pretrained_merged`, reload and run `model.generate()` on 5–10 face-pair val records (use the evaluation cell from the fine-tune notebook).
 - Success criterion: ≥80% correct yes/no on easy pairs.
