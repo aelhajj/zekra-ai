@@ -1,39 +1,202 @@
+import 'package:flutter_gemma/flutter_gemma.dart';
+
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/enums.dart';
 import '../vision/face_embedder.dart';
 import '../vision/face_search.dart';
-import 'decisions.dart';
 
-/// Dispatch a router decision to the matching tool function.
+/// Tool schemas for flutter_gemma's native function calling.
 ///
-/// Returns a human-readable string for the LLM to reason about.
-/// Mirrors Python's `make_tool_map()` dispatch pattern.
+/// Each entry mirrors one of Zekra's domain actions. The model sees these
+/// schemas via flutter_gemma's auto-injected tools prompt and emits a
+/// FunctionCallResponse when it wants to invoke one; otherwise it replies
+/// in prose (no explicit `answer` tool needed).
+List<Tool> buildZekraTools() => const [
+  Tool(
+    name: 'make_note',
+    description:
+        'Save a short observation the patient just stated: object location, '
+        'routine, preference, phone number, family detail. Use this for every '
+        'declarative fact the patient tells you.',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'topic': {
+          'type': 'string',
+          'description': 'A short slug for the observation, e.g. "keys_location".',
+        },
+        'content': {
+          'type': 'string',
+          'description': 'The observation itself, e.g. "on the counter".',
+        },
+      },
+      'required': ['topic', 'content'],
+    },
+  ),
+  Tool(
+    name: 'lookup',
+    description:
+        'Look up where something usually is or what the patient usually does. '
+        'Use when the patient asks "where are my X?" or "what do I take with Y?".',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'topic': {
+          'type': 'string',
+          'description': 'The topic to look up, e.g. "glasses" or "breakfast_meds".',
+        },
+      },
+      'required': ['topic'],
+    },
+  ),
+  Tool(
+    name: 'find_person',
+    description: 'Find a person in the knowledge graph by name.',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'name': {'type': 'string', 'description': 'The person\'s name.'},
+      },
+      'required': ['name'],
+    },
+  ),
+  Tool(
+    name: 'get_person_profile',
+    description:
+        'Fetch full profile (relationship, notes, photos, related people) '
+        'for a known person id. Prefer find_person when given a name.',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'person_id': {'type': 'string', 'description': 'The person\'s uid.'},
+      },
+      'required': ['person_id'],
+    },
+  ),
+  Tool(
+    name: 'list_people',
+    description: 'List everyone the patient knows.',
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'get_memories',
+    description:
+        'Retrieve shared memories, optionally scoped to one person by id. '
+        'Use when the patient asks about past experiences or old times.',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'person_id': {
+          'type': 'string',
+          'description': 'Optional person uid to scope memories to one person.',
+        },
+      },
+    },
+  ),
+  Tool(
+    name: 'get_events',
+    description:
+        'List upcoming events (appointments, scheduled activities).',
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'get_reminders',
+    description:
+        'List pending reminders, optionally filtered by category.',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'category': {
+          'type': 'string',
+          'description': 'Optional category filter (e.g. "medication").',
+        },
+      },
+    },
+  ),
+  Tool(
+    name: 'check_meds',
+    description: 'Report today\'s medication schedule and which doses are taken.',
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'today_summary',
+    description:
+        'Summarise what\'s on the patient\'s plate today: reminders + '
+        'overdue medication doses. Use when the patient asks about their day.',
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'identify_person',
+    description:
+        'Identify the person in a photo from the on-device knowledge graph. '
+        'Use only when an image path is available.',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'image_path': {
+          'type': 'string',
+          'description': 'Local filesystem path to the photo.',
+        },
+      },
+      'required': ['image_path'],
+    },
+  ),
+];
+
+/// Dispatch a function-call from the model to the matching tool implementation.
+///
+/// Returns a human-readable string suitable for sanitization + replay as a
+/// `Message.toolResponse` back to the model. Unknown tools yield a descriptive
+/// error string (not thrown) so the model can recover gracefully.
 Future<String> dispatchTool(
-  Decision decision,
+  String name,
+  Map<String, dynamic> args,
   ZekraStore store, {
   FaceEmbedder? embedder,
 }) async {
-  return switch (decision) {
-    Answer() => '', // no tool call needed
-    MakeNote(topic: final t, content: final c) => _makeNote(store, t, c),
-    Lookup(topic: final t) => _lookup(store, t),
-    FindPerson(name: final n) => _findPerson(store, n),
-    GetPersonProfile(personId: final id) => _getPersonProfile(store, id),
-    ListPeople() => _listPeople(store),
-    GetMemories(personId: final id) => _getMemories(store, personId: id),
-    GetEvents() => _getEvents(store),
-    GetReminders(category: final c) => _getReminders(store, category: c),
-    CheckMeds() => _checkMeds(store),
-    TodaySummary() => _todaySummary(store),
-    IdentifyPerson(imagePath: final p) => await _identifyPerson(store, p, embedder: embedder),
-  };
+  switch (name) {
+    case 'make_note':
+      return _makeNote(store, _str(args, 'topic'), _str(args, 'content'));
+    case 'lookup':
+      return _lookup(store, _str(args, 'topic'));
+    case 'find_person':
+      return _findPerson(store, _str(args, 'name'));
+    case 'get_person_profile':
+      return _getPersonProfile(store, _str(args, 'person_id'));
+    case 'list_people':
+      return _listPeople(store);
+    case 'get_memories':
+      return _getMemories(store, personId: _strOrNull(args, 'person_id'));
+    case 'get_events':
+      return _getEvents(store);
+    case 'get_reminders':
+      return _getReminders(store, category: _strOrNull(args, 'category'));
+    case 'check_meds':
+      return _checkMeds(store);
+    case 'today_summary':
+      return _todaySummary(store);
+    case 'identify_person':
+      return _identifyPerson(store, _str(args, 'image_path'), embedder: embedder);
+    default:
+      return "Unknown tool '$name'. Reply to the patient without it.";
+  }
+}
+
+String _str(Map<String, dynamic> args, String key) =>
+    (args[key] as String?)?.trim() ?? '';
+
+String? _strOrNull(Map<String, dynamic> args, String key) {
+  final value = args[key];
+  if (value is! String) return null;
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
 }
 
 // ─── Tool implementations ────────────────────────────────────────────────────
 
 String _findPerson(ZekraStore store, String name) {
-  final people = store.findPeopleByName(name.trim());
+  final people = store.findPeopleByName(name);
   if (people.isEmpty) return "No person found matching '$name'. Try a different name or spelling.";
   return _formatPeople(people);
 }
@@ -49,7 +212,6 @@ String _getPersonProfile(ZekraStore store, String personId) {
     if (person.notes != null) 'notes=${person.notes}',
   ];
 
-  // Photos via face detections
   final faceDetections = person.faceDetections.toList();
   if (faceDetections.isNotEmpty) {
     final photoLabels = <String>{};
@@ -62,7 +224,6 @@ String _getPersonProfile(ZekraStore store, String personId) {
     }
   }
 
-  // Related people
   final relationships = store.relationshipsForPerson(personId);
   if (relationships.isNotEmpty) {
     lines.add('\nRelated people:');
@@ -161,7 +322,6 @@ String _lookup(ZekraStore store, String topic) {
   final notes = store.notesByTopic(topic);
   if (notes.isEmpty) return "No observations found for '$topic'. I don't have that information yet.";
 
-  // Group by content and count occurrences
   final counts = <String, int>{};
   final latest = <String, DateTime>{};
   for (final note in notes) {
@@ -173,7 +333,6 @@ String _lookup(ZekraStore store, String topic) {
     }
   }
 
-  // Sort by count descending
   final sorted = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
 
   final lines = sorted.map((entry) {
@@ -207,13 +366,11 @@ String _checkMeds(ZekraStore store) {
 String _todaySummary(ZekraStore store) {
   final parts = <String>[];
 
-  // Due reminders
   final reminders = store.listReminders(pendingOnly: true);
   if (reminders.isNotEmpty) {
     parts.add('Due today:\n${reminders.map((r) => '  - ${_formatReminder(r)}').join('\n')}');
   }
 
-  // Medication adherence check
   final now = DateTime.now();
   final schedules = store.listActiveSchedules();
   if (schedules.isNotEmpty) {
