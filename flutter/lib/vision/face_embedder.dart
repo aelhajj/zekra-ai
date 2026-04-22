@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -9,6 +10,16 @@ import 'package:uuid/uuid.dart';
 import 'face_detector.dart';
 import 'math_utils.dart' as vec;
 export 'math_utils.dart' show l2Normalize, dot;
+
+/// ArcFace canonical template for 112x112 aligned face (InsightFace standard).
+/// Order: leftEye, rightEye, nose, leftMouth, rightMouth.
+const _arcfaceTemplate = <List<double>>[
+  [38.2946, 51.6963],
+  [73.5318, 51.5014],
+  [56.0252, 71.7366],
+  [41.5493, 92.3655],
+  [70.7299, 92.2041],
+];
 
 /// One face detected in a photo, ready to be persisted as a FaceDetection entity.
 class DetectedFace {
@@ -242,11 +253,17 @@ class FaceEmbedder {
     }
   }
 
-  /// Crop face region from image bytes and resize to 112x112 RGB.
+  /// Align + resize face to 112x112 RGB for ArcFace input.
   ///
-  /// Returns 112*112*3 = 37632 bytes in HWC RGB order, or null on failure.
+  /// When 5-point landmarks are available, uses similarity-transform alignment
+  /// to the ArcFace canonical template (matches InsightFace `norm_crop`).
+  /// Otherwise falls back to bbox crop + resize.
   Future<Uint8List?> _cropAndResize(Uint8List imageBytes, DetectedFaceResult face) async {
-    // Use compute() to avoid blocking the UI thread
+    final landmarks = face.landmarks;
+    if (landmarks != null && landmarks.length == 5) {
+      final landmarkList = landmarks.map((p) => [p.x, p.y]).toList();
+      return compute(_alignAndResizeIsolate, _AlignParams(imageBytes, landmarkList));
+    }
     return compute(_cropAndResizeIsolate, _CropParams(imageBytes, face.boundingBox));
   }
 
@@ -290,6 +307,114 @@ class _CropParams {
   final Uint8List imageBytes;
   final List<double> boundingBox;
   _CropParams(this.imageBytes, this.boundingBox);
+}
+
+class _AlignParams {
+  final Uint8List imageBytes;
+  final List<List<double>> landmarks; // 5 points: leftEye, rightEye, nose, leftMouth, rightMouth
+  _AlignParams(this.imageBytes, this.landmarks);
+}
+
+/// Solve 2D similarity transform mapping src → dst (closed-form least squares).
+///
+/// Returns [a, b, tx, ty] where the transform is:
+///   x' = a*x - b*y + tx
+///   y' = b*x + a*y + ty
+List<double> _solveSimilarity(List<List<double>> src, List<List<double>> dst) {
+  final n = src.length;
+  double sx = 0, sy = 0, dx = 0, dy = 0;
+  for (var i = 0; i < n; i++) {
+    sx += src[i][0]; sy += src[i][1];
+    dx += dst[i][0]; dy += dst[i][1];
+  }
+  sx /= n; sy /= n; dx /= n; dy /= n;
+
+  double s2 = 0, p1 = 0, p2 = 0;
+  for (var i = 0; i < n; i++) {
+    final scx = src[i][0] - sx;
+    final scy = src[i][1] - sy;
+    final dcx = dst[i][0] - dx;
+    final dcy = dst[i][1] - dy;
+    s2 += scx * scx + scy * scy;
+    p1 += scx * dcx + scy * dcy;
+    p2 += scx * dcy - scy * dcx;
+  }
+  final a = p1 / s2;
+  final b = p2 / s2;
+  final tx = dx - a * sx + b * sy;
+  final ty = dy - b * sx - a * sy;
+  return [a, b, tx, ty];
+}
+
+/// Warp source image to 112x112 RGB by inverse-mapping using the similarity
+/// transform (src → dst template). Bilinear sampling.
+Uint8List _warpBilinear(img.Image src, List<double> transform) {
+  final a = transform[0];
+  final b = transform[1];
+  final tx = transform[2];
+  final ty = transform[3];
+
+  // Inverse of [[a, -b, tx], [b, a, ty]] (rotation+scale+translation)
+  final det = a * a + b * b;
+  final ia = a / det;
+  final ib = b / det;
+  final iTx = -(a * tx + b * ty) / det;
+  final iTy = (b * tx - a * ty) / det;
+
+  const size = 112 * 112 * 3;
+  final pixels = Uint8List(size);
+  final srcW = src.width;
+  final srcH = src.height;
+
+  for (var v = 0; v < 112; v++) {
+    for (var u = 0; u < 112; u++) {
+      final x = ia * u + ib * v + iTx;
+      final y = -ib * u + ia * v + iTy;
+
+      final idx = (v * 112 + u) * 3;
+      if (x < 0 || y < 0 || x > srcW - 1 || y > srcH - 1) {
+        pixels[idx] = 0;
+        pixels[idx + 1] = 0;
+        pixels[idx + 2] = 0;
+        continue;
+      }
+
+      final x0 = x.floor();
+      final y0 = y.floor();
+      final x1 = math.min(x0 + 1, srcW - 1);
+      final y1 = math.min(y0 + 1, srcH - 1);
+      final fx = x - x0;
+      final fy = y - y0;
+
+      final p00 = src.getPixel(x0, y0);
+      final p10 = src.getPixel(x1, y0);
+      final p01 = src.getPixel(x0, y1);
+      final p11 = src.getPixel(x1, y1);
+
+      final w00 = (1 - fx) * (1 - fy);
+      final w10 = fx * (1 - fy);
+      final w01 = (1 - fx) * fy;
+      final w11 = fx * fy;
+
+      pixels[idx] = (p00.r * w00 + p10.r * w10 + p01.r * w01 + p11.r * w11).round().clamp(0, 255);
+      pixels[idx + 1] = (p00.g * w00 + p10.g * w10 + p01.g * w01 + p11.g * w11).round().clamp(0, 255);
+      pixels[idx + 2] = (p00.b * w00 + p10.b * w10 + p01.b * w01 + p11.b * w11).round().clamp(0, 255);
+    }
+  }
+  return pixels;
+}
+
+/// Landmark-based alignment to ArcFace 112x112 template.
+Uint8List? _alignAndResizeIsolate(_AlignParams params) {
+  try {
+    final decoded = img.decodeImage(params.imageBytes);
+    if (decoded == null) return null;
+
+    final transform = _solveSimilarity(params.landmarks, _arcfaceTemplate);
+    return _warpBilinear(decoded, transform);
+  } catch (_) {
+    return null;
+  }
 }
 
 /// Decode, crop face bbox with margin, and resize to 112x112 RGB in an isolate.
