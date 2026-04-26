@@ -81,6 +81,11 @@
 - [ ] Flutter wearable target — Android smart glasses or BLE companion
 - [ ] Bluetooth camera → phone inference flow
 
+## Repo cleanup (not blocking, do before submission)
+> Dead code from earlier architecture pivots. Removing makes the repo's story coherent for judges.
+- [ ] Delete `runtime/` — abandoned TypeScript PWA with `@kuzu/kuzu-wasm` + MediaPipe; dead since 2026-04-06 Flutter pivot, definitively obsolete after 2026-04-17 full Dart migration
+- [ ] Audit `backend/` — keep training data prep (`prepare_faces.py`), eval scripts, and Colab notebooks; delete FastAPI route handlers, Kuzu store, and anything the Flutter app duplicates against ObjectBox
+
 ## Phase 11: Submission (May 18, 2026)
 - [ ] Record 3-min demo video — open with grandma dedication, "never quiz, just tell" principle, patient orientation home, caregiver-mode handoff (long-press → PIN → edit → hand back), on-device tech credibility (no cloud, photos never leave the phone), dedication card
 - [ ] Kaggle writeup (max 1,500 words) — frame as evidence-backed digital life story book; cite Cochrane (Woods 2018), Kitwood, AbilityNet, DAWN Method
