@@ -29,9 +29,9 @@ from backend.llm.factory import make_chat_model
 from backend.llm.models import GEMMA4_31B, Backend
 from backend.llm.retry import llm_retry
 from data.finetune.synthetic.tool_calling_seeds import (
+    GENERATION_BRIEF,
     PATIENT_POOL,
     SEEDS,
-    generation_brief,
 )
 
 load_dotenv()
@@ -194,7 +194,7 @@ def _build_user_prompt(
         else "NO TOOL — plain text assistant reply only"
     )
     return f"""\
-{generation_brief()}
+{GENERATION_BRIEF}
 
 # Few-shot examples of correctly formatted training data
 {seed_block}

@@ -76,6 +76,41 @@ class FaceEmbedder {
   /// Whether the ArcFace ONNX model is loaded and ready.
   bool get isReady => _session != null;
 
+  /// Build session options with the best available execution provider.
+  ///
+  /// NNAPI / CoreML / XNNPACK can fail at session-creation on some device or
+  /// driver combinations; the try/catch chain falls back gracefully so we
+  /// never crash when acceleration is unavailable.
+  OrtSessionOptions _buildSessionOptions() {
+    final sessionOptions = OrtSessionOptions()
+      ..setIntraOpNumThreads(Platform.numberOfProcessors)
+      ..setSessionGraphOptimizationLevel(GraphOptimizationLevel.ortEnableAll);
+
+    if (Platform.isAndroid) {
+      try {
+        sessionOptions.appendNnapiProvider(NnapiFlags.useFp16);
+        debugPrint('ArcFace: NNAPI provider enabled (fp16)');
+      } catch (e) {
+        debugPrint('ArcFace: NNAPI unavailable, trying XNNPACK: $e');
+        try {
+          sessionOptions.appendXnnpackProvider();
+          debugPrint('ArcFace: XNNPACK provider enabled');
+        } catch (e2) {
+          debugPrint('ArcFace: XNNPACK unavailable, falling back to CPU: $e2');
+        }
+      }
+    } else if (Platform.isIOS) {
+      try {
+        sessionOptions.appendCoreMLProvider(CoreMLFlags.useNone);
+        debugPrint('ArcFace: CoreML provider enabled');
+      } catch (e) {
+        debugPrint('ArcFace: CoreML unavailable, falling back to CPU: $e');
+      }
+    }
+
+    return sessionOptions;
+  }
+
   /// Initialize the ONNX Runtime environment and load the ArcFace model.
   ///
   /// Can be called from an asset path (bundled) or a file path (downloaded).
@@ -84,9 +119,7 @@ class FaceEmbedder {
 
     OrtEnv.instance.init();
 
-    final sessionOptions = OrtSessionOptions()
-      ..setIntraOpNumThreads(2)
-      ..setSessionGraphOptimizationLevel(GraphOptimizationLevel.ortEnableAll);
+    final sessionOptions = _buildSessionOptions();
 
     try {
       // Try loading from bundled assets first
@@ -111,9 +144,7 @@ class FaceEmbedder {
 
     OrtEnv.instance.init();
 
-    final sessionOptions = OrtSessionOptions()
-      ..setIntraOpNumThreads(2)
-      ..setSessionGraphOptimizationLevel(GraphOptimizationLevel.ortEnableAll);
+    final sessionOptions = _buildSessionOptions();
 
     final file = File(modelPath);
     if (!file.existsSync()) {
