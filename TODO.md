@@ -41,10 +41,23 @@
 ### Wrap-up @amanie
 - [ ] Test both adapters end-to-end, document results and limitations
 
-## Phase 5: Patient UI
-- [ ] Patient web UI — camera capture → photo upload → person profile + memories @TBD
-- [ ] Wire up `/identify` — upload photo → face match → person profile @TBD
-- [ ] Dementia-friendly design — 48px+ touch targets, 4.5:1 contrast, sans-serif, linear nav @TBD
+## Phase 4.7: Patient/Caregiver dual-mode shell (Flutter) @amanie
+> Single Flutter app on the patient's phone, two modes. Patient mode default + always-on; caregiver mode gated by PIN, auto-locks back after inactivity. See [decisions.md 2026-04-26](docs/decisions.md#2026-04-26-patientcaregiver-dual-mode-in-a-single-flutter-app). All Phase 5 / Phase 8 patient + caregiver screens live inside this shell.
+- [ ] `AppMode` Riverpod provider in `flutter/lib/` — `patient` (default) | `caregiver`, with `enterCaregiverMode(pin)` and `returnToPatientMode()`
+- [ ] Replace `HomeScreen` tab bar in `flutter/lib/main.dart` with mode-aware router → `PatientShell` or `CaregiverShell`
+- [ ] `PatientShell` — wraps navigator with `PopScope` to swallow back gestures, no settings/gear/menu icons, single-action layout, distinct warm theme
+- [ ] `CaregiverShell` — bottom-nav with People · Memories · Reminders · Meds · Activity tabs, denser admin-style theme variant, top-right "Hand back to [patient name]" button
+- [ ] Hidden caregiver entry point — long-press a neutral patient-home element (date corner) for 2s → PIN pad. Never a visible toggle in patient mode
+- [ ] PIN gate — store hashed PIN in ObjectBox (single `Settings` entity), verify on entry, lockout after N wrong attempts
+- [ ] Optional biometric shortcut — `local_auth` package, falls back to PIN if biometric unavailable / not enrolled
+- [ ] Inactivity auto-lock — 5-min timer in caregiver mode, resets on every touch event, fires `returnToPatientMode()` on expiry
+- [ ] Mode-transition animation — brief visible handoff when switching modes so the patient sees the phone become "their" home
+- [ ] Tests: PIN verify success/fail, lockout after N attempts, auto-lock fires on inactivity, mode switch resets navigator stack, patient shell rejects back-navigation
+
+## Phase 5: Patient UI (lives inside `PatientShell` from Phase 4.7)
+- [ ] Patient orientation home — large date/time, today's reminders (meds + events via Phase 7 endpoints), "who's coming today," single warm "Who's with me?" button @TBD
+- [ ] "Who's with me?" flow — camera capture → on-device face match → warm narrative ("This is your daughter Sarah, you went to her wedding in 1985…"). Never asks "do you know who this is?" @TBD
+- [ ] Dementia-friendly design — 48px+ touch targets, 4.5:1 contrast, sans-serif, no auto-play, no carousels, persistent labels (per AbilityNet guidelines in `docs/research-literature-review.md`) @TBD
 - [ ] Seed demo family — example family with photos across ages, memories, reminders @amanie [ask @amanie, she has one in local]
 
 ## Phase 6: Chat improvements
@@ -81,7 +94,7 @@
 - [ ] Add codegen step to `make check` (or a pre-commit hook) so stale types fail CI
 
 ## Phase 8: Patient & Caregiver UI for the domain model
-> Depends on Phase 7 API endpoints. Naming reference: [docs/domain-model.md](docs/domain-model.md).
+> Patient screens live in `PatientShell`, caregiver screens in `CaregiverShell` (Phase 4.7). Depends on Phase 7 API endpoints. Naming reference: [docs/domain-model.md](docs/domain-model.md).
 - [ ] Today's summary view — due reminders (incl. meds + events via edges) on app open @TBD
 - [ ] Medication tracker — MedSchedule display, dose confirmation → writes MedLog, status (taken/pending/missed) @TBD
 - [ ] Notes feed — recent `Note` entries ("keys on the counter", "wallet in drawer"), grouped by topic @TBD

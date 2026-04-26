@@ -1090,3 +1090,34 @@ The router-over-ReAct pattern (2026-04-12 decision) ports directly:
 - Domain model — Person, Photo, FaceDetection, Memory, Note, Reminder, Event, MedSchedule, MedLog, Relationship
 - Agent guardrails — clinical safety validation, banned phrases, confidence tiers, patient_visible filtering
 - Fine-tuned LoRA adapters — Adapter 1 (care dialogue) + Adapter 2 (face verification), merged into base weights for LiteRT
+
+## 2026-04-26: Patient/Caregiver dual-mode in a single Flutter app
+
+### Decision
+Both patient and caregiver experiences live in the same Flutter app on a single device — the patient's phone. Patient mode is the default and always-on; caregiver mode is gated behind a PIN (with optional biometric) and auto-locks back to patient mode after 5 minutes of inactivity. No second device, no peer-to-peer sync, no cloud account, no per-user OS profile. Resolves open question #1 ("Caregiver dashboard scope TBD") from the 2026-04-17 Dart-migration decision.
+
+### Why
+- **Realistic deployment for the target stage.** Mild-to-moderate dementia is where the literature evidence is strongest and where the patient can still operate the app meaningfully. In that scenario the patient owns the phone and uses it daily; the caregiver visits and edits during interactions. Two devices would force peer-to-peer sync (more complexity) or a cloud sync layer (breaks the offline-first guarantee). Single device, dual mode keeps the architecture honest.
+- **Hidden boundary protects dignity.** The patient must never see settings, gear icons, account screens, or any visible "caregiver area you can't access." Per Kitwood's Malignant Social Psychology framework, visible-but-locked controls are themselves disempowering — they signal restricted ability. The caregiver entry point must be inconspicuous (e.g. long-press a neutral element + PIN), not a visible toggle.
+- **Extends "never quiz, just tell" into the UI itself.** Patient mode requires no decisions, no remembered passcodes, no awareness of modes. The patient should never know there is a caregiver mode.
+- **Builds on, doesn't override, prior decisions.** 2026-04-07 (zero-friction patient UX) established no patient-facing auth and a single-action interface. This decision adds the caregiver-side counterpart without touching the patient experience.
+
+### Mode contract
+- **Patient mode (default):** orientation home (date, today's reminders, next medication, who's coming), one warm "Who's with me?" recognition action, no settings, no menus, no back-navigation out of the home, voice-led where possible.
+- **Caregiver mode:** full data management — People, Memories, Reminders, Meds, Activity. Distinct visual style from patient mode (different palette, denser layout) so the caregiver knows they are in admin context.
+- **Entry:** long-press a neutral home-screen element → PIN prompt. Optional biometric shortcut via `local_auth`. No visible toggle in patient mode.
+- **Exit:** explicit "Hand back to [patient name]" button, plus 5-minute inactivity auto-lock. Auto-lock is non-negotiable — a phone left on the counter must never remain in caregiver mode.
+- **Handoff:** brief on-screen transition animation when switching modes, so the patient sees the phone visibly become "their" home. The handover is part of the experience, not a side effect.
+
+### Out of scope
+- OS-level kiosk modes (Android Lock Task, iOS Guided Access) — nice-to-have, not hackathon-critical.
+- Multi-device sync, OS user profiles, per-user accounts.
+- Threat-model-grade isolation. The PIN is gentle separation against accidental discovery and dignity protection, not adversarial security.
+
+### Demo angle
+The mode boundary is itself a story: *"Her daughter holds the corner, enters a PIN, adds yesterday's lunch photo, hands the phone back, and Mary's home returns. Nothing left her phone."* Hits ethics, accessibility, and tech credibility in one beat.
+
+### References
+- 2026-04-07 (Zero-friction patient UX) — patient-side principles this builds on
+- 2026-04-17 (Full Dart migration) — resolves open question #1 on caregiver dashboard scope
+- `docs/research-literature-review.md` — Kitwood's Person-Centred Care Framework, harms of testing recognition
