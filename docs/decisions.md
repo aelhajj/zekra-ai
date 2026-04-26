@@ -1121,3 +1121,26 @@ The mode boundary is itself a story: *"Her daughter holds the corner, enters a P
 - 2026-04-07 (Zero-friction patient UX) — patient-side principles this builds on
 - 2026-04-17 (Full Dart migration) — resolves open question #1 on caregiver dashboard scope
 - `docs/research-literature-review.md` — Kitwood's Person-Centred Care Framework, harms of testing recognition
+
+## 2026-04-26: Reminders via flutter_local_notifications + upfront scheduling
+
+### Decision
+All reminder firing goes through `flutter_local_notifications` with `zonedSchedule(androidScheduleMode: exactAllowWhileIdle)`. Notifications are scheduled **upfront** when the caregiver creates or edits a `Reminder` or `MedSchedule` — typically a rolling 14-day window for recurring schedules — and topped up on app open. No `workmanager`, no `android_alarm_manager_plus`, no background Dart isolate. `Note` decay runs lazily inside query paths and at app open, not on a scheduled job. Replaces the originally-planned APScheduler approach (Phase 7.5, now obsolete) and the workmanager-based plan in the original Phase 8.
+
+### Why
+- **The OS scheduler is already the reliable mechanism.** Android `AlarmManager` (via `flutter_local_notifications` under the hood) and iOS `UNUserNotificationCenter` survive app close, doze mode, and reboot. Wrapping that in a Dart isolate via `workmanager` adds persistence, battery-policy, and IPC complexity for a problem the OS already solves.
+- **Upfront scheduling fits a daily-use patient app.** A 14-day rolling window scheduled at MedSchedule creation, topped up whenever the patient or caregiver opens the app, is sufficient for the realistic usage pattern. The patient phone gets opened multiple times a day; topping up is free.
+- **Simpler testing.** No fake clocks inside background isolates; materialization is deterministic in-process logic that's trivial to unit test.
+- **Architectural consistency.** Keeps the "all on-device, no daemons" promise from the 2026-04-17 Dart migration — the only thing running outside the app is the OS notification queue, which is unavoidable and universal.
+
+### What this gives up
+- If the app is never opened for longer than the scheduled window (default 14 days), reminders past that horizon stop firing. Mitigated by the window length and by the daily-use pattern.
+- `Note` decay only runs opportunistically (on query or app open), not on a strict schedule. For volatile (>24h) and slow_decay (>7d) categories this is acceptable — stale notes cause mild clutter, not harm.
+
+### When to reconsider
+- Evidence that patients regularly go >7 days without opening the app, or that medication adherence requires guaranteed materialization regardless of app activity. In that case, add `workmanager` for the materialization job only; notifications themselves still go through `flutter_local_notifications`.
+- A future caregiver-on-different-device scenario, where the caregiver edits a schedule and the patient phone is offline. Currently out of scope (single-device deployment per 2026-04-26 dual-mode decision).
+
+### References
+- 2026-04-17 (Full Dart migration) — establishes the no-server, on-device constraint this builds on
+- Supersedes Phase 7.5 (APScheduler) and the original workmanager-based Phase 8 plan
