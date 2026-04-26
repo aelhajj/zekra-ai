@@ -1,26 +1,28 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 
-import '../agent/chat_flow.dart';
-
-/// Wraps flutter_gemma to provide the [GenerateFunction] expected by [ChatAgent].
+/// Owns the on-device Gemma model and the current `InferenceChat`.
 ///
-/// Handles model installation, session management, and message conversion.
-/// The same instance should be reused across the app lifetime.
+/// flutter_gemma expects one `InferenceChat` per conversation, reused across
+/// turns: the native KV cache owns history, we just feed one message at a
+/// time via `addQueryChunk`. Recreating the chat per turn — as the old
+/// implementation did — fights the library and triggered the
+/// `_createCompleter` caching bug in flutter_gemma_mobile_inference_model.dart
+/// where the second createSession returns the first session with its original
+/// systemInstruction.
 class GemmaService {
   InferenceModel? _model;
+  InferenceChat? _chat;
   bool _initialized = false;
   bool _installing = false;
 
-  /// Whether the model is loaded and ready for inference.
   bool get isReady => _initialized && _model != null;
+  bool get hasSession => _chat != null;
 
-  /// Initialize flutter_gemma and load the model.
+  /// Load the Gemma model from disk. Idempotent.
   ///
-  /// [modelPath] is a local file path to a `.litertlm` file on-device.
-  /// Push via: `adb push model.litertlm /data/local/tmp/`
-  ///
-  /// If no path is given, checks for a previously installed model.
+  /// [modelPath] is a local file path to a `.litertlm` file. If omitted,
+  /// uses the previously installed model (if any).
   Future<void> initialize({
     String? modelPath,
     void Function(double progress)? onProgress,
@@ -35,81 +37,98 @@ class GemmaService {
         await FlutterGemma.installModel(modelType: ModelType.gemmaIt)
             .fromFile(modelPath)
             .install();
-        debugPrint('GemmaService: Installed model from $modelPath');
-      } else {
-        debugPrint('GemmaService: No model path, checking for existing model');
+        debugPrint('GemmaService: installed model from $modelPath');
       }
 
       _model = await FlutterGemma.getActiveModel(
         maxTokens: 2048,
-        preferredBackend: PreferredBackend.gpu,
+        preferredBackend: PreferredBackend.cpu,
       );
 
       _initialized = true;
-      debugPrint('GemmaService: Model loaded successfully');
+      debugPrint('GemmaService: model loaded');
     } catch (e) {
-      debugPrint('GemmaService: Init failed: $e');
+      debugPrint('GemmaService: init failed: $e');
       rethrow;
     } finally {
       _installing = false;
     }
   }
 
-  /// The [GenerateFunction] that plugs into [ChatAgent].
-  ///
-  /// Creates a fresh chat session per call with the system prompt,
-  /// replays the conversation history, and returns the model's response.
-  Future<String> generate(String systemPrompt, List<ChatMessage> messages) async {
+  /// Start a fresh chat session. Closes any prior session first to release
+  /// native resources and clear flutter_gemma's cached `_createCompleter`.
+  Future<void> startSession({
+    required String systemInstruction,
+    required List<Tool> tools,
+  }) async {
     if (_model == null) {
       throw StateError('GemmaService not initialized. Call initialize() first.');
     }
 
-    final chat = await _model!.createChat(
-      temperature: 0.2, // low temp for reliable tool selection
+    await _closeChat();
+
+    _chat = await _model!.createChat(
+      temperature: 0.2,
       topK: 40,
-      systemInstruction: systemPrompt,
+      systemInstruction: systemInstruction,
       modelType: ModelType.gemmaIt,
+      isThinking: false,
+      tools: tools,
+      supportsFunctionCalls: tools.isNotEmpty,
+      toolChoice: ToolChoice.auto,
     );
-
-    // Replay conversation history
-    for (final msg in messages) {
-      switch (msg.role) {
-        case 'user':
-          await chat.addQueryChunk(Message.text(text: msg.content, isUser: true));
-        case 'assistant':
-          await chat.addQueryChunk(Message.text(text: msg.content, isUser: false));
-        case 'tool':
-          await chat.addQueryChunk(Message.toolResponse(
-            toolName: msg.toolName ?? 'tool',
-            response: {'result': msg.content},
-          ));
-        case 'system':
-          await chat.addQueryChunk(Message.systemInfo(text: msg.content));
-        default:
-          await chat.addQueryChunk(Message.text(text: msg.content, isUser: true));
-      }
-    }
-
-    // Generate response
-    final response = await chat.generateChatResponse();
-
-    switch (response) {
-      case TextResponse(:final token):
-        return token;
-      case FunctionCallResponse(:final name, :final args):
-        return '{"action": "$name", "args": ${_encodeArgs(args)}}';
-      default:
-        return response.toString();
-    }
+    debugPrint('GemmaService: session started (${tools.length} tools)');
   }
 
-  String _encodeArgs(Map<String, dynamic> args) {
-    final entries = args.entries.map((e) => '"${e.key}": "${e.value}"').join(', ');
-    return '{$entries}';
+  /// Feed one user turn and generate the next model response.
+  ///
+  /// Returns a `TextResponse` for prose, or `FunctionCallResponse` /
+  /// `ParallelFunctionCallResponse` when the model wants to invoke a tool.
+  Future<ModelResponse> send(String userText) async {
+    final chat = _requireChat();
+    await chat.addQueryChunk(Message.text(text: userText, isUser: true));
+    return chat.generateChatResponse();
   }
 
-  void dispose() {
+  /// Send a tool result back to the model and generate its follow-up.
+  Future<ModelResponse> sendToolResponse(
+    String toolName,
+    Map<String, dynamic> result,
+  ) async {
+    final chat = _requireChat();
+    await chat.addQueryChunk(
+      Message.toolResponse(toolName: toolName, response: result),
+    );
+    return chat.generateChatResponse();
+  }
+
+  /// Close the current chat. Callers can then `startSession()` again.
+  Future<void> reset() async {
+    await _closeChat();
+  }
+
+  Future<void> dispose() async {
+    await _closeChat();
     _model = null;
     _initialized = false;
+  }
+
+  InferenceChat _requireChat() {
+    final chat = _chat;
+    if (chat == null) {
+      throw StateError('No active chat. Call startSession() first.');
+    }
+    return chat;
+  }
+
+  Future<void> _closeChat() async {
+    final chat = _chat;
+    if (chat == null) return;
+    _chat = null;
+    try {
+      await chat.close();
+    } catch (e) {
+      debugPrint('GemmaService: close failed (ignored): $e');
+    }
   }
 }

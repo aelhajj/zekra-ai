@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../agent/chat_flow.dart';
+import '../../agent/prompts.dart';
+import '../../agent/tools.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../vision/face_search.dart';
@@ -30,13 +32,21 @@ class _ChatTabState extends State<ChatTab> {
   void initState() {
     super.initState();
     _store = ZekraStore(objectboxStore);
-
-    // Agent always delegates to gemmaService.generate — if the model isn't
-    // loaded yet, the generate call will throw and the chat shows an error.
     _agent = ChatAgent(
       store: _store,
-      generate: gemmaService.generate,
+      gemma: gemmaService,
       embedder: faceEmbedder,
+    );
+  }
+
+  /// Lazily start the Gemma session on first use. We defer this past
+  /// initState so the model has time to load (see HomeScreen._initializeServices)
+  /// and so we don't create a dangling session if the user never chats.
+  Future<void> _ensureSession() async {
+    if (gemmaService.hasSession) return;
+    await gemmaService.startSession(
+      systemInstruction: systemPrompt,
+      tools: buildZekraTools(),
     );
   }
 
@@ -52,12 +62,8 @@ class _ChatTabState extends State<ChatTab> {
     _scrollToBottom();
 
     try {
-      // Build the ChatMessage list for the agent from display messages
-      final agentMessages = _messages
-          .where((m) => m.role == 'user' || m.role == 'assistant')
-          .map((m) => ChatMessage(role: m.role, content: m.text))
-          .toList();
-      final reply = await _agent.chat(agentMessages);
+      await _ensureSession();
+      final reply = await _agent.send(text);
       setState(() {
         _messages.add(_DisplayMessage(role: 'assistant', text: reply));
       });

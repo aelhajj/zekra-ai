@@ -1,144 +1,93 @@
+import 'package:flutter_gemma/flutter_gemma.dart';
+
 import '../data/zekra_store.dart';
+import '../services/gemma_service.dart';
 import '../vision/face_embedder.dart';
-import 'decisions.dart';
-import 'json_salvage.dart';
-import 'prompts.dart';
-import 'tools.dart' as tools;
+import 'tools.dart';
 import 'validation.dart';
 
-/// Maximum tool dispatch hops per turn (prevents runaway loops on small models).
+/// Max consecutive function calls per patient turn.
 const maxHops = 3;
 
-/// Maximum validation retries per turn before using sanitized floor.
+/// Max retries when the final prose reply fails safety validation.
 const maxValidateRetries = 2;
 
-/// A chat message in the conversation history.
-class ChatMessage {
-  final String role; // 'user', 'assistant', 'system', 'tool'
-  final String content;
-  final String? toolName;
-  final String? toolCallId;
-
-  const ChatMessage({
-    required this.role,
-    required this.content,
-    this.toolName,
-    this.toolCallId,
-  });
-}
-
-/// Function signature for LLM generation — abstracted so we can swap implementations.
+/// On-device chat agent. Owns the function-calling loop against `GemmaService`.
 ///
-/// Takes a system prompt and conversation messages, returns the model's text output.
-typedef GenerateFunction = Future<String> Function(
-  String systemPrompt,
-  List<ChatMessage> messages,
-);
-
-/// The Zekra chat agent — router-dispatch-reply-validate loop.
-///
-/// Replaces the LangGraph StateGraph with an imperative Dart implementation.
-/// The control flow matches exactly:
-///   router → dispatch → sanitize → router (loop, max 3 hops)
-///   → reply → validate (retry with feedback, max 2 retries)
-///   → final response
+/// One patient turn:
+///   send(userText) → response
+///     while FunctionCallResponse (up to maxHops):
+///       dispatch tool locally → sanitize → sendToolResponse
+///     validate final TextResponse → retry with feedback if banned phrases
+///     → return prose
 class ChatAgent {
   final ZekraStore store;
-  final GenerateFunction generate;
+  final GemmaService gemma;
   final FaceEmbedder? embedder;
 
   ChatAgent({
     required this.store,
-    required this.generate,
+    required this.gemma,
     this.embedder,
   });
 
-  /// Process a patient message and return the agent's response.
-  ///
-  /// The conversation history is maintained by the caller (UI layer).
-  Future<String> chat(List<ChatMessage> conversationHistory) async {
-    final messages = List<ChatMessage>.from(conversationHistory);
-    var hopCount = 0;
+  Future<String> send(String userText) async {
+    var response = await gemma.send(userText);
+    response = await _resolveToolCalls(response);
 
-    // ─── Router-dispatch loop ──────────────────────────────────────────
-    while (hopCount < maxHops) {
-      // Router call: classify the patient's message into an action
-      final routerResponse = await generate(routerPrompt, messages);
-      final decision = _parseRouterDecision(routerResponse);
-
-      if (decision.decision is Answer || hopCount >= maxHops) break;
-
-      // Dispatch the tool
-      final toolResult = await tools.dispatchTool(
-        decision.decision,
-        store,
-        embedder: embedder,
-      );
-
-      // Sanitize tool result (Layer 2 safety)
-      final sanitized = sanitizeToolResult(toolResult);
-
-      // Add tool call + result to conversation for the next router iteration
-      messages.add(ChatMessage(
-        role: 'assistant',
-        content: 'Tool call: ${decision.decision.action}',
-        toolName: decision.decision.action,
-      ));
-      messages.add(ChatMessage(
-        role: 'tool',
-        content: sanitized,
-        toolName: decision.decision.action,
-      ));
-
-      hopCount++;
-
-      // Run router again to see if another tool is needed or we can answer
-      final followUp = await generate(routerPrompt, messages);
-      final followUpDecision = _parseRouterDecision(followUp);
-
-      if (followUpDecision.decision is Answer) break;
-      // If another tool is needed, the loop continues with the new decision
-    }
-
-    // ─── Reply + validate loop ─────────────────────────────────────────
-    // Strip router JSON from history — the reply model only sees user/assistant
-    // messages and tool results, not the routing decisions.
-    final replyMessages = messages
-        .where((m) => !(m.role == 'assistant' && m.content.startsWith('Tool call:')))
-        .toList();
-
-    var validateRetries = 0;
+    var retries = 0;
     while (true) {
-      final reply = await generate(replyPrompt, replyMessages);
-      final validation = validateResponse(reply);
+      final text = _textOf(response);
+      final validation = validateResponse(text);
+      if (validation.isSafe) return text;
 
-      if (validation.isSafe) return reply;
+      if (retries >= maxValidateRetries) return validation.sanitizedText;
 
-      if (validateRetries >= maxValidateRetries) {
-        // Use sanitized text as floor — patient never sees banned phrases
-        return validation.sanitizedText;
-      }
-
-      // Feedback retry: tell the model what was wrong
-      messages.add(ChatMessage(
-        role: 'user',
-        content: 'Your response contained banned phrases: '
-            '${validation.flaggedPhrases.join(", ")}. '
-            'Please rephrase without these phrases.',
-      ));
-      validateRetries++;
+      response = await gemma.send(
+        'Your last reply included banned phrases '
+        '(${validation.flaggedPhrases.join(", ")}). '
+        'Please rephrase warmly without them.',
+      );
+      response = await _resolveToolCalls(response);
+      retries++;
     }
   }
 
-  /// Parse router JSON output into a RouterDecision, with fallback.
-  RouterDecision _parseRouterDecision(String raw) {
-    try {
-      final json = salvageJson(raw);
-      return RouterDecision.fromJson(json);
-    } catch (e) {
-      // On any parse failure, default to Answer (safe fallback).
-      // This is intentional — small models often emit malformed JSON.
-      return RouterDecision(decision: const Answer(), reasoning: 'router_fallback');
+  /// Drain any FunctionCallResponse / ParallelFunctionCallResponse by
+  /// dispatching tools locally and feeding results back to the model.
+  ///
+  /// Returns a response guaranteed to be a TextResponse (or an empty one if
+  /// we hit the hop cap without the model converging on prose).
+  Future<ModelResponse> _resolveToolCalls(ModelResponse initial) async {
+    var response = initial;
+    for (var hop = 0; hop < maxHops; hop++) {
+      final calls = _extractCalls(response);
+      if (calls.isEmpty) return response;
+
+      ModelResponse? next;
+      for (final call in calls) {
+        final raw = await dispatchTool(
+          call.name,
+          Map<String, dynamic>.from(call.args),
+          store,
+          embedder: embedder,
+        );
+        final sanitized = sanitizeToolResult(raw);
+        next = await gemma.sendToolResponse(call.name, {'result': sanitized});
+      }
+      response = next ?? response;
     }
+    return response;
+  }
+
+  List<FunctionCallResponse> _extractCalls(ModelResponse response) {
+    if (response is FunctionCallResponse) return [response];
+    if (response is ParallelFunctionCallResponse) return response.calls;
+    return const [];
+  }
+
+  String _textOf(ModelResponse response) {
+    if (response is TextResponse) return response.token.trim();
+    return '';
   }
 }
