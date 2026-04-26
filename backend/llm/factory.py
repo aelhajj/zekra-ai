@@ -44,21 +44,18 @@ def make_chat_model(config: ModelConfig, backend: Backend) -> BaseChatModel:
         case Backend.HF:
             import os
 
-            from huggingface_hub import InferenceClient
             from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
 
+            # `provider` selects the HF inference provider (novita, together, ...).
+            # Passing it on the constructor makes both sync and async clients use
+            # the right token + endpoint. Post-construction `llm.client = ...`
+            # overrides only set the sync client and break chat completion auth.
             llm = HuggingFaceEndpoint(
-                model=config.hf_repo,
                 repo_id=config.hf_repo,
                 task="text-generation",
                 max_new_tokens=config.max_tokens,
                 huggingfacehub_api_token=os.environ.get("HF_TOKEN"),
-            )
-            # Override the default client to use 'together' provider
-            # (default 'novita' has aggressive rate limits)
-            llm.client = InferenceClient(
-                token=os.environ.get("HF_TOKEN"),
-                provider=config.provider or "together",  # type: ignore
+                provider=config.provider or "novita",  # type: ignore[call-arg]
             )
             return ChatHuggingFace(llm=llm, model_id=config.hf_repo)
 

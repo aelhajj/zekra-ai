@@ -47,7 +47,7 @@ GEMMA4_31B = ModelConfig(
     ollama_tag="gemma4:31b",
     hf_repo="google/gemma-4-31B-it",
     supports_vision=True,
-    provider="together",
+    provider="novita",
 )
 
 GEMINI_FLASH = ModelConfig(
