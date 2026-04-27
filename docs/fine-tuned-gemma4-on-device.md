@@ -1,21 +1,26 @@
 # Running a Fine-Tuned Gemma 4 E2B On-Device — the Hard-Earned Recipe
 
-> **2026-04-26: GPU now works.** The single load-bearing fix was dropping `--experimental_lightweight_conversion` from the `litert-torch export_hf` invocation. See finding #8 below for the full diagnosis. This recipe was originally written for the CPU-only fallback; it now runs on Pixel 9 Pro GPU with full delegation (865/865 + 1533/1533 nodes, 1 partition each).
+> **2026-04-26 status (after a full day of iterating):**
+> - **CPU + `--experimental_lightweight_conversion` ON + `dynamic_wi4_afp32` is the proven shipping path.** Quality is intact; first-token latency is reasonable for short chat prompts on Pixel 9 Pro Tensor G4.
+> - **GPU + flag-dropped + `dynamic_wi4_afp32` *loads* with full delegation but produces a quality regression** in chat output. Confirmed via A/B test against the same fine-tuned LoRA running through Ollama on Mac (which works fine). The regression comes from int4 + MLIR canonical folding interacting badly with LoRA-merged scale × weight residuals — folding pre-multiplies the residuals before quantization, and int4 lacks the precision headroom to absorb the resulting distribution shift across 2B parameters and many layers.
+> - **`--quantization_recipe weight_only_int8` (int8 weights, fp32 activations) is the queued next experiment.** Int8 has 16× more values per weight, which should preserve fine-tune quality through MLIR folding while keeping the GPU-friendly graph. Tradeoff: bundle ~5–6 GB instead of ~2.84 GB. Cell 24 in the notebook is already updated for this run.
+>
+> **What this means for the recipe below:** finding #8 (GPU rejection) was the first half of the GPU story. The second half — finding #8a — is that getting the GPU to *accept* the graph wasn't the same as getting *quality* on GPU. Both findings are documented; the working recipe defaults to CPU.
 
 ## TL;DR
 
-We wanted to run a LoRA-fine-tuned Gemma 4 E2B model on a Pixel 9 Pro through `flutter_gemma` / LiteRT-LM. None of the public tooling supports this end-to-end. Here's what actually works:
+We wanted to run a LoRA-fine-tuned Gemma 4 E2B model on a Pixel 9 Pro through `flutter_gemma` / LiteRT-LM. None of the public tooling supports this end-to-end. Here's what actually works *for shipping*:
 
 1. Train LoRA with Unsloth (any config — language + vision + MLP is fine).
 2. Merge with `save_pretrained_merged` → clean HF checkpoint.
 3. Export to `.tflite` via `litert-torch` with two required patches (vision exportable for Gemma 4 + `transformers` pooler static-slice).
-4. **Do *not* pass `--experimental_lightweight_conversion`** — the flag skips MLIR canonical folding passes, leaving 81 `MUL(const, const)` ops in `prefill_decode` that the GPU OpenCL delegate refuses, forcing CPU partitions. Letting MLIR fold them natively at export time costs ~10 extra minutes of Colab time but is the difference between CPU-only and full GPU acceleration.
+4. **Pass `--experimental_lightweight_conversion`** for the shipping bundle — keeps the LoRA-merged scale × weight residuals as separate ops the int4 quantizer scales correctly. Quality is preserved at the cost of CPU-only execution (the GPU OpenCL delegate refuses the unfolded `MUL(const, const)` ops; LiteRT-LM's "fully delegated" assertion then fails engine init on GPU).
 5. Skip `litert-torch`'s `package_model` step entirely.
 6. Build the `.litertlm` bundle yourself, splicing the audio stack + sentinels + speculative drafter **from the official `litert-community/gemma-4-E2B-it-litert-lm` base bundle**, since our LoRA never touched them.
 7. Use the official `llm_metadata.pb` bytes verbatim.
-8. **Run on GPU backend** (`PreferredBackend.gpu` in flutter_gemma).
+8. **Run on CPU backend** (`PreferredBackend.cpu` in flutter_gemma) until the int8 GPU experiment validates.
 
-Result: `LiteRT-LM engine initialized successfully` on GPU + our fine-tuned model generating tokens on-device with full ML Drift / OpenCL delegation.
+Result: `LiteRT-LM engine initialized successfully` on CPU (XNNPack) + our fine-tuned model generating tokens on-device with chat-quality intact and useful TTFT for short prompts.
 
 ---
 
@@ -192,6 +197,36 @@ The flag was inherited from a litert-torch tutorial without testing it OFF. Ther
 
 **Failed alternative path (preserved for future readers):** post-export Python folding via `tflite.ModelT.Pack()` was attempted on 2026-04-26 before the flag-drop fix. Both candidate schema packages (`pip install tflite`, `tensorflow.lite.python.schema_py_generated`) had broken buffer round-trip on Colab — the second silently dropped 97-99% of buffer data, producing a 0.18 GB corrupt bundle. The upstream MLIR fix sidestepped this entirely.
 
+### 8a. The GPU "fix" works structurally but regresses chat quality (2026-04-26)
+
+After dropping the flag and confirming GPU full delegation, on-device chat quality dropped noticeably — the model produced flat/template-y replies, occasional language switching mid-sentence, and in one case a burst of training-data leakage ("PBoxLayout.selectAllProofing" + foreign-script tokens). Two A/B tests isolated the cause:
+
+1. The *same* fine-tuned weights running through Ollama on Mac (GGUF path, no LiteRT export) → coherent, expected quality.
+2. The *same* Flutter + Pixel + system prompt with the **lightweight-flag-ON CPU bundle** → coherent, expected quality.
+3. The *same* Flutter + Pixel + system prompt with the **flag-OFF GPU bundle** → degraded.
+
+So: not the fine-tune, not the device, not the prompt. The flag-OFF export pipeline is the regression for fine-tuned weights on int4 quantization. **The MLIR canonical folding pass and the int4 quantizer interact badly when LoRA-merged scale × weight residuals are present.** Roughly:
+
+- **With the flag on (lightweight)**: original `scale` and `weight` survive as separate constants. Quantizer sees the original distribution → picks int4 scales appropriate for that distribution → runtime computes `scale × weight × activation` with reasonable precision.
+- **With the flag off (full canonical)**: MLIR folds `scale × weight = product` at fp32 export time. Quantizer sees a *different* distribution (the products) → picks different int4 scales → runtime computes `product × activation`. The folded product distribution is the LoRA-modified one; int4's 16 values per weight don't have enough headroom to represent it without precision drift compounding across 2B params and many layers.
+
+This is genuinely subtle: the fold is mathematically equivalent at fp32 but not at int4. The "experimental" in the flag name probably reflects this exact gotcha.
+
+**The next experiment (cell 24 in the notebook is already updated to run it):**
+
+```bash
+litert-torch export_hf <merged> <out> \
+    --externalize_embedder \
+    --quantization_recipe weight_only_int8 \   # was: dynamic_wi4_afp32
+    --vision_encoder_quantization_recipe "" \
+    --task image_text_to_text
+# (no --experimental_lightweight_conversion — keep the GPU-friendly folded graph)
+```
+
+Hypothesis: int8 has 16× more values per weight, giving enough headroom for the folded LoRA distribution to quantize cleanly. Bundle grows from ~2.84 GB to ~5–6 GB. If quality is preserved, GPU is unlocked for fine-tuned bundles. If not → the int4 + folding interaction is unfixable in the public toolchain and we ship CPU.
+
+**Until that experiment runs, ship CPU.** The fine-tuned model on Pixel 9 Pro CPU is functional and useful for chat-length inputs.
+
 ---
 
 ## Final recipe
@@ -236,12 +271,13 @@ Strip `quantization_config` from the merged model's `config.json`.
 ```bash
 litert-torch export_hf /path/to/merged /content/export \
     --externalize_embedder \
+    --experimental_lightweight_conversion \
     --quantization_recipe dynamic_wi4_afp32 \
     --vision_encoder_quantization_recipe "" \
     --task image_text_to_text
 ```
 
-**Do not pass `--experimental_lightweight_conversion`** — see finding #8. Letting MLIR run its full canonical folding passes is what makes the resulting graph GPU-compatible.
+**Pass `--experimental_lightweight_conversion`** for the shipping bundle — this is the CPU path, and it preserves quality on int4 (see finding #8a). For GPU experiments (int8 or otherwise), drop the flag — but expect to revalidate quality before shipping.
 
 The final `Package model` step will fail with `TypeError: 'NoneType' object is not subscriptable`. That's fine — we don't use it.
 
@@ -271,7 +307,7 @@ python notebooks/extract_tflite.py gemma-4-E2B-it.litertlm 11 mtp_drafter.tflite
 // flutter/lib/services/gemma_service.dart
 _model = await FlutterGemma.getActiveModel(
   maxTokens: 2048,
-  preferredBackend: PreferredBackend.gpu,
+  preferredBackend: PreferredBackend.cpu,  // until int8 GPU experiment validates
 );
 ```
 
