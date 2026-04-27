@@ -1,34 +1,58 @@
+import 'package:chrono_dart/chrono_dart.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/enums.dart';
-import '../vision/face_embedder.dart';
-import '../vision/face_search.dart';
+
+/// Per-conversation state for the `get_help` 3-step protocol.
+///
+/// Step 1 (`presence`) — acknowledge the patient's feeling without solving.
+/// Step 2 (`reflect`) — mirror what they're experiencing back to them.
+/// Step 3 (`caregiver`) — surface the caregiver phone verbatim.
+///
+/// State must be reset when a new chat session starts so a returning patient
+/// gets the gentle ramp again rather than landing on step 3 cold.
+class HelpProtocolState {
+  int _step = 0;
+
+  int get nextStep => _step;
+
+  /// Advance one step and return the value that was current before the bump.
+  int advance() {
+    final current = _step;
+    if (_step < 2) _step += 1;
+    return current;
+  }
+
+  void reset() => _step = 0;
+}
 
 /// Tool schemas for flutter_gemma's native function calling.
 ///
-/// Each entry mirrors one of Zekra's domain actions. The model sees these
-/// schemas via flutter_gemma's auto-injected tools prompt and emits a
-/// FunctionCallResponse when it wants to invoke one; otherwise it replies
-/// in prose (no explicit `answer` tool needed).
+/// Mirrors the seven-tool surface in `backend/agent/tool_schemas.py` (the
+/// source of truth shared with the fine-tune data generator). `identify_person`
+/// is intentionally absent — image-bearing turns dispatch face matching
+/// directly from the UI, bypassing the LLM tool surface.
 List<Tool> buildZekraTools() => const [
   Tool(
     name: 'make_note',
     description:
-        'Save a short observation the patient just stated: object location, '
-        'routine, preference, phone number, family detail. Use this for every '
-        'declarative fact the patient tells you.',
+        'Save an observation the patient just stated so it can be recalled '
+        'in future conversations. Call whenever the patient mentions an object '
+        'location, a daily routine, a preference, or a standing fact.',
     parameters: {
       'type': 'object',
       'properties': {
         'topic': {
           'type': 'string',
-          'description': 'A short slug for the observation, e.g. "keys_location".',
+          'description':
+              "Short slug for the subject of the note, e.g. 'keys', 'coffee_preference', 'morning_routine'.",
         },
         'content': {
           'type': 'string',
-          'description': 'The observation itself, e.g. "on the counter".',
+          'description':
+              "The specific observation in the patient's own words, e.g. 'on the kitchen counter'.",
         },
       },
       'required': ['topic', 'content'],
@@ -37,109 +61,88 @@ List<Tool> buildZekraTools() => const [
   Tool(
     name: 'lookup',
     description:
-        'Look up where something usually is or what the patient usually does. '
-        'Use when the patient asks "where are my X?" or "what do I take with Y?".',
+        'Search stored observations for a topic. Use when the patient asks '
+        'where something is, what they usually do, or any question about '
+        'their daily life and habits.',
     parameters: {
       'type': 'object',
       'properties': {
         'topic': {
           'type': 'string',
-          'description': 'The topic to look up, e.g. "glasses" or "breakfast_meds".',
+          'description': "Subject to look up, e.g. 'keys', 'wallet', 'morning routine'.",
         },
       },
       'required': ['topic'],
     },
   ),
   Tool(
-    name: 'find_person',
-    description: 'Find a person in the knowledge graph by name.',
-    parameters: {
-      'type': 'object',
-      'properties': {
-        'name': {'type': 'string', 'description': 'The person\'s name.'},
-      },
-      'required': ['name'],
-    },
-  ),
-  Tool(
-    name: 'get_person_profile',
-    description:
-        'Fetch full profile (relationship, notes, photos, related people) '
-        'for a known person id. Prefer find_person when given a name.',
-    parameters: {
-      'type': 'object',
-      'properties': {
-        'person_id': {'type': 'string', 'description': 'The person\'s uid.'},
-      },
-      'required': ['person_id'],
-    },
-  ),
-  Tool(
-    name: 'list_people',
-    description: 'List everyone the patient knows.',
-    parameters: {'type': 'object', 'properties': {}},
-  ),
-  Tool(
-    name: 'get_memories',
-    description:
-        'Retrieve shared memories, optionally scoped to one person by id. '
-        'Use when the patient asks about past experiences or old times.',
-    parameters: {
-      'type': 'object',
-      'properties': {
-        'person_id': {
-          'type': 'string',
-          'description': 'Optional person uid to scope memories to one person.',
-        },
-      },
-    },
-  ),
-  Tool(
-    name: 'get_events',
-    description:
-        'List upcoming events (appointments, scheduled activities).',
-    parameters: {'type': 'object', 'properties': {}},
-  ),
-  Tool(
-    name: 'get_reminders',
-    description:
-        'List pending reminders, optionally filtered by category.',
-    parameters: {
-      'type': 'object',
-      'properties': {
-        'category': {
-          'type': 'string',
-          'description': 'Optional category filter (e.g. "medication").',
-        },
-      },
-    },
-  ),
-  Tool(
     name: 'check_meds',
-    description: 'Report today\'s medication schedule and which doses are taken.',
+    description:
+        "Check today's medication status: what is due and what has been "
+        'taken. Use when the patient asks about their pills, medication, or '
+        'whether they have already taken a dose today.',
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'today_summary',
     description:
-        'Summarise what\'s on the patient\'s plate today: reminders + '
-        'overdue medication doses. Use when the patient asks about their day.',
+        "Get today's agenda: due reminders, scheduled events, and any overdue "
+        'medication doses. Use when the patient asks what is happening today, '
+        'what they need to do, or as the opening when they greet the assistant.',
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
-    name: 'identify_person',
+    name: 'get_memories',
     description:
-        'Identify the person in a photo from the on-device knowledge graph. '
-        'Use only when an image path is available.',
+        'Retrieve shared memories about a person the patient named. Use when '
+        "the patient says 'tell me about X' or wants to remember someone by "
+        'name. Photo-driven recognition uses a separate flow.',
     parameters: {
       'type': 'object',
       'properties': {
-        'image_path': {
+        'person_name': {
           'type': 'string',
-          'description': 'Local filesystem path to the photo.',
+          'description':
+              "The person's name as the patient said it. The dispatcher fuzzy-matches against the knowledge graph.",
         },
       },
-      'required': ['image_path'],
+      'required': ['person_name'],
+    },
+  ),
+  Tool(
+    name: 'get_help',
+    description:
+        "Surface the patient's primary caregiver contact information when "
+        'they express distress, disorientation, feeling lost, fear, or '
+        'explicitly ask for help. Use when the patient says they do not feel '
+        'safe, want to reach someone, sound anxious, or signal they need '
+        'human support — not for vague or calm uncertainty (use a plain '
+        'reply for those).',
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'create_reminder',
+    description:
+        'Schedule a reminder that will surface to the patient at a specific '
+        "time. Use when the patient asks to be reminded of a task with a "
+        "trigger time, e.g. 'remind me to water the plant at 5pm'. For "
+        'descriptive observations without a trigger time, use make_note.',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'title': {
+          'type': 'string',
+          'description': "Short label for the reminder, e.g. 'water the plant'.",
+        },
+        'trigger_at': {
+          'type': 'string',
+          'description':
+              "When the reminder should fire, in the patient's natural language "
+              "— e.g. '5pm', 'tomorrow morning', 'in 2 hours'. Pass the words "
+              'through verbatim; the dispatcher parses them. Do not convert to ISO 8601.',
+        },
+      },
+      'required': ['title', 'trigger_at'],
     },
   ),
 ];
@@ -153,31 +156,30 @@ Future<String> dispatchTool(
   String name,
   Map<String, dynamic> args,
   ZekraStore store, {
-  FaceEmbedder? embedder,
+  HelpProtocolState? helpState,
+  String? caregiverPhone,
+  DateTime? now,
 }) async {
   switch (name) {
     case 'make_note':
       return _makeNote(store, _str(args, 'topic'), _str(args, 'content'));
     case 'lookup':
       return _lookup(store, _str(args, 'topic'));
-    case 'find_person':
-      return _findPerson(store, _str(args, 'name'));
-    case 'get_person_profile':
-      return _getPersonProfile(store, _str(args, 'person_id'));
-    case 'list_people':
-      return _listPeople(store);
     case 'get_memories':
-      return _getMemories(store, personId: _strOrNull(args, 'person_id'));
-    case 'get_events':
-      return _getEvents(store);
-    case 'get_reminders':
-      return _getReminders(store, category: _strOrNull(args, 'category'));
+      return _getMemories(store, _str(args, 'person_name'));
     case 'check_meds':
       return _checkMeds(store);
     case 'today_summary':
-      return _todaySummary(store);
-    case 'identify_person':
-      return _identifyPerson(store, _str(args, 'image_path'), embedder: embedder);
+      return _todaySummary(store, now ?? DateTime.now());
+    case 'get_help':
+      return _getHelp(helpState ?? HelpProtocolState(), caregiverPhone);
+    case 'create_reminder':
+      return _createReminder(
+        store,
+        _str(args, 'title'),
+        _str(args, 'trigger_at'),
+        now ?? DateTime.now(),
+      );
     default:
       return "Unknown tool '$name'. Reply to the patient without it.";
   }
@@ -186,126 +188,7 @@ Future<String> dispatchTool(
 String _str(Map<String, dynamic> args, String key) =>
     (args[key] as String?)?.trim() ?? '';
 
-String? _strOrNull(Map<String, dynamic> args, String key) {
-  final value = args[key];
-  if (value is! String) return null;
-  final trimmed = value.trim();
-  return trimmed.isEmpty ? null : trimmed;
-}
-
 // ─── Tool implementations ────────────────────────────────────────────────────
-
-String _findPerson(ZekraStore store, String name) {
-  final people = store.findPeopleByName(name);
-  if (people.isEmpty) return "No person found matching '$name'. Try a different name or spelling.";
-  return _formatPeople(people);
-}
-
-String _getPersonProfile(ZekraStore store, String personId) {
-  final person = store.getPersonByUid(personId);
-  if (person == null) return "Person '$personId' not found. Use find_person to search first.";
-
-  final lines = [
-    'Person: name=${person.name}, relationship=${person.relationship}',
-    if (person.description != null) 'description=${person.description}',
-    if (person.dateOfBirth != null) 'date_of_birth=${person.dateOfBirth}',
-    if (person.notes != null) 'notes=${person.notes}',
-  ];
-
-  final faceDetections = person.faceDetections.toList();
-  if (faceDetections.isNotEmpty) {
-    final photoLabels = <String>{};
-    for (final fd in faceDetections) {
-      final photo = fd.photo.target;
-      if (photo != null) photoLabels.add(photo.label);
-    }
-    if (photoLabels.isNotEmpty) {
-      lines.add('\nPhotos:\n${photoLabels.map((l) => '  - $l').join('\n')}');
-    }
-  }
-
-  final relationships = store.relationshipsForPerson(personId);
-  if (relationships.isNotEmpty) {
-    lines.add('\nRelated people:');
-    for (final rel in relationships) {
-      final other = rel.fromPerson.target?.uid == personId
-          ? rel.toPerson.target
-          : rel.fromPerson.target;
-      if (other != null) {
-        lines.add('  - ${other.name} (${rel.relationType})');
-      }
-    }
-  }
-
-  return lines.join('\n');
-}
-
-String _getMemories(ZekraStore store, {String? personId}) {
-  final memories = personId != null
-      ? store.memoriesForPerson(personId)
-      : store.listMemories();
-
-  if (memories.isEmpty) {
-    return 'No memories found.${personId != null ? ' Try searching without a person filter.' : ''}';
-  }
-
-  return memories.take(10).map((m) {
-    final parts = ['title=${m.title}', 'description=${m.description}'];
-    if (m.date != null) parts.add('date=${m.date}');
-    return parts.join(', ');
-  }).indexed.map((e) => '${e.$1 + 1}. ${e.$2}').join('\n');
-}
-
-String _getEvents(ZekraStore store) {
-  final events = store.listEvents();
-  if (events.isEmpty) return 'No events found.';
-  return events.take(10).map((e) {
-    return 'title=${e.title}, event_date=${e.eventDate}, type=${e.eventType}';
-  }).indexed.map((e) => '${e.$1 + 1}. ${e.$2}').join('\n');
-}
-
-String _getReminders(ZekraStore store, {String? category}) {
-  var reminders = store.listReminders(pendingOnly: true);
-  if (category != null) {
-    reminders = reminders.where((r) => r.category == category).toList();
-  }
-  if (reminders.isEmpty) {
-    return 'No reminders due.${category != null ? " Try without a category filter." : ''}';
-  }
-  return 'Reminders due soon:\n${reminders.map(_formatReminder).join('\n')}';
-}
-
-String _listPeople(ZekraStore store) {
-  final people = store.listPeople();
-  if (people.isEmpty) return 'No people found in the knowledge graph.';
-  return _formatPeople(people);
-}
-
-Future<String> _identifyPerson(
-  ZekraStore store,
-  String imagePath, {
-  FaceEmbedder? embedder,
-}) async {
-  final emb = embedder ?? FaceEmbedder();
-  List<double>? vec;
-  try {
-    vec = await emb.embed(imagePath);
-  } catch (_) {
-    return "I couldn't detect a face in the photo. Could you try taking another photo with the person's face clearly visible?";
-  }
-
-  if (vec == null) {
-    return "I couldn't detect a face in the photo. Could you try taking another photo with the person's face clearly visible?";
-  }
-
-  final candidates = searchByVector(store, vec);
-  if (candidates.isEmpty) {
-    return "I don't recognize this person yet. Would you like to take a photo so your family can help me learn who they are?";
-  }
-
-  final contexts = getCandidateContext(store, candidates);
-  return contexts.map((c) => c.toPromptString()).join('\n---\n');
-}
 
 String _makeNote(ZekraStore store, String topic, String content) {
   final note = NoteEntity(
@@ -346,6 +229,66 @@ String _lookup(ZekraStore store, String topic) {
   return "Observations for '$topic':\n${lines.join('\n')}";
 }
 
+/// Fuzzy-match `personName` against the knowledge graph and return memories.
+///
+/// Strategy: ObjectBox `contains` (case-insensitive) catches "Sarah" vs
+/// "Sarah Smith"; on miss, we fall back to a token-overlap pass so nicknames
+/// the model echoes verbatim ("my daughter") still surface a candidate the
+/// reply layer can hedge on.
+String _getMemories(ZekraStore store, String personName) {
+  if (personName.isEmpty) {
+    return 'I need a name to look up memories for. Tell me who you mean.';
+  }
+
+  final candidates = _resolvePerson(store, personName);
+  if (candidates.isEmpty) {
+    return "I don't have anyone named '$personName' in your circle yet.";
+  }
+
+  // Single confident match — return their memories. Multiple matches —
+  // surface the ambiguity so the reply layer can ask which one.
+  if (candidates.length > 1) {
+    final names = candidates.take(3).map((p) => p.name).join(', ');
+    return "Multiple people match '$personName': $names. Ask which one.";
+  }
+
+  final person = candidates.first;
+  final memories = store.memoriesForPerson(person.uid);
+  if (memories.isEmpty) {
+    return 'No shared memories saved for ${person.name} yet.';
+  }
+
+  final lines = memories.take(10).indexed.map((entry) {
+    final (i, m) = entry;
+    final parts = ['title=${m.title}', 'description=${m.description}'];
+    if (m.date != null) parts.add('date=${m.date}');
+    return '${i + 1}. ${parts.join(', ')}';
+  });
+  return 'Memories with ${person.name} (${person.relationship}):\n${lines.join('\n')}';
+}
+
+List<PersonEntity> _resolvePerson(ZekraStore store, String personName) {
+  final exact = store.findPeopleByName(personName);
+  if (exact.isNotEmpty) return exact;
+
+  // Token-overlap fallback: split "uncle ahmad" → ["uncle", "ahmad"], try
+  // each token against the store, pick people that match any non-trivial token.
+  final tokens = personName
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .where((t) => t.length >= 3)
+      .toSet();
+  if (tokens.isEmpty) return const [];
+
+  final hits = <String, PersonEntity>{};
+  for (final token in tokens) {
+    for (final person in store.findPeopleByName(token)) {
+      hits[person.uid] = person;
+    }
+  }
+  return hits.values.toList();
+}
+
 String _checkMeds(ZekraStore store) {
   final schedules = store.listActiveSchedules();
   if (schedules.isEmpty) {
@@ -360,10 +303,10 @@ String _checkMeds(ZekraStore store) {
     return '- $med at $times — $status';
   });
 
-  return 'Today\'s medications:\n${lines.join('\n')}';
+  return "Today's medications:\n${lines.join('\n')}";
 }
 
-String _todaySummary(ZekraStore store) {
+String _todaySummary(ZekraStore store, DateTime now) {
   final parts = <String>[];
 
   final reminders = store.listReminders(pendingOnly: true);
@@ -371,13 +314,11 @@ String _todaySummary(ZekraStore store) {
     parts.add('Due today:\n${reminders.map((r) => '  - ${_formatReminder(r)}').join('\n')}');
   }
 
-  final now = DateTime.now();
   final schedules = store.listActiveSchedules();
   if (schedules.isNotEmpty) {
     final overdueLines = <String>[];
     for (final sched in schedules) {
-      final times = sched.times;
-      final pastDue = _pastDueTimes(times, now);
+      final pastDue = _pastDueTimes(sched.times, now);
       final logs = store.logsForSchedule(sched.uid, todayOnly: true);
       final outstanding = pastDue.length - logs.length;
       if (outstanding > 0) {
@@ -394,16 +335,50 @@ String _todaySummary(ZekraStore store) {
   return parts.join('\n\n');
 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-String _formatPeople(List<PersonEntity> people) {
-  return people.indexed.map((e) {
-    final (i, p) = e;
-    final parts = ['id=${p.uid}', 'name=${p.name}', 'relationship=${p.relationship}'];
-    if (p.description != null) parts.add('description=${p.description}');
-    return '${i + 1}. ${parts.join(', ')}';
-  }).join('\n');
+String _getHelp(HelpProtocolState state, String? caregiverPhone) {
+  final step = state.advance();
+  switch (step) {
+    case 0:
+      return 'STEP=presence\nGuidance: stay with the patient. Acknowledge the feeling in one warm sentence — no solution, no caregiver mention yet.';
+    case 1:
+      return 'STEP=reflect\nGuidance: reflect back what you sense ("you sound worried"). Ask one gentle, open question to keep them talking — still no caregiver yet.';
+    default:
+      final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
+          ? 'no caregiver phone saved yet'
+          : caregiverPhone;
+      return "STEP=caregiver\nCaregiver phone: $phone\nGuidance: surface the phone verbatim — read it slowly, offer to call together.";
+  }
 }
+
+String _createReminder(
+  ZekraStore store,
+  String title,
+  String triggerAtRaw,
+  DateTime now,
+) {
+  if (title.isEmpty) {
+    return 'I need a short title to set a reminder. What should it be about?';
+  }
+  if (triggerAtRaw.isEmpty) {
+    return "I need a time too — say when, like 'at 5pm' or 'tomorrow morning'.";
+  }
+
+  final parsed = Chrono.parseDate(triggerAtRaw, now);
+  if (parsed == null) {
+    return "I couldn't read '$triggerAtRaw' as a time. Try 'at 5pm' or 'tomorrow morning'.";
+  }
+
+  final reminder = ReminderEntity(
+    uid: 'r_${now.millisecondsSinceEpoch}',
+    title: title,
+    triggerAt: parsed.toIso8601String(),
+    category: 'todo',
+  );
+  store.putReminder(reminder);
+  return 'Reminder set: $title at ${parsed.toIso8601String().substring(0, 16)} (id: ${reminder.uid})';
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
 String _formatReminder(ReminderEntity r) {
   final when = r.triggerAt != null

@@ -4,6 +4,11 @@ Replaces free-form tool-calling by picking one action (and its args) via a
 Pydantic discriminated union. Small open models (Gemma 4 2B) are reliable at
 JSON classification into a fixed label set; they are not reliable at deciding
 whether to invoke a tool in the middle of a conversation.
+
+The action set mirrors `backend/agent/tool_schemas.py` (the source of truth
+shared with fine-tune data generation): seven user-facing actions plus
+`answer` for prose-only turns and `identify_person` reserved for the image
+bypass path.
 """
 
 import asyncio
@@ -25,7 +30,7 @@ class Answer(BaseModel):
 
 
 class MakeNote(BaseModel):
-    """Save an observation the patient has just stated."""
+    """Save an observation the patient just stated."""
 
     action: Literal["make_note"] = "make_note"
     topic: str = Field(description="Normalized slug, e.g. 'keys_location', 'coffee_preference'.")
@@ -37,46 +42,6 @@ class Lookup(BaseModel):
 
     action: Literal["lookup"] = "lookup"
     topic: str
-
-
-class FindPerson(BaseModel):
-    """Find a person by name."""
-
-    action: Literal["find_person"] = "find_person"
-    name: str
-
-
-class GetPersonProfile(BaseModel):
-    """Get the full profile of a person by ID."""
-
-    action: Literal["get_person_profile"] = "get_person_profile"
-    person_id: str
-
-
-class ListPeople(BaseModel):
-    """List all people in the knowledge graph."""
-
-    action: Literal["list_people"] = "list_people"
-
-
-class GetMemories(BaseModel):
-    """Get shared memories, optionally filtered by a person."""
-
-    action: Literal["get_memories"] = "get_memories"
-    person_id: str | None = None
-
-
-class GetEvents(BaseModel):
-    """Get scheduled events."""
-
-    action: Literal["get_events"] = "get_events"
-
-
-class GetReminders(BaseModel):
-    """Get reminders due within the next 24 hours."""
-
-    action: Literal["get_reminders"] = "get_reminders"
-    category: str | None = None
 
 
 class CheckMeds(BaseModel):
@@ -91,6 +56,34 @@ class TodaySummary(BaseModel):
     action: Literal["today_summary"] = "today_summary"
 
 
+class GetMemories(BaseModel):
+    """Retrieve shared memories about a person the patient named."""
+
+    action: Literal["get_memories"] = "get_memories"
+    person_name: str = Field(
+        description="The person's name as the patient said it; the dispatcher fuzzy-matches."
+    )
+
+
+class GetHelp(BaseModel):
+    """Surface caregiver contact info when the patient signals distress."""
+
+    action: Literal["get_help"] = "get_help"
+
+
+class CreateReminder(BaseModel):
+    """Schedule a reminder at a natural-language time."""
+
+    action: Literal["create_reminder"] = "create_reminder"
+    title: str = Field(description="Short label, e.g. 'water the plant'.")
+    trigger_at: str = Field(
+        description=(
+            "Natural-language time phrase, e.g. '5pm', 'tomorrow morning', "
+            "'in 2 hours'. Pass the patient's words verbatim — do NOT convert to ISO 8601."
+        )
+    )
+
+
 class IdentifyPerson(BaseModel):
     """Identify a person from a photo. Dispatched via image bypass, not via router."""
 
@@ -102,14 +95,11 @@ Decision = Annotated[
     Answer
     | MakeNote
     | Lookup
-    | FindPerson
-    | GetPersonProfile
-    | ListPeople
-    | GetMemories
-    | GetEvents
-    | GetReminders
     | CheckMeds
     | TodaySummary
+    | GetMemories
+    | GetHelp
+    | CreateReminder
     | IdentifyPerson,
     Field(discriminator="action"),
 ]
@@ -142,7 +132,6 @@ async def router_node(state: AgentState) -> dict:
     messages = prepare_messages_for_agent(state["messages"], system_message)
     decision: RouterDecision
     try:
-        # asyncio.to_thread loses the generic return type; cast recovers it
         decision = cast(
             RouterDecision,
             await asyncio.to_thread(

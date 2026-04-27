@@ -1225,3 +1225,28 @@ Existing `PersonEntity.relationship` strings ("daughter", "doctor") become atomi
 - [graphview – pub.dev](https://pub.dev/packages/graphview) — chosen visualization package
 - [Geni – How do I add someone to my tree?](https://help.geni.com/hc/en-us/articles/229703087-How-do-I-add-someone-to-my-tree) — UX pattern reference
 - GEDCOM specification — atomic-edge data model reference (the genealogy world's de-facto standard)
+
+## 2026-04-26: Agent tool surface — seven tools, `get_help` 3-step ramp, NL `trigger_at`
+
+### Decision
+
+The patient-facing chat agent exposes **seven tools** (down from twelve), a single source of truth at [backend/agent/tool_schemas.py](../backend/agent/tool_schemas.py) consumed by both the Flutter runtime and the fine-tune data generator: `make_note`, `lookup`, `check_meds`, `today_summary`, `get_memories`, `get_help`, `create_reminder`. `identify_person` stays reserved for the image-bypass path but is intentionally absent from the LLM-visible catalogue.
+
+- **Drop `find_person`, `get_person_profile`, `list_people`, `get_events`, `get_reminders`** — all five collapse into the remaining tools without information loss. `get_memories(person_name)` does fuzzy lookup + memory recall in one shot, and `today_summary` covers the agenda surface end-to-end. Fewer choices = a more reliable router on a 2B model.
+- **`get_memories` takes `person_name`, not `person_id`.** A patient says "tell me about Sarah," not "tell me about person_id 7afd". The dispatcher fuzzy-matches: ObjectBox / Kuzu `CONTAINS` first, then a per-token fallback so phrases like "uncle ahmad" still resolve. Multiple-match cases return an ambiguity string the reply layer can disambiguate.
+- **`create_reminder(trigger_at: natural_language)`.** The model passes the patient's words through verbatim ('5pm', 'tomorrow morning', 'in 2 hours'); date math happens deterministically in dispatch. Flutter uses [chrono_dart](https://pub.dev/packages/chrono_dart); Python uses [dateparser](https://pypi.org/project/dateparser/). Letting a 2B model produce ISO-8601 timestamps cost us silent off-by-day errors during pilot v2 — pulling the math out of the LLM resolved them.
+- **`get_help` is a 3-step protocol, not a single phone-number dump.** Step 0 (*presence*) acknowledges the feeling without solving. Step 1 (*reflect*) mirrors and asks one open question. Step 2 (*caregiver*) reads the saved phone verbatim. State lives in a `HelpProtocolState` cursor on the `ChatAgent`, reset when a new Gemma session starts. Grounded in DAWN Method validation therapy (see [docs/research-literature-review.md](research-literature-review.md)) — going straight to the phone when a patient says "I'm scared" reads as cold and skips the part patients most need.
+- **`Now:` and `Location:` blocks are baked into the system prompt at session start**, not appended per-turn. flutter_gemma's `InferenceChat` is created once; restarting it per turn fights the library's session caching. The chat tab calls `buildSystemPrompt(now, location, caregiverPhone)` at `startSession` time and we restart the session when context drifts (date roll-over or location change). `Location:` defaults to `unknown` until Phase 9 wires Wi-Fi/GPS inference.
+- **`caregiverPhone` is a separate field on `PatientProfileEntity`** from `emergencyContactPhone`. The caregiver is the person living with / managing the patient; the emergency contact is the medical-escalation route. They overlap for some families and not others; conflating them would surface the wrong number in the wrong context.
+
+### Why not the previous twelve-tool surface
+
+Pilot v2 of the fine-tune data showed Gemma 4 E2B routing reliably on `make_note` / `today_summary` but mis-selecting between `find_person` / `get_memories` (~20% confusion in router examples). The old surface forced the model to pick the right step in a multi-step lookup ("find the person, then fetch their profile, then get memories") — a chain a 2B model handles unreliably. Folding all of that behind `get_memories(person_name)` removes the chain at the model surface and pushes it into deterministic dispatch.
+
+### References
+
+- [backend/agent/tool_schemas.py](../backend/agent/tool_schemas.py) — source of truth, consumed by `tokenizer.apply_chat_template(tools=...)` for fine-tune generation and by `flutter_gemma.createChat(tools: ...)` at runtime
+- [chrono_dart – pub.dev](https://pub.dev/packages/chrono_dart) — Dart natural-language datetime parser
+- [dateparser – PyPI](https://pypi.org/project/dateparser/) — Python equivalent
+- 2026-04-12 (Router-over-ReAct) — establishes the structured-output dispatch model that this surface plugs into
+- DAWN Method (validation therapy) — the source for the presence → reflect → caregiver ramp in `get_help`

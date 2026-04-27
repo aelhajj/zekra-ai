@@ -366,6 +366,12 @@ class PatientProfileEntity {
   String emergencyContactPhone;
   String emergencyContactRelationship;
 
+  /// Primary caregiver's phone, surfaced verbatim by the agent's `get_help`
+  /// step 3. Distinct from the emergency contact: a daughter who lives with
+  /// the patient is the caregiver; an out-of-state son is the emergency
+  /// contact for medical escalation. Empty string until onboarding fills it.
+  String caregiverPhone;
+
   PatientProfileEntity({
     required this.name,
     this.preferredName = '',
@@ -375,6 +381,7 @@ class PatientProfileEntity {
     this.emergencyContactName = '',
     this.emergencyContactPhone = '',
     this.emergencyContactRelationship = '',
+    this.caregiverPhone = '',
   });
 }
 
