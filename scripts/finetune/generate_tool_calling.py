@@ -29,9 +29,9 @@ from backend.llm.factory import make_chat_model
 from backend.llm.models import GEMMA4_31B, Backend
 from backend.llm.retry import llm_retry
 from data.finetune.synthetic.tool_calling_seeds import (
+    GENERATION_BRIEF,
     PATIENT_POOL,
     SEEDS,
-    generation_brief,
 )
 
 load_dotenv()
@@ -168,6 +168,9 @@ SCENARIOS: list[Scenario] = [
         "patient asks to be reminded of a daily task at a fixed time",
     ),
     # ----- answer (no tool, plain reply) -----
+    # Important: avoid scenarios that imply external data we don't have
+    # (current time, weather, news) — those would teach the model to
+    # confabulate dynamic info. v2 can add a get_current_time tool if needed.
     Scenario("answer", "patient says good morning"),
     Scenario(
         "answer", "patient expresses sadness or worry — wants emotional support"
@@ -175,7 +178,7 @@ SCENARIOS: list[Scenario] = [
     Scenario("answer", "patient says thank you"),
     Scenario(
         "answer",
-        "patient asks a casual conversational question (weather, time of day) that does not need a tool",
+        "patient makes small talk or comments on their own mood (e.g. 'how are you?', 'I'm feeling okay today')",
     ),
     Scenario("answer", "patient expresses a fond memory or feeling of loneliness"),
 ]
@@ -194,7 +197,7 @@ def _build_user_prompt(
         else "NO TOOL — plain text assistant reply only"
     )
     return f"""\
-{generation_brief()}
+{GENERATION_BRIEF}
 
 # Few-shot examples of correctly formatted training data
 {seed_block}

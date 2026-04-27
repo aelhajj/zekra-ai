@@ -53,7 +53,19 @@ GEMMA4_31B = ModelConfig(
 GEMINI_FLASH = ModelConfig(
     ollama_tag="",
     hf_repo="",
-    genai_model="gemini-2.0-flash",
+    genai_model="gemini-2.5-flash",
+)
+
+GEMINI_PRO = ModelConfig(
+    ollama_tag="",
+    hf_repo="",
+    genai_model="gemini-2.5-pro",
+)
+
+GEMINI_FLASH_LITE = ModelConfig(
+    ollama_tag="",
+    hf_repo="",
+    genai_model="gemini-2.5-flash-lite",
 )
 
 QWEN35_27B = ModelConfig(
@@ -77,6 +89,8 @@ class ModelName(StrEnum):
     GEMMA4_E4B = "gemma4-e4b"
     GEMMA4_31B = "gemma4-27b"
     GEMINI_FLASH = "gemini-flash"
+    GEMINI_PRO = "gemini-pro"
+    GEMINI_FLASH_LITE = "gemini-flash-lite"
     QWEN35_27B = "qwen3.5-27b"
     LLAMA4_SCOUT = "llama4-scout"
 
@@ -86,6 +100,8 @@ CONFIGS: dict[ModelName, ModelConfig] = {
     ModelName.GEMMA4_E4B: GEMMA4_E4B,
     ModelName.GEMMA4_31B: GEMMA4_31B,
     ModelName.GEMINI_FLASH: GEMINI_FLASH,
+    ModelName.GEMINI_PRO: GEMINI_PRO,
+    ModelName.GEMINI_FLASH_LITE: GEMINI_FLASH_LITE,
     ModelName.QWEN35_27B: QWEN35_27B,
     ModelName.LLAMA4_SCOUT: LLAMA4_SCOUT,
 }

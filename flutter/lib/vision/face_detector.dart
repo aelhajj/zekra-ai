@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
 /// Result of detecting a single face in an image.
@@ -34,7 +35,7 @@ class ZekraFaceDetector {
       enableLandmarks: true,
       enableContours: false,
       performanceMode: FaceDetectorMode.accurate,
-      minFaceSize: 0.1,
+      minFaceSize: 0.03,
     ),
   );
 
@@ -42,6 +43,7 @@ class ZekraFaceDetector {
   Future<List<DetectedFaceResult>> detect(String imagePath) async {
     final inputImage = InputImage.fromFilePath(imagePath);
     final faces = await _detector.processImage(inputImage);
+    debugPrint('ZekraFaceDetector: ML Kit returned ${faces.length} faces for $imagePath');
 
     return faces.map((face) {
       final bbox = face.boundingBox;

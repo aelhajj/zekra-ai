@@ -34,15 +34,20 @@ class GemmaService {
       await FlutterGemma.initialize();
 
       if (modelPath != null) {
-        await FlutterGemma.installModel(modelType: ModelType.gemmaIt)
-            .fromFile(modelPath)
-            .install();
+        // fileType: litertlm routes systemInstruction through the native
+        // LiteRT-LM engine. With the default (task), flutter_gemma falls
+        // back to a Dart-side `[System: ...]` prepend that Gemma 4 IT
+        // largely ignores — the model identifies as base Gemma, not Zekra.
+        await FlutterGemma.installModel(
+          modelType: ModelType.gemmaIt,
+          fileType: ModelFileType.litertlm,
+        ).fromFile(modelPath).install();
         debugPrint('GemmaService: installed model from $modelPath');
       }
 
       _model = await FlutterGemma.getActiveModel(
         maxTokens: 2048,
-        preferredBackend: PreferredBackend.gpu,
+        preferredBackend: PreferredBackend.cpu,
       );
 
       _initialized = true;

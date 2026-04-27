@@ -154,11 +154,12 @@ CREATE_REMINDER: dict = {
                 "trigger_at": {
                     "type": "string",
                     "description": (
-                        "When the reminder should fire, as an ISO 8601 "
-                        "datetime in the patient's local timezone, e.g. "
-                        "'2026-04-26T17:00:00'. Compute absolute time from "
-                        "relative phrasing like 'in 2 hours' or 'tomorrow "
-                        "morning'."
+                        "When the reminder should fire, as the patient's "
+                        "natural-language phrasing — e.g. '5pm', 'tomorrow "
+                        "morning', 'in 2 hours', 'tonight', 'next Monday at "
+                        "9'. Pass the patient's words through verbatim; the "
+                        "dispatcher parses it deterministically. Do NOT "
+                        "convert to ISO 8601."
                     ),
                 },
             },
