@@ -23,26 +23,55 @@
 - [x] Add pose/occlusion pairs to `prepare_faces.py`
 - [ ] Train face verification LoRA on Colab T4 (`unsloth/gemma-4-E2B-it`, r=32)
 
-### Adapter 1: Care dialogue
-- [ ] Synthetic multilingual Zekra data — 50 English seeds → ~150–200/lang × 10 languages via Gemini Flash → triple LLM-as-judge → ~1.5–2K judged examples (en, ar, es, fr, hi, zh, pt, ja, ko, tr — cultural adaptation, not translation)
-- [ ] Combine ~5K filtered therapy + ~2K Zekra synthetic → train care dialogue LoRA
+### Adapter 1: Tool calling + Care dialogue (single LoRA)
+> English-only happy path. Generator: Gemma 4 31B (Novita). Judge: single Gemini 2.5 Flash with thinking. All-Zekra synthetic — care_dialogue at scale dropped (Synthetic Therapy "Alex" pollution at 36% + dementia-care patterns differ from generic counseling).
+> Source of truth: [data/finetune/synthetic/tool_calling_seeds.py](data/finetune/synthetic/tool_calling_seeds.py) (16 seeds, GENERATION_BRIEF, PATIENT_POOL).
+- [x] Lock 7-tool schema: `make_note`, `lookup`, `check_meds`, `today_summary`, `get_memories`, `get_help`, `create_reminder` ([backend/agent/tool_schemas.py](backend/agent/tool_schemas.py))
+- [x] System prompt template adds `Now:` + `Location:` context blocks
+- [x] `trigger_at` switched to natural language (chrono_dart on Flutter, dateparser on Python) — no LLM date math
+- [x] `get_memories` signature changed: `person_id` → `person_name` (fuzzy-match in dispatch)
+- [x] 16 hand-crafted seeds: 5 make_note + 11 chat/distress (identity, time/location, memory ack, confusion, therapeutic fibbing, full 3-step distress flow, false alarm)
+- [x] GENERATION_BRIEF with research-grounded honesty + distress-handling sections (Validation Therapy / DAWN / Kitwood / Alzheimer's Association)
+- [x] Pilot v2: 35/35 generated, 34/35 judge accept, 1 substantive flag caught (time hallucination → fixed via Now: block)
+- [ ] Pilot v3 — verify upgraded brief + 7 tools + Now/Location render correctly
+- [ ] Strip "Alex" from mined.jsonl before using as anchor (Synthetic Therapy contamination)
+- [ ] Expand tool-calling scenarios from 5 to 10 per tool (target: ~1,000 examples)
+- [ ] Generate ~1,000 chat examples (greetings, identity, confusion, distress)
+- [ ] Hand-inspect 10% of synthetic output before training
+- [ ] Train single combined LoRA on ~2,000 Zekra-specific examples
+
+### Agent updates for new tool surface
+> Flutter Dart agent must match the 7-tool schema in `backend/agent/tool_schemas.py` (Python copy is source of truth for both backends).
+- [ ] Update `flutter/lib/agent/tools.dart` to expose the 7 tools; drop `find_person`, `list_people`, `get_person_profile`, `get_events`, `get_reminders` from runtime
+- [ ] Implement `get_help` 3-step protocol: `HelpProtocolState` Dart class (presence → reflect → caregiver), backend Python equivalent; reset on new conversation
+- [ ] Wire `get_memories(person_name)` fuzzy-match in dispatch
+- [ ] Wire `create_reminder(trigger_at: natural_language)` via `chrono_dart` package; backend uses `dateparser`
+- [ ] Inject `Now:` + `Location:` blocks into system prompt builder; runtime fills from clock + place inference
+- [ ] Add `Place` ObjectBox entity (label, coords, radius, optional wifi_ssid); caregiver-onboarded
+- [ ] Caregiver onboarding flow: "Mark current location as Home" / "Add caregiver office" using `Geolocator` (+ `network_info_plus` on Android)
+- [ ] Location inference at chat-turn start: Wi-Fi-first (Android) → GPS fallback → fills `Location:` line, defaults to `unknown`
+- [ ] Add `caregiverPhone` field to `PatientProfileEntity`; `get_help` step 3 returns it verbatim
+- [ ] Update KG / ObjectBox: ensure caregiver designation is queryable (which family member is primary caregiver per patient)
 
 ### Wrap-up
-- [ ] Test both adapters end-to-end, document results and limitations
-- [ ] Investigate why Gemma 4 E2B skips the `note` tool on declarative observations ("I put my keys on the counter") — diagnose via Genkit OpenTelemetry traces. Options: dedicated extraction node, stronger system-prompt examples, or Adapter 1 fine-tune signal
+- [ ] Test the LoRA + agent updates end-to-end, document results and limitations
+- [ ] Investigate why Gemma 4 E2B skips the `note` tool on declarative observations ("I put my keys on the counter") — diagnose via Genkit OpenTelemetry traces. Should be addressed by Adapter 1 fine-tune signal once trained
 
 ## Phase 5: Patient/Caregiver dual-mode shell
 > Single Flutter app, two modes on one device. See [decisions.md 2026-04-26](docs/decisions.md#2026-04-26-patientcaregiver-dual-mode-in-a-single-flutter-app). All Phase 6 / 7 screens live inside this shell.
-- [ ] `AppMode` Riverpod provider — `patient` (default) | `caregiver`, with `enterCaregiverMode(pin)` and `returnToPatientMode()`
-- [ ] Replace `HomeScreen` tab bar in `flutter/lib/main.dart` with mode-aware router → `PatientShell` or `CaregiverShell`
-- [ ] `PatientShell` — `PopScope` swallows back gestures, no settings/gear/menu icons, single-action layout, warm theme
-- [ ] `CaregiverShell` — bottom-nav (People · Memories · Reminders · Meds · Activity), denser admin theme, top-right "Hand back to [patient name]"
-- [ ] Hidden caregiver entry point — long-press patient-home date corner for 2s → PIN pad. No visible toggle in patient mode
-- [ ] PIN gate — hashed PIN in ObjectBox (`Settings` entity), verify on entry, lockout after N wrong attempts
-- [ ] Optional biometric shortcut — `local_auth`, falls back to PIN
-- [ ] Inactivity auto-lock — 5-min timer in caregiver mode, resets on touch, fires `returnToPatientMode()` on expiry
-- [ ] Mode-transition animation — visible handoff so the patient sees the phone become "their" home
-- [ ] Tests — PIN verify success/fail, lockout, auto-lock fires, mode switch resets navigator, patient shell rejects back-navigation
+- [x] `AppMode` Riverpod provider — `onboarding` | `patient` (default) | `caregiver`, with `enterCaregiverMode(pin)`, `returnToPatientMode()`, `completeOnboarding(profile, pin)`
+- [x] Replace `HomeScreen` tab bar in `flutter/lib/main.dart` with mode-aware router → `ZekraShell` switches between `OnboardingFlow`, `PatientShell`, `CaregiverShell`
+- [x] `PatientShell` — `PopScope` swallows back gestures, no settings/gear/menu icons, "Who's with me?" + "Chat" action tiles, today section, warm green theme
+- [x] `CaregiverShell` — bottom-nav (People · Memories · Reminders · Meds · Activity), cooler slate admin theme, AppBar "Hand back to {preferredName}" + profile-edit icon
+- [x] Hidden caregiver entry point — 2s long-press on patient-shell header (greeting + date), no visible toggle in patient mode
+- [x] PIN gate — sha256+salt hashed PIN in `SettingsEntity` (ObjectBox), verify on entry, 5-attempt lockout with 30s window
+- [x] Optional biometric shortcut — `local_auth`, tried before PIN pad when `biometricEnabled=true`, falls back to PIN
+- [x] Inactivity auto-lock — 5-min timer in caregiver mode, resets on every pointer event via `Listener`, fires `returnToPatientMode()` on expiry
+- [x] Mode-transition animation — `AnimatedSwitcher` cross-fade + scale (400ms) when mode changes
+- [x] First-launch onboarding — caregiver fills `PatientProfileEntity` (name, preferredName, DOB, description, homeAddress, emergency contact) + sets PIN
+- [x] Caregiver-mode patient profile editor — reuses the same form widgets, includes change-PIN action
+- [x] Tests — pin_hash determinism + uniqueness, inactivity_timer fake-async, settings_repository lockout/verify, app_mode notifier transitions, patient_profile_repository round-trip
+   - **Note:** ObjectBox-backed tests skip on hosts without `libobjectbox.dylib`. See `flutter/test/objectbox_test_skip.dart` to enable
 
 ## Phase 6: Patient UI (in `PatientShell`)
 - [ ] Patient orientation home — large date/time, today's reminders (meds + events), "who's coming today," single warm "Who's with me?" button

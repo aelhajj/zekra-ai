@@ -5,8 +5,11 @@
 //
 //   bash <(curl -s https://raw.githubusercontent.com/objectbox/objectbox-dart/main/install.sh)
 //
-// Then change `objectBoxSkipReason` to `null` and re-run `flutter test`.
+// Then flip `objectBoxLibInstalled` to `true` and re-run `flutter test`.
 
-const String? objectBoxSkipReason =
-    'Requires libobjectbox native library — see install instructions in '
-    'flutter/test/objectbox_test_skip.dart';
+const bool objectBoxLibInstalled = false;
+
+String? get objectBoxSkipReason => objectBoxLibInstalled
+    ? null
+    : 'Requires libobjectbox native library — see install instructions in '
+        'flutter/test/objectbox_test_skip.dart';

@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:objectbox/objectbox.dart';
 import 'package:zekra/data/zekra_store.dart';
 import 'package:zekra/objectbox.g.dart';
 

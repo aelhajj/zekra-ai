@@ -129,6 +129,25 @@ GET_MEMORIES: dict = {
     },
 }
 
+GET_HELP: dict = {
+    "type": "function",
+    "function": {
+        "name": "get_help",
+        "description": (
+            "Surface the patient's primary caregiver contact information "
+            "when they express distress, disorientation, feeling lost, "
+            "fear, or explicitly ask for help. Use when the patient says "
+            "they don't feel safe, want to reach someone, sound anxious, "
+            "or signal they need human support — not for vague or calm "
+            "uncertainty (use a plain reply for those)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+}
+
 CREATE_REMINDER: dict = {
     "type": "function",
     "function": {
@@ -175,5 +194,6 @@ TOOLS: list[dict] = [
     CHECK_MEDS,
     TODAY_SUMMARY,
     GET_MEMORIES,
+    GET_HELP,
     CREATE_REMINDER,
 ]
