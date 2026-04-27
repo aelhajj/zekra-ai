@@ -12,12 +12,14 @@ End-to-end recipe to push a `.litertlm` bundle into the running Zekra app and ca
 ## What this skill does
 
 1. Verify Pixel is connected via adb.
-2. (If needed) build + install a debug APK from `flutter/`.
+2. (If needed) build + reinstall a debug APK with `adb install -r` (preserves app data — the model files and ObjectBox store survive).
 3. Push the bundle to `/data/local/tmp/model.litertlm` on device.
 4. `run-as` copy into the app's private `app_flutter/` dir.
 5. Set verbose log tags, force-stop the app, clear logcat, launch via `monkey`.
 6. Dump and grep logcat for engine init, delegation count, and errors.
 7. Report success (full GPU/CPU delegation) or the specific failure.
+
+**Default to `adb install -r` over `flutter install`.** The latter uninstalls first and wipes `/data/data/com.zekra.zekra/`, taking the bundle, the ArcFace ONNX, and the entire ObjectBox store with it. After such a wipe Identify silently returns "0 people found" because the embedder model is gone *and* the database is empty — see Step 1 for the recovery recipe.
 
 ## Prerequisites to check before running
 
@@ -46,15 +48,57 @@ Quick check (run a no-op `run-as`):
 adb shell "run-as com.zekra.zekra ls" 2>&1
 ```
 - If you see file listings → debug APK is installed, skip to Step 2.
-- If you see `package not debuggable` → install a debug APK:
+- If you see `package not debuggable` → install a debug APK (see "First debug install" below).
+
+### Iterating on an existing debug install — preserve app data (preferred)
+
+If a debug APK is already on the device and you just want to push new code, **do not** use `flutter install --debug` — it uninstalls first, which wipes `/data/data/com.zekra.zekra/` (including the model bundle, ArcFace ONNX, and the ObjectBox store with all enrolled people). Use `adb install -r` instead:
 
 ```bash
 cd flutter
-flutter build apk --debug          # ~20s if cached, ~3-5 min cold
-flutter install --debug            # uninstalls + reinstalls (WIPES app data)
+flutter build apk --debug                                                  # ~20s cached, ~3-5 min cold
+adb install -r build/app/outputs/flutter-apk/app-debug.apk                 # reinstall, keep data
 ```
 
-**Important:** `flutter install --debug` wipes the app's private data, including any previously-pushed bundle in `app_flutter/`. You'll always need to re-push the bundle after a reinstall.
+`-r` means "replace existing package, preserve user data." Validated 2026-04-26 — every file under `app_flutter/` (model.litertlm 2.6 GB, w600k_r50.onnx 166 MB, zekra-objectbox/) survived a same-version reinstall, no re-push needed.
+
+`adb install -r` requires the new APK to be signed with the same key as the installed one (always true for `flutter build apk --debug` on the same machine) and have a `versionCode` `>=` the installed one. Both hold for normal iteration.
+
+### First debug install (or signing/version mismatch) — wipes data
+
+Only use this when you genuinely need a clean slate, or `adb install -r` rejects the APK with `INSTALL_FAILED_VERSION_DOWNGRADE` / `INSTALL_FAILED_UPDATE_INCOMPATIBLE`:
+
+```bash
+cd flutter
+flutter build apk --debug
+flutter install --debug                                                    # uninstalls + reinstalls (WIPES app data)
+```
+
+**After a wipe, you must restore three things** before the app is usable end-to-end:
+
+1. **Gemma `.litertlm` bundle** — Step 2/3 below pushes it via `/data/local/tmp/`.
+2. **ArcFace ONNX (`w600k_r50.onnx`)** — without it the face embedder doesn't load, and Identify silently returns "0 people found" even when faces are detected.
+3. **ObjectBox store** — there is no automatic restore. The user has to re-ingest people via caregiver mode (long-press header → PIN → People tab → upload). Warn them upfront.
+
+Restoring ArcFace from the public Downloads folder (it's usually still there because Downloads survives app uninstall):
+
+```bash
+adb shell "[ -f /sdcard/Download/w600k_r50.onnx ]" && echo "onnx in Downloads" || echo "MISSING — push from host first: adb push w600k_r50.onnx /sdcard/Download/"
+adb shell "cp /sdcard/Download/w600k_r50.onnx /data/local/tmp/w600k_r50.onnx"
+adb shell "chmod 0666 /data/local/tmp/w600k_r50.onnx"                      # make readable to the app's UID
+adb shell "am force-stop com.zekra.zekra"
+adb shell "monkey -p com.zekra.zekra -c android.intent.category.LAUNCHER 1"  # touch the app once to create app_flutter/
+sleep 5
+adb shell "am force-stop com.zekra.zekra"
+adb shell "run-as com.zekra.zekra cp /data/local/tmp/w600k_r50.onnx app_flutter/w600k_r50.onnx"
+adb shell "run-as com.zekra.zekra ls -lh app_flutter/w600k_r50.onnx"       # expect 166M
+```
+
+Note the `chmod 0666` — `adb shell cp` produces a `0660` file owned by `shell:shell`, which the app's UID can't read through `run-as`, and the copy fails with "Permission denied" without an obvious cause.
+
+Note the touch-to-create-`app_flutter/` step — `run-as cp ... app_flutter/...` fails with "No such file or directory" if the app has never been launched since install. Launching once via `monkey` creates the dir, then force-stop so the next launch (after the bundle is in place) starts cleanly.
+
+If `/sdcard/Download/w600k_r50.onnx` is missing, push from a host copy first: `adb push <path>/w600k_r50.onnx /sdcard/Download/`.
 
 ## Step 2: Push bundle to device tmp
 
@@ -156,8 +200,12 @@ If GPU init fails, point at `docs/fine-tuned-gemma4-on-device.md` finding #8 for
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `run-as: package not debuggable` | Release APK installed | `flutter build apk --debug && flutter install --debug` |
-| Bundle missing after reinstall | `flutter install --debug` wipes app data | Re-push bundle from `/data/local/tmp/` (Step 3) |
+| `run-as: package not debuggable` | Release APK installed | `flutter build apk --debug && adb install -r build/app/outputs/flutter-apk/app-debug.apk` |
+| App data wiped after reinstall (model + onnx + ObjectBox store gone) | Used `flutter install` which uninstalls first | Use `adb install -r <apk>` for iteration; only `flutter install` for a deliberate clean slate |
+| `IdentifyTab` says "0 people found" right after a reinstall | App data was wiped — ArcFace model file missing AND no enrolled people in ObjectBox | Restore `w600k_r50.onnx` from `/sdcard/Download/` (recipe in Step 1 "First debug install"); re-ingest people via caregiver mode |
+| `run-as cp ... app_flutter/X` returns "Permission denied" | Source `/data/local/tmp/X` is `0660 shell:shell`, not readable by the app's UID | `adb shell chmod 0666 /data/local/tmp/X` before the `run-as cp` |
+| `run-as cp ... app_flutter/X` returns "No such file or directory" | App has never launched since install — `app_flutter/` doesn't exist yet | Launch once via `monkey`, sleep 5s, force-stop, then retry the cp |
+| Bundle missing after reinstall | Same root cause as above — `flutter install --debug` wipes app data | Use `adb install -r` for iteration; if a wipe was intentional, re-push from `/data/local/tmp/` (Step 3) |
 | `Initializing LiteRT-LM engine with backend: CPU` when GPU expected | `gemma_service.dart` has `PreferredBackend.cpu` | Edit `flutter/lib/services/gemma_service.dart`, then rebuild + reinstall |
 | Engine init "INTERNAL: ERROR" on GPU only | Bundle has unfolded `MUL(const, const)` ops | Re-export without `--experimental_lightweight_conversion` |
 | Engine init Data Abort 0x24 | Wrong `llm_metadata.pb` (hand-rolled, not extracted) | Use `models/gemma4-e2b-base/llm_metadata.pb` byte-for-byte |
@@ -169,8 +217,9 @@ If GPU init fails, point at `docs/fine-tuned-gemma4-on-device.md` finding #8 for
 - **Local bundle**: `models/gemma4-e2b-faces/model.litertlm`
 - **Local CPU-fallback bundle**: `models/gemma4-e2b-faces/model_works_cpu_only.litertlm`
 - **Local official base bundle**: `models/gemma4-e2b-base/gemma-4-E2B-it.litertlm`
-- **Device tmp**: `/data/local/tmp/model.litertlm`
-- **App private**: `/data/user/0/com.zekra.zekra/app_flutter/model.litertlm`
+- **Device tmp**: `/data/local/tmp/model.litertlm`, `/data/local/tmp/w600k_r50.onnx`
+- **App private**: `/data/user/0/com.zekra.zekra/app_flutter/model.litertlm`, `app_flutter/w600k_r50.onnx`, `app_flutter/zekra-objectbox/`
+- **ArcFace stash on device**: `/sdcard/Download/w600k_r50.onnx` (166 MB; survives app uninstall, useful for restoring after a `flutter install` wipe)
 - **Backend toggle**: `flutter/lib/services/gemma_service.dart` line ~45 (`PreferredBackend.gpu` / `.cpu`)
 - **Bundle inspector (host)**: `python notebooks/inspect_litertlm.py <path>` — dumps section sizes; use to confirm a bundle is fine-tuned (sections 2/3/7/8/10 differ from base) vs base (matches official byte-for-byte)
 

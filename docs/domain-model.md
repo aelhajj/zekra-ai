@@ -84,6 +84,15 @@ This model supersedes two confusing names from Phase 3:
 - **`MemoryEntry` → `Note`.** The old name collided with `Memory` (souvenir). `MemoryEntry` always meant "ephemeral observation stored for reactive lookup" — `Note` says that directly.
 - **`Reminder` (old, caregiver-set categorical)** → `Reminder` (new, trigger-based with optional edge to Event/MedSchedule). Same name, clearer role: it's the proactive surfacing layer, not a parallel short-term notes bucket.
 
+## Patient identity vs people in the patient's life
+
+Zekra distinguishes the **patient themselves** from **people in the patient's life**:
+
+- **`PatientProfileEntity`** ([flutter/lib/models/entities.dart](../flutter/lib/models/entities.dart)) — singleton row holding the patient's own identity: `name`, `preferredName`, `dateOfBirth`, `description`, `homeAddress`, `emergencyContactName/Phone/Relationship`. Captured by the caregiver during first-launch onboarding. Read by patient-mode greeting ("Hello, Mom"), home-orientation ("you're at home, 12 Oak Lane"), the emergency-call surface (Phase 7), and the caregiver-mode "Hand back to {preferredName}" exit.
+- **`PersonEntity`** — one row per *other* person (family, doctors, neighbours). Linked to `MemoryEntity`, `EventEntity`, `ReminderEntity`, `FaceDetectionEntity`. This is the knowledge graph of who's in the patient's life.
+
+Don't conflate them. The patient is not a `PersonEntity`. Their face isn't enrolled for recognition (they don't need to recognize themselves). Their relationships, photos, and memories live on `PersonEntity` rows that point *to* the people the patient might forget.
+
 ## Implementation notes
 
 - All five node types live in `backend/models/graph.py` as Pydantic models.

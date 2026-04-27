@@ -682,6 +682,116 @@ final _entities = <obx_int.ModelEntity>[
     relations: <obx_int.ModelRelation>[],
     backlinks: <obx_int.ModelBacklink>[],
   ),
+  obx_int.ModelEntity(
+    id: const obx_int.IdUid(11, 3859787099363582793),
+    name: 'PatientProfileEntity',
+    lastPropertyId: const obx_int.IdUid(9, 6582726121202349779),
+    flags: 0,
+    properties: <obx_int.ModelProperty>[
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(1, 339399705267143894),
+        name: 'obxId',
+        type: 6,
+        flags: 1,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(2, 6169549191682636152),
+        name: 'name',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(3, 6411539337870851237),
+        name: 'preferredName',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(4, 5898603497932211009),
+        name: 'dateOfBirth',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(5, 6757946862006887012),
+        name: 'description',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(6, 4839586688063835667),
+        name: 'homeAddress',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(7, 5120624276710749172),
+        name: 'emergencyContactName',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(8, 932327850746392465),
+        name: 'emergencyContactPhone',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(9, 6582726121202349779),
+        name: 'emergencyContactRelationship',
+        type: 9,
+        flags: 0,
+      ),
+    ],
+    relations: <obx_int.ModelRelation>[],
+    backlinks: <obx_int.ModelBacklink>[],
+  ),
+  obx_int.ModelEntity(
+    id: const obx_int.IdUid(12, 1501282893923218788),
+    name: 'SettingsEntity',
+    lastPropertyId: const obx_int.IdUid(6, 4940002572222217527),
+    flags: 0,
+    properties: <obx_int.ModelProperty>[
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(1, 1630006951128500897),
+        name: 'obxId',
+        type: 6,
+        flags: 1,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(2, 8399025034758673849),
+        name: 'pinHash',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(3, 5951589641283084725),
+        name: 'pinSalt',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(4, 2073127425278303608),
+        name: 'failedAttempts',
+        type: 6,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(5, 9196314908128390399),
+        name: 'lockoutUntilMs',
+        type: 6,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(6, 4940002572222217527),
+        name: 'biometricEnabled',
+        type: 1,
+        flags: 0,
+      ),
+    ],
+    relations: <obx_int.ModelRelation>[],
+    backlinks: <obx_int.ModelBacklink>[],
+  ),
 ];
 
 /// Shortcut for [obx.Store.new] that passes [getObjectBoxModel] and for Flutter
@@ -727,7 +837,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
     // Typically, this is done with `dart run build_runner build`.
     generatorVersion: obx_int.GeneratorVersion.v2025_12_16,
     entities: _entities,
-    lastEntityId: const obx_int.IdUid(10, 4231503559162764016),
+    lastEntityId: const obx_int.IdUid(12, 1501282893923218788),
     lastIndexId: const obx_int.IdUid(19, 4488879820075652450),
     lastRelationId: const obx_int.IdUid(2, 2551181964063274592),
     lastSequenceId: const obx_int.IdUid(0, 0),
@@ -1555,6 +1665,141 @@ obx_int.ModelDefinition getObjectBoxModel() {
         return object;
       },
     ),
+    PatientProfileEntity: obx_int.EntityDefinition<PatientProfileEntity>(
+      model: _entities[10],
+      toOneRelations: (PatientProfileEntity object) => [],
+      toManyRelations: (PatientProfileEntity object) => {},
+      getId: (PatientProfileEntity object) => object.obxId,
+      setId: (PatientProfileEntity object, int id) {
+        object.obxId = id;
+      },
+      objectToFB: (PatientProfileEntity object, fb.Builder fbb) {
+        final nameOffset = fbb.writeString(object.name);
+        final preferredNameOffset = fbb.writeString(object.preferredName);
+        final dateOfBirthOffset = fbb.writeString(object.dateOfBirth);
+        final descriptionOffset = fbb.writeString(object.description);
+        final homeAddressOffset = fbb.writeString(object.homeAddress);
+        final emergencyContactNameOffset = fbb.writeString(
+          object.emergencyContactName,
+        );
+        final emergencyContactPhoneOffset = fbb.writeString(
+          object.emergencyContactPhone,
+        );
+        final emergencyContactRelationshipOffset = fbb.writeString(
+          object.emergencyContactRelationship,
+        );
+        fbb.startTable(10);
+        fbb.addInt64(0, object.obxId);
+        fbb.addOffset(1, nameOffset);
+        fbb.addOffset(2, preferredNameOffset);
+        fbb.addOffset(3, dateOfBirthOffset);
+        fbb.addOffset(4, descriptionOffset);
+        fbb.addOffset(5, homeAddressOffset);
+        fbb.addOffset(6, emergencyContactNameOffset);
+        fbb.addOffset(7, emergencyContactPhoneOffset);
+        fbb.addOffset(8, emergencyContactRelationshipOffset);
+        fbb.finish(fbb.endTable());
+        return object.obxId;
+      },
+      objectFromFB: (obx.Store store, ByteData fbData) {
+        final buffer = fb.BufferContext(fbData);
+        final rootOffset = buffer.derefObject(0);
+        final nameParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 6, '');
+        final preferredNameParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 8, '');
+        final dateOfBirthParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 10, '');
+        final descriptionParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 12, '');
+        final homeAddressParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 14, '');
+        final emergencyContactNameParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 16, '');
+        final emergencyContactPhoneParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 18, '');
+        final emergencyContactRelationshipParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 20, '');
+        final object = PatientProfileEntity(
+          name: nameParam,
+          preferredName: preferredNameParam,
+          dateOfBirth: dateOfBirthParam,
+          description: descriptionParam,
+          homeAddress: homeAddressParam,
+          emergencyContactName: emergencyContactNameParam,
+          emergencyContactPhone: emergencyContactPhoneParam,
+          emergencyContactRelationship: emergencyContactRelationshipParam,
+        )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
+
+        return object;
+      },
+    ),
+    SettingsEntity: obx_int.EntityDefinition<SettingsEntity>(
+      model: _entities[11],
+      toOneRelations: (SettingsEntity object) => [],
+      toManyRelations: (SettingsEntity object) => {},
+      getId: (SettingsEntity object) => object.obxId,
+      setId: (SettingsEntity object, int id) {
+        object.obxId = id;
+      },
+      objectToFB: (SettingsEntity object, fb.Builder fbb) {
+        final pinHashOffset = fbb.writeString(object.pinHash);
+        final pinSaltOffset = fbb.writeString(object.pinSalt);
+        fbb.startTable(7);
+        fbb.addInt64(0, object.obxId);
+        fbb.addOffset(1, pinHashOffset);
+        fbb.addOffset(2, pinSaltOffset);
+        fbb.addInt64(3, object.failedAttempts);
+        fbb.addInt64(4, object.lockoutUntilMs);
+        fbb.addBool(5, object.biometricEnabled);
+        fbb.finish(fbb.endTable());
+        return object.obxId;
+      },
+      objectFromFB: (obx.Store store, ByteData fbData) {
+        final buffer = fb.BufferContext(fbData);
+        final rootOffset = buffer.derefObject(0);
+        final pinHashParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 6, '');
+        final pinSaltParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 8, '');
+        final failedAttemptsParam = const fb.Int64Reader().vTableGet(
+          buffer,
+          rootOffset,
+          10,
+          0,
+        );
+        final lockoutUntilMsParam = const fb.Int64Reader().vTableGetNullable(
+          buffer,
+          rootOffset,
+          12,
+        );
+        final biometricEnabledParam = const fb.BoolReader().vTableGet(
+          buffer,
+          rootOffset,
+          14,
+          false,
+        );
+        final object = SettingsEntity(
+          pinHash: pinHashParam,
+          pinSalt: pinSaltParam,
+          failedAttempts: failedAttemptsParam,
+          lockoutUntilMs: lockoutUntilMsParam,
+          biometricEnabled: biometricEnabledParam,
+        )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
+
+        return object;
+      },
+    ),
   };
 
   return obx_int.ModelDefinition(model, bindings);
@@ -2032,4 +2277,88 @@ class ReminderEntity_ {
       obx.QueryRelationToOne<ReminderEntity, MedScheduleEntity>(
         _entities[9].properties[12],
       );
+}
+
+/// [PatientProfileEntity] entity fields to define ObjectBox queries.
+class PatientProfileEntity_ {
+  /// See [PatientProfileEntity.obxId].
+  static final obxId = obx.QueryIntegerProperty<PatientProfileEntity>(
+    _entities[10].properties[0],
+  );
+
+  /// See [PatientProfileEntity.name].
+  static final name = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[1],
+  );
+
+  /// See [PatientProfileEntity.preferredName].
+  static final preferredName = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[2],
+  );
+
+  /// See [PatientProfileEntity.dateOfBirth].
+  static final dateOfBirth = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[3],
+  );
+
+  /// See [PatientProfileEntity.description].
+  static final description = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[4],
+  );
+
+  /// See [PatientProfileEntity.homeAddress].
+  static final homeAddress = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[5],
+  );
+
+  /// See [PatientProfileEntity.emergencyContactName].
+  static final emergencyContactName =
+      obx.QueryStringProperty<PatientProfileEntity>(
+        _entities[10].properties[6],
+      );
+
+  /// See [PatientProfileEntity.emergencyContactPhone].
+  static final emergencyContactPhone =
+      obx.QueryStringProperty<PatientProfileEntity>(
+        _entities[10].properties[7],
+      );
+
+  /// See [PatientProfileEntity.emergencyContactRelationship].
+  static final emergencyContactRelationship =
+      obx.QueryStringProperty<PatientProfileEntity>(
+        _entities[10].properties[8],
+      );
+}
+
+/// [SettingsEntity] entity fields to define ObjectBox queries.
+class SettingsEntity_ {
+  /// See [SettingsEntity.obxId].
+  static final obxId = obx.QueryIntegerProperty<SettingsEntity>(
+    _entities[11].properties[0],
+  );
+
+  /// See [SettingsEntity.pinHash].
+  static final pinHash = obx.QueryStringProperty<SettingsEntity>(
+    _entities[11].properties[1],
+  );
+
+  /// See [SettingsEntity.pinSalt].
+  static final pinSalt = obx.QueryStringProperty<SettingsEntity>(
+    _entities[11].properties[2],
+  );
+
+  /// See [SettingsEntity.failedAttempts].
+  static final failedAttempts = obx.QueryIntegerProperty<SettingsEntity>(
+    _entities[11].properties[3],
+  );
+
+  /// See [SettingsEntity.lockoutUntilMs].
+  static final lockoutUntilMs = obx.QueryIntegerProperty<SettingsEntity>(
+    _entities[11].properties[4],
+  );
+
+  /// See [SettingsEntity.biometricEnabled].
+  static final biometricEnabled = obx.QueryBooleanProperty<SettingsEntity>(
+    _entities[11].properties[5],
+  );
 }

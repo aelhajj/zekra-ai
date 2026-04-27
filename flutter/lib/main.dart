@@ -4,13 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'data/zekra_store.dart';
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
-import 'ui/caregiver/manage_tab.dart';
-import 'ui/patient/chat_tab.dart';
-import 'ui/patient/identify_tab.dart';
-import 'ui/patient/today_tab.dart';
 import 'ui/shared/theme.dart';
+import 'ui/shell/zekra_shell.dart';
 import 'vision/face_embedder.dart';
 
 // ─── Global singletons ─────────────────────────────────────────────────────
@@ -48,7 +46,27 @@ Future<void> main() async {
     debugPrint('Then copy from Downloads in the app.');
   }
 
-  runApp(const ProviderScope(child: ZekraApp()));
+  // Load Gemma if present (non-blocking failure — patient mode can still run
+  // without the LLM; chat tile will surface an error then).
+  final gemmaPath = '${dir.path}/$gemmaModelFilename';
+  if (File(gemmaPath).existsSync()) {
+    try {
+      await gemmaService.initialize(modelPath: gemmaPath);
+    } catch (e) {
+      debugPrint('Gemma init failed: $e');
+    }
+  } else {
+    debugPrint('Gemma model not found at $gemmaPath');
+  }
+
+  runApp(
+    ProviderScope(
+      overrides: [
+        zekraStoreProvider.overrideWithValue(ZekraStore(objectboxStore)),
+      ],
+      child: const ZekraApp(),
+    ),
+  );
 }
 
 class ZekraApp extends StatelessWidget {
@@ -59,145 +77,8 @@ class ZekraApp extends StatelessWidget {
     return MaterialApp(
       title: 'Zekra',
       debugShowCheckedModeBanner: false,
-      theme: zekraTheme(),
-      home: const HomeScreen(),
-    );
-  }
-}
-
-class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
-
-  @override
-  State<HomeScreen> createState() => _HomeScreenState();
-}
-
-class _HomeScreenState extends State<HomeScreen> {
-  int _currentTab = 0;
-  bool _modelLoading = false;
-  String? _modelStatus;
-
-  @override
-  void initState() {
-    super.initState();
-    _initializeServices();
-  }
-
-  Future<void> _initializeServices() async {
-    setState(() {
-      _modelLoading = true;
-      _modelStatus = 'Loading models...';
-    });
-
-    // Report face embedder status
-    final arcfaceReady = faceEmbedder.isReady;
-    final statusParts = <String>[];
-
-    if (arcfaceReady) {
-      statusParts.add('Face model loaded');
-    } else {
-      statusParts.add('Face model not found');
-    }
-
-    // Try Gemma — load from device documents dir
-    final gemmaPath = '$appDocumentsPath/$gemmaModelFilename';
-    try {
-      if (File(gemmaPath).existsSync()) {
-        await gemmaService.initialize(modelPath: gemmaPath);
-        statusParts.add('AI model ready');
-      } else {
-        debugPrint('Gemma model not found at $gemmaPath');
-        debugPrint('Push via: adb push model.litertlm /sdcard/Download/');
-        statusParts.add('AI model not found');
-      }
-    } catch (e) {
-      debugPrint('Gemma init: $e');
-      statusParts.add('AI offline');
-    }
-
-    setState(() {
-      _modelLoading = false;
-      _modelStatus = statusParts.join(' · ');
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Column(
-        children: [
-          // Model status banner
-          if (_modelLoading || (_modelStatus != null && !gemmaService.isReady))
-            _ModelStatusBanner(
-              loading: _modelLoading,
-              message: _modelStatus ?? '',
-            ),
-          // Tab content
-          Expanded(
-            child: IndexedStack(
-              index: _currentTab,
-              children: const [
-                IdentifyTab(),
-                ChatTab(),
-                TodayTab(),
-                ManageTab(),
-              ],
-            ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentTab,
-        onDestinationSelected: (i) => setState(() => _currentTab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.camera_alt, size: 32), label: 'Identify'),
-          NavigationDestination(icon: Icon(Icons.chat_bubble, size: 32), label: 'Chat'),
-          NavigationDestination(icon: Icon(Icons.today, size: 32), label: 'Today'),
-          NavigationDestination(icon: Icon(Icons.people, size: 32), label: 'Manage'),
-        ],
-      ),
-    );
-  }
-}
-
-class _ModelStatusBanner extends StatelessWidget {
-  final bool loading;
-  final String message;
-  const _ModelStatusBanner({required this.loading, required this.message});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      color: loading ? colors.primaryContainer : colors.surfaceContainerHighest,
-      child: SafeArea(
-        bottom: false,
-        child: Row(
-          children: [
-            if (loading) ...[
-              SizedBox(
-                width: 16, height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2, color: colors.primary),
-              ),
-              const SizedBox(width: 12),
-            ] else ...[
-              Icon(Icons.info_outline, size: 18, color: colors.onSurfaceVariant),
-              const SizedBox(width: 8),
-            ],
-            Expanded(
-              child: Text(
-                message,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+      theme: patientTheme(),
+      home: const ZekraShell(),
     );
   }
 }

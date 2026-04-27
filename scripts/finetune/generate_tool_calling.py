@@ -18,6 +18,8 @@ Usage:
 import argparse
 import json
 import random
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +34,8 @@ from data.finetune.synthetic.tool_calling_seeds import (
     GENERATION_BRIEF,
     PATIENT_POOL,
     SEEDS,
+    format_location,
+    system_prompt,
 )
 
 load_dotenv()
@@ -41,6 +45,61 @@ PILOT_PATH = OUTPUT_DIR / "tool_calling_pilot.jsonl"
 GENERATED_PATH = OUTPUT_DIR / "tool_calling_generated.jsonl"
 
 SEED = 42
+MAX_WORKERS = 20
+
+# Rotation pools — keep dates inside one ~2-week window so the model isn't
+# asked to extrapolate calendar context. Days/dates pre-paired so they're
+# actually valid (no Tuesday-the-31st).
+DATES: list[tuple[str, str]] = [
+    ("Wednesday", "April 22 2026"),
+    ("Friday", "April 24 2026"),
+    ("Saturday", "April 25 2026"),
+    ("Sunday", "April 26 2026"),
+    ("Monday", "April 27 2026"),
+    ("Tuesday", "April 28 2026"),
+    ("Thursday", "April 30 2026"),
+    ("Friday", "May 1 2026"),
+]
+
+TIME_BUCKETS: list[list[str]] = [
+    ["7:15 am", "7:45 am", "8:05 am"],                     # early morning
+    ["9:00 am", "9:30 am", "10:20 am", "11:00 am"],         # morning
+    ["12:30 pm", "1:15 pm", "2:30 pm", "3:45 pm"],          # afternoon
+    ["5:30 pm", "6:00 pm", "6:45 pm", "7:10 pm"],           # evening
+    ["8:30 pm", "9:20 pm", "10:00 pm"],                     # night
+]
+
+# Weighted distribution for Location: rotation. Heavy on home (most app usage
+# happens at home), with a long tail across named places + GPS-only positions
+# so the model learns honest distance reporting and place-aware answers.
+LOCATION_WEIGHTS: list[tuple[str, int]] = [
+    ("home", 60),
+    ("at_place", 15),
+    ("near_unknown", 10),
+    ("far_unknown", 10),
+    ("no_location", 5),
+]
+
+
+def _pick_now(rng: random.Random) -> str:
+    day, date = rng.choice(DATES)
+    bucket = rng.choice(TIME_BUCKETS)
+    return f"{day}, {date} at {rng.choice(bucket)}"
+
+
+def _pick_location(rng: random.Random, patient: dict) -> str:
+    kinds = [k for k, _ in LOCATION_WEIGHTS]
+    weights = [w for _, w in LOCATION_WEIGHTS]
+    kind = rng.choices(kinds, weights=weights, k=1)[0]
+    if kind == "home":
+        return format_location("home")
+    if kind == "at_place":
+        return format_location("at_place", place=rng.choice(patient["places"]))
+    if kind == "near_unknown":
+        return format_location("near_unknown", distance_mi=round(rng.uniform(0.2, 0.9), 1))
+    if kind == "far_unknown":
+        return format_location("far_unknown", distance_mi=rng.randint(5, 30))
+    return format_location("no_location")
 
 
 @dataclass(slots=True, frozen=True)
@@ -188,8 +247,15 @@ def _build_user_prompt(
     scenario: Scenario,
     patient: dict,
     seed_examples: list[dict],
+    rendered_system_prompt: str,
 ) -> str:
-    """Build the per-call user prompt: brief + few-shot + per-call instruction."""
+    """Build the per-call user prompt: brief + few-shot + per-call instruction.
+
+    `rendered_system_prompt` is the exact system message string the generated
+    example must use — it pins Now/Location for this example. We post-process
+    to enforce this verbatim, but also include it in the prompt so the
+    generator's user/assistant turns reflect the time-of-day and location.
+    """
     seed_block = json.dumps(seed_examples, ensure_ascii=False, indent=2)
     tool_target = (
         scenario.tool
@@ -206,12 +272,18 @@ def _build_user_prompt(
 - Name: {patient["name"]}
 - Bio: {patient["bio"]}
 
+# System prompt for this example (use VERBATIM as messages[0])
+{rendered_system_prompt}
+
 # Scenario for this example
 - Tool to call: {tool_target}
 - Hint: {scenario.hint}
 
 Now generate ONE new training example following the brief and matching the
-format of the examples above. Use the patient identity given.
+format of the examples above. Use the patient identity given. The Now/Location
+in the system prompt must be reflected in any time- or place-aware reply
+(e.g. don't say "good morning" at night, don't claim "you're at home" when
+Location is unknown).
 
 Output only the JSON object — no markdown fences, no commentary.
 """
@@ -245,6 +317,8 @@ def generate_one(
     patient: dict,
     seeds: list[dict],
     rng: random.Random,
+    now: str,
+    location: str,
 ) -> dict | None:
     """Generate one example. Returns parsed dict on success, None on failure."""
 
@@ -254,8 +328,9 @@ def generate_one(
         assert isinstance(resp.content, str)
         return resp.content
 
+    rendered_system = system_prompt(patient, now=now, location=location)
     fewshot = rng.sample(seeds, min(3, len(seeds)))
-    prompt = _build_user_prompt(scenario, patient, fewshot)
+    prompt = _build_user_prompt(scenario, patient, fewshot, rendered_system)
 
     try:
         text = _call(prompt)
@@ -273,52 +348,75 @@ def generate_one(
 
     # Force tools to canonical TOOLS list — the generator's echo can drift
     example["tools"] = TOOLS
+    # Force system prompt — guarantees Now/Location match what we picked,
+    # even if the generator paraphrased
+    example["messages"][0] = {"role": "system", "content": rendered_system}
     return example
 
 
 def run(n_per_scenario: int, output_path: Path, limit: int | None = None) -> None:
     """Generate `n_per_scenario` examples for each scenario, append to JSONL.
 
-    If `limit` is set, stop after `limit` successful writes — useful for tiny
+    Calls run in a ThreadPoolExecutor (`MAX_WORKERS` concurrent) — Novita's
+    inference endpoint is the bottleneck, so threads are fine despite the GIL.
+    Each task gets its own seeded RNG so few-shot sampling stays reproducible
+    even though completion order is non-deterministic.
+
+    If `limit` is set, stop after queuing `limit` tasks — useful for tiny
     smoke-test runs across a sample of scenarios without committing to the
     full pilot.
     """
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     model = make_chat_model(GEMMA4_31B, Backend.HF)
-    rng = random.Random(SEED)
+    patient_rng = random.Random(SEED)
 
-    total = limit if limit else len(SCENARIOS) * n_per_scenario
+    tasks: list[tuple[int, Scenario, dict, random.Random]] = []
+    for scenario in SCENARIOS:
+        for _ in range(n_per_scenario):
+            if limit and len(tasks) >= limit:
+                break
+            idx = len(tasks) + 1
+            patient = patient_rng.choice(PATIENT_POOL)
+            task_rng = random.Random(SEED + idx)
+            tasks.append((idx, scenario, patient, task_rng))
+        if limit and len(tasks) >= limit:
+            break
+
+    total = len(tasks)
+    write_lock = threading.Lock()
     written = 0
 
-    with output_path.open("w") as f:
-        for i, scenario in enumerate(SCENARIOS):
-            for v in range(n_per_scenario):
-                if limit and written >= limit:
-                    break
-                patient = rng.choice(PATIENT_POOL)
-                idx = written + 1
-                print(
-                    f"[{idx:>3}/{total}] {scenario.tool:<16} {patient['name']:<10} "
-                    f"{scenario.hint[:60]}"
-                )
+    def _work(task: tuple[int, Scenario, dict, random.Random]) -> dict | None:
+        idx, scenario, patient, task_rng = task
+        now = _pick_now(task_rng)
+        location = _pick_location(task_rng, patient)
+        print(
+            f"[{idx:>3}/{total}] {scenario.tool:<16} {patient['name']:<10} "
+            f"loc={location[:30]:<32} {scenario.hint[:50]}"
+        )
+        example = generate_one(model, scenario, patient, SEEDS, task_rng, now, location)
+        if example is None:
+            return None
+        example["metadata"] = {
+            "tool": scenario.tool,
+            "patient": patient["name"],
+            "hint": scenario.hint,
+            "now": now,
+            "location": location,
+            "source": "synthetic",
+        }
+        return example
 
-                example = generate_one(
-                    model, scenario, patient, SEEDS, rng
-                )
-                if example is None:
-                    continue
-
-                example["metadata"] = {
-                    "tool": scenario.tool,
-                    "patient": patient["name"],
-                    "hint": scenario.hint,
-                    "source": "synthetic",
-                }
+    with output_path.open("w") as f, ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = [pool.submit(_work, task) for task in tasks]
+        for future in as_completed(futures):
+            example = future.result()
+            if example is None:
+                continue
+            with write_lock:
                 f.write(json.dumps(example, ensure_ascii=False) + "\n")
                 f.flush()
                 written += 1
-            if limit and written >= limit:
-                break
 
     print(f"\nWrote {written}/{total} examples → {output_path}")
 

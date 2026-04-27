@@ -1144,3 +1144,84 @@ All reminder firing goes through `flutter_local_notifications` with `zonedSchedu
 ### References
 - 2026-04-17 (Full Dart migration) — establishes the no-server, on-device constraint this builds on
 - Supersedes Phase 7.5 (APScheduler) and the original workmanager-based Phase 8 plan
+
+## 2026-04-27: People graph — atomic kinship edges, SELF-as-Person, graphview UX
+
+### Decision
+
+Model relationships between people in the patient's life as a **GEDCOM-style atomic-edge graph**:
+
+- **Atomic edge types** stored in `RelationshipEntity`: `parent`, `spouse`, `sibling`, plus a flat non-kinship tag (`doctor`, `friend`, `neighbor`, `caregiver`). The `child` direction is just the inverse of `parent` — never stored, always derived.
+- **Inverse pairs auto-generated** at write time: writing `parent(A, B)` also writes `child(B, A)`; writing `spouse(A, B)` also writes `spouse(B, A)`. Single transaction, single caregiver tap.
+- **All other relations are derived at narrative time** via graph traversal — no LLM, no enum bloat, no stored "son-in-law" rows. `Mike --spouse--> Sarah --child--> SELF` traverses to "your son-in-law." `Layla --child--> Sarah --child--> SELF` traverses to "your granddaughter." Traversal lives in pure Dart (~40 lines for the depth-2 cases that cover ~95% of patient interactions).
+- **The patient is a node in the graph**, not an external anchor. At onboarding completion, create one `PersonEntity` with `isSelf = true` mirroring the patient's name / preferredName / dateOfBirth from `PatientProfileEntity`. All `RelationshipEntity` edges live homogeneously between Person rows; traversal code never branches on "is this the patient." Face search continues to filter `isSelf` out (the patient never matches herself in identification).
+- **`PatientProfileEntity` is retained** for onboarding-specific fields (`homeAddress`, `emergencyContactName/Phone/Relationship`, `description`) and for the dual-mode shell's "Hand back to {preferredName}" surface. A one-line sync hook keeps the SELF Person's name fields aligned when the caregiver edits the profile.
+- **Visualization: `graphview` package** ([pub.dev](https://pub.dev/packages/graphview)). Tree layout (Buchheim-Walker), pan/zoom via InteractiveViewer, custom node-builder returns whatever Person card we want. Spouse-pair "═══" double-line is rendered by drawing the pair side-by-side as a composite node, not by extending `EdgeRenderer`. Confirmed not currently in `pubspec.yaml`; will be added in Phase 7.
+- **Caregiver UX: proband-centered tap-to-edit** — pattern converged across Geni, Quick Family Tree, FamilySearch. SELF is pinned center on first open; tap any node → bottom sheet with that Person's card + "Add relative" → 4 buttons (Parent / Spouse / Child / Sibling) → either pick existing person or inline-create a new one (reuses the existing `PatientProfileForm` shape, minus the singleton fields).
+
+### Rendering: composite spouse-pair nodes
+
+`graphview`'s Buchheim-Walker tree layout assumes a strict parent-child hierarchy — every node has at most one parent. Spouses are an undirected lateral edge that breaks that assumption. Modelling spouse as just another edge would fork the couple into separate subtrees, leaving the visual `═══` line spanning the canvas at random angles. The fix is a graph-builder pre-pass that **collapses each married pair into one composite node** before handing the tree to `graphview`.
+
+**Data model stays clean** — the underlying `RelationshipEntity` rows are unchanged (one symmetric `spouse` edge per couple, one `parent` edge per parent-child pair). The composite node is a *render-time* concept, not a stored entity.
+
+**Pre-pass algorithm** (pure Dart, ~30 lines):
+1. Walk every `spouse` edge. Group connected Persons into "couple units." A unit is either a single Person or a Person-pair.
+2. For every `parent(X, child)` edge where `X` is in a couple unit with `Y`, the layout sees one parent edge from the unit to `child` (and renders both X and Y as parents). The two stored parent edges (X→child and Y→child if both are recorded) collapse into one visual one.
+3. Children render as descendants of the unit, not as forked descendants of one or the other.
+4. The SELF node participates in this exactly like any other Person — if the patient has a recorded spouse, the SELF unit is a pair.
+
+**Composite widget shape**:
+
+```
+   ┌──────────┐  ═══  ┌──────────┐
+   │  Sarah   │       │   Mike   │
+   │ daughter │       │son-in-law│
+   └────┬─────┘       └─────┬────┘
+        └───────┬───────────┘
+                │              ← one parent edge to children, drawn from
+            ┌───┴───┐            the midpoint of the composite
+            │ Ahmad │
+            └───────┘
+```
+
+In Flutter terms: `CoupleNode` is a `Row(children: [PersonCard, SpouseConnector, PersonCard])`. `SpouseConnector` is a 24px-wide `SizedBox` with a horizontal stroke and a centered ring/heart glyph (low-saturation, never visually competing with the cards). Each `PersonCard` carries its own `GestureDetector` so tap disambiguation is automatic — `tap(Sarah)` opens Sarah's sheet, `tap(Mike)` opens Mike's.
+
+**Edge cases**:
+- *Single parents / unmarried adults*: unit degenerates to a lone `PersonCard`, no connector. Same widget, single child.
+- *Same-sex couples*: zero special handling — the schema doesn't carry gender on `spouse`, so two cards joined by `═══` is the entire visual.
+- *Person with no kinship at all* (e.g., a doctor): rendered standalone in a separate "Social" cluster panel below the kinship tree, not in the proband-centered layout.
+- *Multiple recorded spouses across time* (current spouse + deceased prior spouse): v1 picks the most recent for the composite unit; the other renders as a standalone "Former spouse — Margaret (deceased)" card linked by a dashed line. Caregivers who don't enter prior spouses get the simple path. Flagged in *Out of scope* below as a follow-up if user research surfaces it.
+- *Polyamorous / N≥3 partner units*: out of scope. Schema tolerates it; renderer doesn't.
+
+**Why not extend `EdgeRenderer` to draw `═══`?** Two reasons. First, the layout engine still wouldn't know to keep spouses adjacent — a custom edge stroke would still be drawn across an arbitrary span of canvas if the spouses landed in distant subtrees. Second, child edges from married couples need to anchor at the *midpoint* between the two cards, which an edge renderer can't do without coupling tightly to the composite layout. Composite nodes solve both at once.
+
+### Why
+
+A controlled atomic vocabulary keeps the data programmatically queryable ("who else does Sarah connect to?", "show all of the patient's grandchildren") while the GEDCOM tradition supplies 30 years of UX precedent — every genealogy app uses the same "select relation type, pick relative" flow because users intuit it without instruction. Free-text relations would have been more flexible but unqueryable; a closed enum of 12+ named composite types (`son-in-law`, `niece`, `step-mother`) would have been queryable but redundant — every composite type is a derivation of the four atomic kinship edges plus the SELF anchor. Storing only atomic edges plus traversal-time derivation is the minimum-information model.
+
+Patient-as-node was the alternative-considered call. Modeling the patient as an external anchor (referenced via `PersonEntity.relationship: "daughter"` strings) would save one row but force every traversal to special-case the proband, every UI to render the patient differently, and every face-search query to read from two schemas. SELF-as-Person costs one duplicated identity row and a single caregiver-edit sync line, and buys uniform traversal, uniform graph rendering, uniform face-search filtering. Worth the trade.
+
+No LLM in the relationship layer at all. Adapter 2 still narrates *who* a face is at recall time, but *how that person relates to the patient* is computed by deterministic graph walks. The narrative becomes a render template over the traversal result, not a free-form generation. This keeps recall predictable and lets the Kaggle judges audit "the system always says X for relation Y" without re-running an LLM.
+
+### Migration
+
+Existing `PersonEntity.relationship` strings ("daughter", "doctor") become atomic edges from the SELF Person at the same time the graph view ships. One-time backfill at first launch of the graph-aware build:
+
+- For each Person whose `relationship` parses to a kinship term (parent / child / spouse / sibling), write the atomic `RelationshipEntity(SELF, person, type)` plus its inverse, then clear the string.
+- For non-kinship strings (doctor, neighbor), write a `RelationshipEntity(SELF, person, "non-kin", subtype: "doctor")` and clear the string.
+- After the backfill window, the `Person.relationship` field is removed from the schema.
+
+### Out of scope
+
+- Half / step / adoptive distinctions. The atomic graph supports them via additional edge subtypes if we ever need them, but mild-to-moderate dementia patients don't typically need to distinguish "Sarah" from "step-Sarah." Add later if and only if user research surfaces the need.
+- Multi-tree / blended-family pivots (e.g., the patient's late spouse's children from a previous marriage). Currently every relation routes through SELF; the graph supports arbitrary cycles already, this is a UX concern not a data-model one.
+- Date-bounded relations ("married 1985–2002"). `RelationshipEntity` has no temporal validity. If we add it later, a `validFrom` / `validUntil` pair is the obvious extension.
+
+### References
+
+- 2026-04-26 (Patient/Caregiver dual-mode) — establishes `PatientProfileEntity` which this builds on
+- 2026-04-05 (Graph Schema Design) — earlier graph-schema thinking, superseded by the atomic-edge model here
+- [graphview – pub.dev](https://pub.dev/packages/graphview) — chosen visualization package
+- [Geni – How do I add someone to my tree?](https://help.geni.com/hc/en-us/articles/229703087-How-do-I-add-someone-to-my-tree) — UX pattern reference
+- GEDCOM specification — atomic-edge data model reference (the genealogy world's de-facto standard)

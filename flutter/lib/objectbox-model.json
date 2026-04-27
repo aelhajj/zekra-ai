@@ -550,9 +550,102 @@
         }
       ],
       "relations": []
+    },
+    {
+      "id": "11:3859787099363582793",
+      "lastPropertyId": "9:6582726121202349779",
+      "name": "PatientProfileEntity",
+      "properties": [
+        {
+          "id": "1:339399705267143894",
+          "name": "obxId",
+          "type": 6,
+          "flags": 1
+        },
+        {
+          "id": "2:6169549191682636152",
+          "name": "name",
+          "type": 9
+        },
+        {
+          "id": "3:6411539337870851237",
+          "name": "preferredName",
+          "type": 9
+        },
+        {
+          "id": "4:5898603497932211009",
+          "name": "dateOfBirth",
+          "type": 9
+        },
+        {
+          "id": "5:6757946862006887012",
+          "name": "description",
+          "type": 9
+        },
+        {
+          "id": "6:4839586688063835667",
+          "name": "homeAddress",
+          "type": 9
+        },
+        {
+          "id": "7:5120624276710749172",
+          "name": "emergencyContactName",
+          "type": 9
+        },
+        {
+          "id": "8:932327850746392465",
+          "name": "emergencyContactPhone",
+          "type": 9
+        },
+        {
+          "id": "9:6582726121202349779",
+          "name": "emergencyContactRelationship",
+          "type": 9
+        }
+      ],
+      "relations": []
+    },
+    {
+      "id": "12:1501282893923218788",
+      "lastPropertyId": "6:4940002572222217527",
+      "name": "SettingsEntity",
+      "properties": [
+        {
+          "id": "1:1630006951128500897",
+          "name": "obxId",
+          "type": 6,
+          "flags": 1
+        },
+        {
+          "id": "2:8399025034758673849",
+          "name": "pinHash",
+          "type": 9
+        },
+        {
+          "id": "3:5951589641283084725",
+          "name": "pinSalt",
+          "type": 9
+        },
+        {
+          "id": "4:2073127425278303608",
+          "name": "failedAttempts",
+          "type": 6
+        },
+        {
+          "id": "5:9196314908128390399",
+          "name": "lockoutUntilMs",
+          "type": 6
+        },
+        {
+          "id": "6:4940002572222217527",
+          "name": "biometricEnabled",
+          "type": 1
+        }
+      ],
+      "relations": []
     }
   ],
-  "lastEntityId": "10:4231503559162764016",
+  "lastEntityId": "12:1501282893923218788",
   "lastIndexId": "19:4488879820075652450",
   "lastRelationId": "2:2551181964063274592",
   "lastSequenceId": "0:0",
