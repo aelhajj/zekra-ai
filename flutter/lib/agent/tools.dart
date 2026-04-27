@@ -363,7 +363,7 @@ String _createReminder(
     return "I need a time too — say when, like 'at 5pm' or 'tomorrow morning'.";
   }
 
-  final parsed = Chrono.parseDate(triggerAtRaw, now);
+  final parsed = Chrono.parseDate(triggerAtRaw, ref: now);
   if (parsed == null) {
     return "I couldn't read '$triggerAtRaw' as a time. Try 'at 5pm' or 'tomorrow morning'.";
   }

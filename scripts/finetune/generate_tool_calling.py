@@ -256,10 +256,11 @@ SCENARIOS: list[Scenario] = [
 ]
 
 
-# Gap-focused scenarios for seed expansion. The few-shot SEEDS pool only
+# Gap-focused scenarios for seed expansion. The hand-crafted SEEDS pool only
 # covers make_note + chat + 2 get_help cases — these scenarios target the
-# tools and situations under-represented there. Output gets curated by hand
-# (or judge) and the best examples are added to SEEDS.
+# tools and situations under-represented there. Output is appended to
+# `tool_calling_seed_candidates.jsonl` and auto-loaded as `SEEDS_GENERATED`,
+# which `ALL_SEEDS` exposes alongside the hand-crafted set.
 SEED_GAP_SCENARIOS: list[Scenario] = [
     # ----- lookup -----
     Scenario("lookup", "patient asks where they put X — note IS in state context for that exact thing"),

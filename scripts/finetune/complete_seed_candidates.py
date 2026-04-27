@@ -108,6 +108,26 @@ def _build_completion_prompt(messages: list[dict]) -> str:
     return "\n".join(lines)
 
 
+_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.MULTILINE)
+_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
+
+
+def _parse_reply(raw: str) -> str | None:
+    """Extract the assistant reply from Gemma's JSON response."""
+    text = _FENCE_RE.sub("", raw).strip()
+    match = _JSON_OBJECT_RE.search(text)
+    if not match:
+        return None
+    try:
+        obj = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    reply = obj.get("reply")
+    if isinstance(reply, str) and reply.strip():
+        return reply.strip()
+    return None
+
+
 def complete_one(model, row: dict) -> dict | None:
     msgs = row["messages"]
     tool_name = None
@@ -116,7 +136,15 @@ def complete_one(model, row: dict) -> dict | None:
         tc = m.get("tool_calls")
         if tc:
             tool_name = tc[0]["function"]["name"]
-            args = tc[0]["function"]["arguments"]
+            raw_args = tc[0]["function"]["arguments"]
+            # Some Gemma outputs encode arguments as a JSON string instead of an object
+            if isinstance(raw_args, str):
+                try:
+                    args = json.loads(raw_args) if raw_args else {}
+                except json.JSONDecodeError:
+                    args = {}
+            else:
+                args = raw_args or {}
             break
     if not tool_name:
         return None
@@ -151,10 +179,19 @@ def complete_one(model, row: dict) -> dict | None:
     return {"messages": completed_msgs, "tools": TOOLS, "metadata": row.get("metadata", {})}
 
 
+def _row_signature(row: dict) -> tuple[str, str]:
+    """Identify a row by its (system_prompt, first_user_message) pair."""
+    msgs = row["messages"]
+    sys_content = next((m["content"] for m in msgs if m["role"] == "system"), "")
+    user_content = next((m["content"] for m in msgs if m["role"] == "user"), "")
+    return (sys_content, user_content)
+
+
 def main() -> None:
     rows = [json.loads(l) for l in CANDIDATES_PATH.read_text().splitlines() if l.strip()]
 
     incomplete = []
+    completed_signatures: set[tuple[str, str]] = set()
     for row in rows:
         msgs = row["messages"]
         has_tool_call = any(m.get("tool_calls") for m in msgs)
@@ -163,15 +200,21 @@ def main() -> None:
             m.get("role") == "assistant" and m.get("content") and not m.get("tool_calls")
             for m in msgs
         )
-        if has_tool_call and not (has_tool_response and has_final_reply):
+        is_complete = has_final_reply and (has_tool_response or not has_tool_call)
+        if is_complete:
+            completed_signatures.add(_row_signature(row))
+        elif has_tool_call:
             incomplete.append(row)
+
+    # Skip rows whose (system, user) pair already has a completed twin
+    incomplete = [r for r in incomplete if _row_signature(r) not in completed_signatures]
 
     print(f"Found {len(incomplete)} incomplete candidates to complete.")
     if not incomplete:
         print("Nothing to do.")
         return
 
-    model = make_chat_model(GEMMA4_31B, backend=Backend.NOVITA, temperature=0.2)
+    model = make_chat_model(GEMMA4_31B, Backend.HF)
     lock = threading.Lock()
     completed_count = 0
 
