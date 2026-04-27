@@ -9,6 +9,7 @@ import '../../agent/tools.dart';
 import '../../data/patient_profile_repository.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
+import '../../services/location_service.dart';
 import '../../vision/face_search.dart';
 import '../shared/theme.dart';
 
@@ -28,6 +29,7 @@ class _ChatTabState extends State<ChatTab> {
 
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
+  late final LocationService _locationService;
   late final ChatAgent _agent;
 
   @override
@@ -35,6 +37,7 @@ class _ChatTabState extends State<ChatTab> {
     super.initState();
     _store = ZekraStore(objectboxStore);
     _profileRepo = PatientProfileRepository(_store);
+    _locationService = LocationService(_store);
     _agent = ChatAgent(
       store: _store,
       gemma: gemmaService,
@@ -47,16 +50,19 @@ class _ChatTabState extends State<ChatTab> {
   /// and so we don't create a dangling session if the user never chats.
   ///
   /// Each fresh session bakes in `Now:`, `Location:`, and the caregiver phone
-  /// so the model has those grounded from turn one. Location is `unknown`
-  /// until Phase 9 wires Wi-Fi/GPS inference.
+  /// so the model has those grounded from turn one. Location resolves via
+  /// Wi-Fi-first → GPS-fallback against caregiver-saved Places; defaults to
+  /// 'unknown' when no signal matches or permissions are denied.
   Future<void> _ensureSession() async {
     if (gemmaService.hasSession) return;
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
+    final location = await _locationService.inferLocation();
     _agent.resetSession(caregiverPhone: caregiverPhone);
     await gemmaService.startSession(
       systemInstruction: buildSystemPrompt(
         now: DateTime.now(),
+        location: location,
         caregiverPhone: caregiverPhone,
       ),
       tools: buildZekraTools(),

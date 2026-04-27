@@ -385,6 +385,53 @@ class PatientProfileEntity {
   });
 }
 
+// ─── Place (caregiver-onboarded location) ────────────────────────────────────
+//
+// One row per labelled location the caregiver wants the agent to recognise
+// (Home, Doctor's office, daughter's house). Surfaced into the chat-time
+// `Location:` system-prompt block via Wi-Fi-first → GPS-fallback inference
+// in `LocationService`.
+
+@Entity()
+class PlaceEntity {
+  @Id()
+  int obxId = 0;
+
+  @Unique()
+  String uid;
+
+  /// Human label read into the system prompt verbatim — e.g. "Home", "Dr.
+  /// Samir's office", "Sarah's house".
+  String label;
+
+  /// WGS-84 latitude in decimal degrees.
+  double latitude;
+
+  /// WGS-84 longitude in decimal degrees.
+  double longitude;
+
+  /// Radius in metres for the GPS-match check. 50m is a tight indoor radius;
+  /// 200m suits a clinic complex; the caregiver picks per place.
+  double radiusMeters;
+
+  /// SSID of the Wi-Fi network at this place, if the caregiver was connected
+  /// when they marked it. Android-only — iOS gates SSID reads behind a
+  /// hard-to-obtain entitlement, so iOS Places fall back to GPS.
+  String? wifiSsid;
+
+  String createdAt;
+
+  PlaceEntity({
+    required this.uid,
+    required this.label,
+    required this.latitude,
+    required this.longitude,
+    this.radiusMeters = 75,
+    this.wifiSsid,
+    String? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now().toIso8601String();
+}
+
 // ─── Relationship (Person ↔ Person with type) ────────────────────────────────
 
 @Entity()

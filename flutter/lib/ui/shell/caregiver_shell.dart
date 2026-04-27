@@ -5,6 +5,7 @@ import '../../auth/app_mode.dart';
 import '../../auth/inactivity_timer.dart';
 import '../caregiver/manage_tab.dart';
 import '../caregiver/patient_profile_screen.dart';
+import '../caregiver/places_screen.dart';
 
 const _inactivityTimeout = Duration(minutes: 5);
 
@@ -56,6 +57,14 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
     );
   }
 
+  void _openPlaces() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const PlacesScreen(),
+      ),
+    );
+  }
+
   String _handBackLabel() {
     final profile = ref.watch(patientProfileProvider);
     final name = profile?.preferredName.isNotEmpty == true
@@ -73,6 +82,11 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
         appBar: AppBar(
           title: const Text('Caregiver'),
           actions: [
+            IconButton(
+              icon: const Icon(Icons.place_outlined),
+              tooltip: 'Places',
+              onPressed: _openPlaces,
+            ),
             IconButton(
               icon: const Icon(Icons.person_outline),
               tooltip: 'Patient profile',

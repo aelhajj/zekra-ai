@@ -6,6 +6,7 @@ list(APPEND FLUTTER_PLUGIN_LIST
   file_selector_windows
   flutter_gemma
   flutter_tts
+  geolocator_windows
   local_auth_windows
   objectbox_flutter_libs
   speech_to_text_windows

@@ -34,6 +34,7 @@ class ZekraStore {
   Box<RelationshipEntity> get relationshipBox => store.box<RelationshipEntity>();
   Box<SettingsEntity> get settingsBox => store.box<SettingsEntity>();
   Box<PatientProfileEntity> get patientProfileBox => store.box<PatientProfileEntity>();
+  Box<PlaceEntity> get placeBox => store.box<PlaceEntity>();
 
   // ─── Person ──────────────────────────────────────────────────────────────
 
@@ -222,6 +223,25 @@ class ZekraStore {
                RelationshipEntity_.toPerson.equals(obxId))
         .build()
         .find();
+  }
+
+  // ─── Place ───────────────────────────────────────────────────────────────
+
+  int putPlace(PlaceEntity place) => placeBox.put(place);
+
+  PlaceEntity? getPlaceByUid(String uid) =>
+      placeBox.query(PlaceEntity_.uid.equals(uid)).build().findFirst();
+
+  List<PlaceEntity> listPlaces() => placeBox.getAll();
+
+  PlaceEntity? findPlaceByWifiSsid(String ssid) {
+    if (ssid.isEmpty) return null;
+    return placeBox.query(PlaceEntity_.wifiSsid.equals(ssid)).build().findFirst();
+  }
+
+  void deletePlace(String uid) {
+    final place = getPlaceByUid(uid);
+    if (place != null) placeBox.remove(place.obxId);
   }
 
   // ─── Utility ─────────────────────────────────────────────────────────────

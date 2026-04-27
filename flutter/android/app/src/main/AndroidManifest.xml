@@ -18,6 +18,15 @@
     <!-- Network (model download) -->
     <uses-permission android:name="android.permission.INTERNET"/>
 
+    <!-- Location inference for Place matching at chat-turn start. Coarse is
+         enough for our 50–200m place radii; we never need fine-grained
+         tracking. Wi-Fi state is read by network_info_plus to match SSID
+         against saved Places before we fall back to GPS. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+
     <application
         android:label="zekra"
         android:name="${applicationName}"
