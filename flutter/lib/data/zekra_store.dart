@@ -1,5 +1,15 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../models/entities.dart';
 import '../objectbox.g.dart';
+
+/// Riverpod handle on the singleton [ZekraStore]. Override in `main()` after
+/// the ObjectBox `Store` is opened. Tests override with an in-memory store.
+final zekraStoreProvider = Provider<ZekraStore>((ref) {
+  throw UnimplementedError(
+    'zekraStoreProvider must be overridden via ProviderScope.overrides',
+  );
+});
 
 /// Typed wrapper over ObjectBox — replaces the Python GraphStore.
 ///
@@ -22,6 +32,8 @@ class ZekraStore {
   Box<MedScheduleEntity> get medScheduleBox => store.box<MedScheduleEntity>();
   Box<MedLogEntity> get medLogBox => store.box<MedLogEntity>();
   Box<RelationshipEntity> get relationshipBox => store.box<RelationshipEntity>();
+  Box<SettingsEntity> get settingsBox => store.box<SettingsEntity>();
+  Box<PatientProfileEntity> get patientProfileBox => store.box<PatientProfileEntity>();
 
   // ─── Person ──────────────────────────────────────────────────────────────
 

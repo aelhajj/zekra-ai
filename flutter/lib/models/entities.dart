@@ -299,6 +299,85 @@ class MedLogEntity {
   }) : takenAt = takenAt ?? DateTime.now().toIso8601String();
 }
 
+// ─── Settings (singleton — caregiver auth state) ─────────────────────────────
+//
+// One row per install. Holds only auth/runtime fields (PIN hash, lockout state,
+// biometric flag). Patient identity lives in PatientProfileEntity below —
+// different lifecycle, different access patterns.
+
+@Entity()
+class SettingsEntity {
+  @Id()
+  int obxId = 0;
+
+  /// SHA-256(pin || salt) hex string. Empty until onboarding completes.
+  String pinHash;
+
+  /// Per-install random salt (base64). Generated once at onboarding.
+  String pinSalt;
+
+  /// Wrong-PIN attempts since last successful entry. Reset on success.
+  int failedAttempts;
+
+  /// Epoch milliseconds when lockout expires; null when not locked out.
+  int? lockoutUntilMs;
+
+  /// Caregiver opted into biometric shortcut during onboarding.
+  bool biometricEnabled;
+
+  SettingsEntity({
+    this.pinHash = '',
+    this.pinSalt = '',
+    this.failedAttempts = 0,
+    this.lockoutUntilMs,
+    this.biometricEnabled = false,
+  });
+}
+
+// ─── PatientProfile (singleton — patient identity) ───────────────────────────
+//
+// One row per install. Distinct from PersonEntity, which models people *in* the
+// patient's life (family, doctors, friends). PatientProfileEntity is the
+// patient themselves — referenced by patient-mode greeting, emergency-call
+// surface, and "Hand back to {name}" caregiver exit.
+
+@Entity()
+class PatientProfileEntity {
+  @Id()
+  int obxId = 0;
+
+  /// Legal/full name. Required (set during onboarding).
+  String name;
+
+  /// What the patient likes to be called. Falls back to [name] when empty.
+  String preferredName;
+
+  /// ISO date 'YYYY-MM-DD'. Empty when caregiver skipped DOB at setup.
+  String dateOfBirth;
+
+  /// Free-text caregiver notes about the patient. Empty allowed.
+  String description;
+
+  /// Home address. Used by patient orientation home and wandering recovery.
+  String homeAddress;
+
+  /// Emergency contact — split fields for tap-to-call surface (Phase 7).
+  String emergencyContactName;
+  String emergencyContactPhone;
+  String emergencyContactRelationship;
+
+  PatientProfileEntity({
+    required this.name,
+    this.preferredName = '',
+    this.dateOfBirth = '',
+    this.description = '',
+    this.homeAddress = '',
+    this.emergencyContactName = '',
+    this.emergencyContactPhone = '',
+    this.emergencyContactRelationship = '',
+  });
+}
+
 // ─── Relationship (Person ↔ Person with type) ────────────────────────────────
 
 @Entity()
