@@ -36,8 +36,9 @@ class NotificationService implements NotificationScheduler {
   GlobalKey<NavigatorState>? _navigatorKey;
 
   /// Resolved by [initialize] from runtime probes; falls back to inexact
-  /// scheduling when the OS denies SCHEDULE_EXACT_ALARM.
-  AndroidScheduleMode _scheduleMode = AndroidScheduleMode.exactAllowWhileIdle;
+  /// scheduling when the OS denies SCHEDULE_EXACT_ALARM. Assigned exactly
+  /// once during [initialize].
+  late final AndroidScheduleMode _scheduleMode;
 
   /// Optional override the materializer can pass when building a route.
   /// Set when DoseDueScreen is wired in main.dart.
@@ -56,22 +57,25 @@ class NotificationService implements NotificationScheduler {
 
     final androidImpl = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
-    if (androidImpl != null) {
-      await androidImpl.createNotificationChannel(
-        const AndroidNotificationChannel(
-          _channelId,
-          _channelName,
-          description: _channelDescription,
-          importance: Importance.high,
-        ),
-      );
-      await androidImpl.requestNotificationsPermission();
-      final canExact =
-          await androidImpl.canScheduleExactNotifications() ?? false;
-      if (!canExact) {
-        _scheduleMode = AndroidScheduleMode.inexactAllowWhileIdle;
-      }
+    if (androidImpl == null) {
+      _scheduleMode = AndroidScheduleMode.exactAllowWhileIdle;
+      return;
     }
+
+    await androidImpl.createNotificationChannel(
+      const AndroidNotificationChannel(
+        _channelId,
+        _channelName,
+        description: _channelDescription,
+        importance: Importance.high,
+      ),
+    );
+    await androidImpl.requestNotificationsPermission();
+    final canExact =
+        await androidImpl.canScheduleExactNotifications() ?? false;
+    _scheduleMode = canExact
+        ? AndroidScheduleMode.exactAllowWhileIdle
+        : AndroidScheduleMode.inexactAllowWhileIdle;
   }
 
   /// Inspect a tap that launched the app cold. Call from main() after

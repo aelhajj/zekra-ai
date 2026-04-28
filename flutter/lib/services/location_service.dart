@@ -55,7 +55,7 @@ class LocationService {
     // network_info_plus returns the SSID wrapped in literal double-quotes on
     // Android 12+. Strip them so equality matches the value the caregiver
     // captured at onboarding time (we strip there too).
-    final clean = _stripQuotes(ssid);
+    final clean = stripWifiQuotes(ssid);
     return store.findPlaceByWifiSsid(clean)?.label;
   }
 
@@ -128,7 +128,7 @@ class LocationService {
     if (Platform.isAndroid) {
       try {
         final raw = await _network.getWifiName();
-        if (raw != null && raw.isNotEmpty) ssid = _stripQuotes(raw);
+        if (raw != null && raw.isNotEmpty) ssid = stripWifiQuotes(raw);
       } catch (e) {
         debugPrint('LocationService: SSID capture failed: $e');
       }
@@ -136,7 +136,13 @@ class LocationService {
     return (position: position, wifiSsid: ssid);
   }
 
-  static String _stripQuotes(String s) {
+  /// Strip the literal double-quotes that `network_info_plus` returns around
+  /// SSIDs on Android 12+. Caregiver onboarding strips on capture, so the
+  /// chat-time match must strip too or equality fails.
+  ///
+  /// See https://github.com/fluttercommunity/plus_plugins/issues/2497
+  @visibleForTesting
+  static String stripWifiQuotes(String s) {
     if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
       return s.substring(1, s.length - 1);
     }

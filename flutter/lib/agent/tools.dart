@@ -5,6 +5,14 @@ import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/enums.dart';
 
+/// Cap on people listed when fuzzy match is ambiguous — long lists overwhelm
+/// the patient and the model.
+const int _maxAmbiguousPeopleSurfaced = 3;
+
+/// Cap on memories returned for a single person — keeps the tool reply
+/// digestible for the model's reply layer.
+const int _maxMemoriesSurfaced = 10;
+
 /// Per-conversation state for the `get_help` 3-step protocol.
 ///
 /// Step 1 (`presence`) — acknowledge the patient's feeling without solving.
@@ -278,7 +286,10 @@ String _getMemories(ZekraStore store, String personName) {
   // Single confident match — return their memories. Multiple matches —
   // surface the ambiguity so the reply layer can ask which one.
   if (candidates.length > 1) {
-    final names = candidates.take(3).map((p) => p.name).join(', ');
+    final names = candidates
+        .take(_maxAmbiguousPeopleSurfaced)
+        .map((p) => p.name)
+        .join(', ');
     return "Multiple people match '$personName': $names. Ask which one.";
   }
 
@@ -288,7 +299,7 @@ String _getMemories(ZekraStore store, String personName) {
     return 'No shared memories saved for ${person.name} yet.';
   }
 
-  final lines = memories.take(10).indexed.map((entry) {
+  final lines = memories.take(_maxMemoriesSurfaced).indexed.map((entry) {
     final (i, m) = entry;
     final parts = ['title=${m.title}', 'description=${m.description}'];
     if (m.date != null) parts.add('date=${m.date}');
