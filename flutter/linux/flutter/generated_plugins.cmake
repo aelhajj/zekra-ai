@@ -5,6 +5,7 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   file_selector_linux
   flutter_gemma
+  flutter_timezone
   objectbox_flutter_libs
 )
 

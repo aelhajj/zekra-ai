@@ -174,6 +174,12 @@ class ZekraStore {
     if (reminder != null) reminderBox.remove(reminder.obxId);
   }
 
+  List<ReminderEntity> remindersForMedSchedule(String scheduleUid) {
+    final schedule = getMedScheduleByUid(scheduleUid);
+    if (schedule == null) return [];
+    return schedule.reminders.toList();
+  }
+
   // ─── Note ────────────────────────────────────────────────────────────────
 
   int putNote(NoteEntity note) => noteBox.put(note);

@@ -2,11 +2,16 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
 
 import 'data/zekra_store.dart';
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
+import 'services/notification_service.dart';
+import 'ui/patient/dose_due_screen.dart';
 import 'ui/shared/theme.dart';
 import 'ui/shell/zekra_shell.dart';
 import 'vision/face_embedder.dart';
@@ -23,6 +28,10 @@ final faceEmbedder = FaceEmbedder();
 /// App documents directory path, set in main().
 late final String appDocumentsPath;
 
+/// Single navigator key shared by [MaterialApp] and the notification tap
+/// handler so notifications can route into the running app.
+final navigatorKey = GlobalKey<NavigatorState>();
+
 /// Model filenames — push to device documents dir via adb.
 const arcfaceModelFilename = 'w600k_r50.onnx';
 const gemmaModelFilename = 'model.litertlm';
@@ -34,6 +43,28 @@ Future<void> main() async {
   final dir = await getApplicationDocumentsDirectory();
   appDocumentsPath = dir.path;
   objectboxStore = await openStore(directory: '${dir.path}/zekra-objectbox');
+
+  // Timezone — required by flutter_local_notifications.zonedSchedule. Default
+  // for the timezone package is UTC, which would skew dose times by the local
+  // offset; flutter_timezone gets the device's IANA zone.
+  tz_data.initializeTimeZones();
+  try {
+    final localName = await FlutterTimezone.getLocalTimezone();
+    tz.setLocalLocation(tz.getLocation(localName));
+  } catch (e) {
+    debugPrint('Falling back to UTC for timezone: $e');
+  }
+
+  // Notifications — register channel, request POST_NOTIFICATIONS, wire tap
+  // handler into the global navigator.
+  await NotificationService.instance.initialize(navigatorKey);
+  NotificationService.instance.onTap = (context, uid) {
+    navigatorKey.currentState?.push(
+      MaterialPageRoute<void>(
+        builder: (_) => DoseDueScreen(reminderUid: uid),
+      ),
+    );
+  };
 
   // Load ArcFace model if present in documents dir
   final arcfacePath = '${dir.path}/$arcfaceModelFilename';
@@ -59,18 +90,24 @@ Future<void> main() async {
     debugPrint('Gemma model not found at $gemmaPath');
   }
 
+  // If launched cold by tapping a notification, route to DoseDueScreen on
+  // the first frame.
+  final coldTapPayload = await NotificationService.instance.consumeLaunchPayload();
+
   runApp(
     ProviderScope(
       overrides: [
         zekraStoreProvider.overrideWithValue(ZekraStore(objectboxStore)),
       ],
-      child: const ZekraApp(),
+      child: ZekraApp(coldTapPayload: coldTapPayload),
     ),
   );
 }
 
 class ZekraApp extends StatelessWidget {
-  const ZekraApp({super.key});
+  final String? coldTapPayload;
+
+  const ZekraApp({super.key, this.coldTapPayload});
 
   @override
   Widget build(BuildContext context) {
@@ -78,7 +115,8 @@ class ZekraApp extends StatelessWidget {
       title: 'Zekra',
       debugShowCheckedModeBanner: false,
       theme: patientTheme(),
-      home: const ZekraShell(),
+      navigatorKey: navigatorKey,
+      home: ZekraShell(coldTapPayload: coldTapPayload),
     );
   }
 }

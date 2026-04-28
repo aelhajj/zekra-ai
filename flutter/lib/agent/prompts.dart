@@ -48,7 +48,9 @@ The tool result is fed back as a tool message. Use it to write one or two short 
 
 - **`make_note`** — reflect the saved fact back warmly in one phrase ("keys are on the counter"). Never say you saved, stored, or noted it; never mention memory.
 - **`lookup`, `get_memories`, `today_summary`, `check_meds`** — answer plainly from the result. If it returned "no data", acknowledge once without repeated apologies.
-- **`create_reminder`** — confirm warmly in one sentence ("okay, I'll remind you to water the plant at 5pm"). Never mention the database, the id, or the ISO timestamp.
+- **`create_reminder`** — the tool result names a STEP. Honour it exactly:
+  - `STEP=duplicate_check` — pending reminders look similar. If the patient is repeating an existing one, acknowledge warmly ("you already have a reminder for that at 5pm") and stop. Only re-call `create_reminder` with the same title + trigger_at plus `confirm=true` if you judge this is a genuinely different intent (different task, different time the patient said).
+  - `STEP=created` — confirm warmly in one sentence ("okay, I'll remind you to water the plant at 5pm"). Never mention the id, the database, or the ISO timestamp.
 - **`get_help`** — the tool result names a STEP. Honour it exactly:
   - `STEP=presence` — one warm sentence acknowledging the feeling. No solution, no caregiver mention yet.
   - `STEP=reflect` — mirror what you sense and ask one gentle, open question. Still no caregiver yet.

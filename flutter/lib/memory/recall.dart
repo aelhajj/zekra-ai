@@ -21,31 +21,40 @@ class RecallResult {
   });
 }
 
+/// Delete notes whose `eventExpires` is in the past. Returns the number
+/// of notes pruned. Lazy decay — call from query-time and on app resume,
+/// no scheduler needed.
+int pruneExpiredNotes(ZekraStore store, {DateTime? now}) {
+  final cutoff = now ?? DateTime.now();
+  var pruned = 0;
+  for (final note in store.listNotes()) {
+    final expires = note.eventExpires;
+    if (expires == null) continue;
+    final dt = DateTime.tryParse(expires);
+    if (dt == null) continue;
+    if (dt.isBefore(cutoff)) {
+      store.deleteNote(note.obxId);
+      pruned++;
+    }
+  }
+  return pruned;
+}
+
 /// Search notes by topic, return frequency-ranked results.
 ///
 /// Groups notes by content, counts occurrences, and ranks by
 /// score = count * recencyFactor. The most recent note is marked
 /// as current; the rest are alternatives sorted by score.
 List<RecallResult> recallTopic(ZekraStore store, String topic) {
+  pruneExpiredNotes(store);
   final notes = store.notesByTopic(topic);
   if (notes.isEmpty) return [];
 
   final now = DateTime.now();
 
-  // Filter out expired event entries
-  final active = notes.where((note) {
-    if (note.eventExpires != null) {
-      final expires = DateTime.tryParse(note.eventExpires!);
-      if (expires != null && expires.isBefore(now)) return false;
-    }
-    return true;
-  }).toList();
-
-  if (active.isEmpty) return [];
-
   // Group by content: count occurrences, track most recent
   final groups = <String, _NoteGroup>{};
-  for (final note in active) {
+  for (final note in notes) {
     final observed = DateTime.tryParse(note.observedAt) ?? now;
     final category = DecayCategory.fromValue(note.category);
 
@@ -60,7 +69,7 @@ List<RecallResult> recallTopic(ZekraStore store, String topic) {
   }
 
   // The overall most recent content
-  final mostRecentContent = active.first.content;
+  final mostRecentContent = notes.first.content;
 
   // Build ranked results
   final results = groups.entries.map((entry) {

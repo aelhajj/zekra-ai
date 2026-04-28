@@ -11,6 +11,13 @@ import '../models/enums.dart';
 /// Step 2 (`reflect`) — mirror what they're experiencing back to them.
 /// Step 3 (`caregiver`) — surface the caregiver phone verbatim.
 ///
+/// Step 1 has a GPS-driven variant: when `distanceFromHomeKm` is in the
+/// close-to-home-but-disoriented window (roughly 0.1–1.5 km), the dispatcher
+/// emits `STEP=map_home` instead of `STEP=presence` — surfacing a map button
+/// is more actionable than verbal acknowledgement when the patient just needs
+/// to find their way back. Subsequent calls fall through to reflect →
+/// caregiver as normal if the patient remains distressed.
+///
 /// State must be reset when a new chat session starts so a returning patient
 /// gets the gentle ramp again rather than landing on step 3 cold.
 class HelpProtocolState {
@@ -126,7 +133,10 @@ List<Tool> buildZekraTools() => const [
         'Schedule a reminder that will surface to the patient at a specific '
         "time. Use when the patient asks to be reminded of a task with a "
         "trigger time, e.g. 'remind me to water the plant at 5pm'. For "
-        'descriptive observations without a trigger time, use make_note.',
+        'descriptive observations without a trigger time, use make_note. The '
+        'tool first runs a duplicate check; on a hit it returns matches '
+        'without creating, and you decide whether to acknowledge the '
+        'existing reminder or re-call with confirm=true.',
     parameters: {
       'type': 'object',
       'properties': {
@@ -140,6 +150,13 @@ List<Tool> buildZekraTools() => const [
               "When the reminder should fire, in the patient's natural language "
               "— e.g. '5pm', 'tomorrow morning', 'in 2 hours'. Pass the words "
               'through verbatim; the dispatcher parses them. Do not convert to ISO 8601.',
+        },
+        'confirm': {
+          'type': 'boolean',
+          'description':
+              'Set true to skip the duplicate check and force-create. Use only '
+              'after the tool returned STEP=duplicate_check on a previous call '
+              "this turn AND you judge the new reminder is genuinely different.",
         },
       },
       'required': ['title', 'trigger_at'],
@@ -158,6 +175,7 @@ Future<String> dispatchTool(
   ZekraStore store, {
   HelpProtocolState? helpState,
   String? caregiverPhone,
+  double? distanceFromHomeKm,
   DateTime? now,
 }) async {
   switch (name) {
@@ -172,13 +190,18 @@ Future<String> dispatchTool(
     case 'today_summary':
       return _todaySummary(store, now ?? DateTime.now());
     case 'get_help':
-      return _getHelp(helpState ?? HelpProtocolState(), caregiverPhone);
+      return getHelpStep(
+        helpState ?? HelpProtocolState(),
+        caregiverPhone,
+        distanceFromHomeKm,
+      );
     case 'create_reminder':
       return _createReminder(
         store,
         _str(args, 'title'),
         _str(args, 'trigger_at'),
         now ?? DateTime.now(),
+        confirm: _bool(args, 'confirm'),
       );
     default:
       return "Unknown tool '$name'. Reply to the patient without it.";
@@ -187,6 +210,13 @@ Future<String> dispatchTool(
 
 String _str(Map<String, dynamic> args, String key) =>
     (args[key] as String?)?.trim() ?? '';
+
+bool _bool(Map<String, dynamic> args, String key) {
+  final value = args[key];
+  if (value is bool) return value;
+  if (value is String) return value.toLowerCase() == 'true';
+  return false;
+}
 
 // ─── Tool implementations ────────────────────────────────────────────────────
 
@@ -335,7 +365,36 @@ String _todaySummary(ZekraStore store, DateTime now) {
   return parts.join('\n\n');
 }
 
-String _getHelp(HelpProtocolState state, String? caregiverPhone) {
+/// Window where surfacing the map-home button is more useful than verbal
+/// presence. Below 0.1 km the patient is essentially at home (map is silly,
+/// and GPS jitter at this scale is unreliable); at or above 1.5 km walking
+/// back isn't realistic and the verbal ramp / caregiver flow is the right
+/// tool.
+const mapHomeMinKm = 0.1;
+const mapHomeMaxKm = 1.5;
+
+/// Pure protocol logic for `get_help`. Public so it can be unit-tested
+/// without spinning up a `ZekraStore`. Branches the response based on call
+/// count (`state.nextStep`) and optional GPS distance from home.
+String getHelpStep(
+  HelpProtocolState state,
+  String? caregiverPhone,
+  double? distanceFromHomeKm,
+) {
+  // First-call branching: GPS shows the patient is close to home but
+  // disoriented — surface the map-home button instead of the verbal ramp.
+  // Consume a step so a follow-up call escalates to reflect.
+  if (state.nextStep == 0 &&
+      distanceFromHomeKm != null &&
+      distanceFromHomeKm > mapHomeMinKm &&
+      distanceFromHomeKm < mapHomeMaxKm) {
+    state.advance();
+    return 'STEP=map_home\n'
+        'Guidance: patient is close to home but disoriented. Surface the '
+        'map-home button. One warm sentence — "you\'re close to home, the '
+        'way is on your screen" — no further questions.';
+  }
+
   final step = state.advance();
   switch (step) {
     case 0:
@@ -350,12 +409,20 @@ String _getHelp(HelpProtocolState state, String? caregiverPhone) {
   }
 }
 
+/// Window around `triggerAt` within which a same-titled pending reminder is
+/// treated as a likely duplicate. Five minutes is tight enough to spare
+/// genuinely-staggered repeats ("call Sarah at 3pm" and "call Sarah at 3:30")
+/// while catching the dementia-repetition case ("remind me to take my pills
+/// at 5pm" said three times).
+const _duplicateWindow = Duration(minutes: 5);
+
 String _createReminder(
   ZekraStore store,
   String title,
   String triggerAtRaw,
-  DateTime now,
-) {
+  DateTime now, {
+  bool confirm = false,
+}) {
   if (title.isEmpty) {
     return 'I need a short title to set a reminder. What should it be about?';
   }
@@ -368,6 +435,27 @@ String _createReminder(
     return "I couldn't read '$triggerAtRaw' as a time. Try 'at 5pm' or 'tomorrow morning'.";
   }
 
+  if (!confirm) {
+    final matches = _findDuplicateReminders(store, title, parsed);
+    if (matches.isNotEmpty) {
+      final lines = matches.map((r) {
+        final when = r.triggerAt != null
+            ? DateTime.tryParse(r.triggerAt!)?.toIso8601String().substring(0, 16) ??
+                'anytime'
+            : 'anytime';
+        return '- ${r.title} at $when';
+      }).join('\n');
+      return 'STEP=duplicate_check\n'
+          'Found pending reminders that look similar:\n'
+          '$lines\n'
+          'Guidance: if the patient is repeating an existing reminder, '
+          "acknowledge it warmly and don't create a new one. If you judge "
+          'this is genuinely a different intent (different task, different '
+          'time the patient said), call create_reminder again with the same '
+          'title and trigger_at plus confirm=true.';
+    }
+  }
+
   final reminder = ReminderEntity(
     uid: 'r_${now.millisecondsSinceEpoch}',
     title: title,
@@ -375,7 +463,76 @@ String _createReminder(
     category: 'todo',
   );
   store.putReminder(reminder);
-  return 'Reminder set: $title at ${parsed.toIso8601String().substring(0, 16)} (id: ${reminder.uid})';
+  return 'STEP=created\n'
+      'Reminder set: $title at ${parsed.toIso8601String().substring(0, 16)}\n'
+      'Guidance: confirm warmly in one sentence. Do not mention the id, the '
+      'database, or the ISO timestamp.';
+}
+
+/// Returns pending reminders whose title fuzzy-matches `title` and whose
+/// `triggerAt` falls within [_duplicateWindow] of `parsed`.
+///
+/// Title match: token-Jaccard ≥ 0.5 OR one normalized title is a substring
+/// of the other. Cheap, dependency-free, and tolerant of "take my pills" vs
+/// "pills" vs "take pills".
+List<ReminderEntity> _findDuplicateReminders(
+  ZekraStore store,
+  String title,
+  DateTime parsed,
+) {
+  final normalized = _normalizeTitle(title);
+  if (normalized.isEmpty) return const [];
+  final tokens = normalized.split(' ').toSet();
+  final earliest = parsed.subtract(_duplicateWindow);
+  final latest = parsed.add(_duplicateWindow);
+
+  final matches = <ReminderEntity>[];
+  for (final r in store.listReminders(pendingOnly: true)) {
+    if (r.triggerAt == null) continue;
+    final rTime = DateTime.tryParse(r.triggerAt!);
+    if (rTime == null) continue;
+    if (rTime.isBefore(earliest) || rTime.isAfter(latest)) continue;
+
+    final rNormalized = _normalizeTitle(r.title);
+    if (rNormalized.isEmpty) continue;
+    if (rNormalized == normalized ||
+        rNormalized.contains(normalized) ||
+        normalized.contains(rNormalized)) {
+      matches.add(r);
+      continue;
+    }
+    final rTokens = rNormalized.split(' ').toSet();
+    final intersect = tokens.intersection(rTokens).length;
+    final union = tokens.union(rTokens).length;
+    if (union > 0 && intersect / union >= 0.5) {
+      matches.add(r);
+    }
+  }
+  return matches;
+}
+
+const _stopwords = {
+  'a',
+  'an',
+  'and',
+  'at',
+  'in',
+  'me',
+  'my',
+  'of',
+  'on',
+  'the',
+  'to',
+};
+
+String _normalizeTitle(String title) {
+  final lower = title.toLowerCase();
+  final stripped = lower.replaceAll(RegExp(r'[^a-z0-9\s]'), ' ');
+  final tokens = stripped
+      .split(RegExp(r'\s+'))
+      .where((t) => t.isNotEmpty && !_stopwords.contains(t))
+      .toList();
+  return tokens.join(' ');
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

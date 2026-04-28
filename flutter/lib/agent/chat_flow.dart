@@ -31,10 +31,18 @@ class ChatAgent {
   /// `PatientProfileEntity.caregiverPhone` at session-start time.
   String caregiverPhone;
 
+  /// Patient's distance from home in kilometres, refreshed from the GPS
+  /// service just before each `send`. Drives the `STEP=map_home` branch in
+  /// the `get_help` dispatcher when the patient is close-but-disoriented.
+  /// Null when GPS is unavailable or permission was denied — dispatcher
+  /// falls back to the verbal ramp.
+  double? distanceFromHomeKm;
+
   ChatAgent({
     required this.store,
     required this.gemma,
     this.caregiverPhone = '',
+    this.distanceFromHomeKm,
     HelpProtocolState? helpState,
   }) : helpState = helpState ?? HelpProtocolState();
 
@@ -86,6 +94,7 @@ class ChatAgent {
           store,
           helpState: helpState,
           caregiverPhone: caregiverPhone,
+          distanceFromHomeKm: distanceFromHomeKm,
         );
         final sanitized = sanitizeToolResult(raw);
         next = await gemma.sendToolResponse(call.name, {'result': sanitized});
