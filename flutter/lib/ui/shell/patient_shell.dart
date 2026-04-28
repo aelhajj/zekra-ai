@@ -29,26 +29,29 @@ class PatientShell extends ConsumerWidget {
       canPop: false,
       child: Scaffold(
         body: SafeArea(
-          child: ListView(
+          child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 16),
-            children: [
-              _PatientHeader(profile: profile),
-              gapMedium,
-              _ActionTile(
-                icon: Icons.camera_alt_outlined,
-                label: "Who's with me?",
-                description: 'Take a photo to remember a face',
-                onTap: () => _openIdentify(context),
-              ),
-              _ActionTile(
-                icon: Icons.chat_bubble_outline,
-                label: 'Chat',
-                description: 'Ask Zekra anything',
-                onTap: () => _openChat(context),
-              ),
-              gapMedium,
-              const _TodaySection(),
-            ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _PatientHeader(profile: profile),
+                gapMedium,
+                _ActionTile(
+                  icon: Icons.camera_alt_outlined,
+                  label: "Who's with me?",
+                  description: 'Take a photo to remember a face',
+                  onTap: () => _openIdentify(context),
+                ),
+                _ActionTile(
+                  icon: Icons.chat_bubble_outline,
+                  label: 'Chat',
+                  description: 'Ask Zekra anything',
+                  onTap: () => _openChat(context),
+                ),
+                gapMedium,
+                const Expanded(child: _TodaySection()),
+              ],
+            ),
           ),
         ),
       ),
@@ -192,12 +195,9 @@ class _TodaySection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 360,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: const TodayTab(),
-      ),
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 8),
+      child: TodayTab(),
     );
   }
 }

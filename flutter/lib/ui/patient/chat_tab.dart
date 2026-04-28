@@ -6,8 +6,10 @@ import 'package:image_picker/image_picker.dart';
 import '../../agent/chat_flow.dart';
 import '../../agent/prompts.dart';
 import '../../agent/tools.dart';
+import '../../data/patient_profile_repository.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
+import '../../services/location_service.dart';
 import '../../vision/face_search.dart';
 import '../shared/theme.dart';
 
@@ -26,26 +28,43 @@ class _ChatTabState extends State<ChatTab> {
   bool _sending = false;
 
   late final ZekraStore _store;
+  late final PatientProfileRepository _profileRepo;
+  late final LocationService _locationService;
   late final ChatAgent _agent;
 
   @override
   void initState() {
     super.initState();
     _store = ZekraStore(objectboxStore);
+    _profileRepo = PatientProfileRepository(_store);
+    _locationService = LocationService(_store);
     _agent = ChatAgent(
       store: _store,
       gemma: gemmaService,
-      embedder: faceEmbedder,
+      caregiverPhone: _profileRepo.get()?.caregiverPhone ?? '',
     );
   }
 
   /// Lazily start the Gemma session on first use. We defer this past
   /// initState so the model has time to load (see HomeScreen._initializeServices)
   /// and so we don't create a dangling session if the user never chats.
+  ///
+  /// Each fresh session bakes in `Now:`, `Location:`, and the caregiver phone
+  /// so the model has those grounded from turn one. Location resolves via
+  /// Wi-Fi-first → GPS-fallback against caregiver-saved Places; defaults to
+  /// 'unknown' when no signal matches or permissions are denied.
   Future<void> _ensureSession() async {
     if (gemmaService.hasSession) return;
+    final profile = _profileRepo.get();
+    final caregiverPhone = profile?.caregiverPhone ?? '';
+    final location = await _locationService.inferLocation();
+    _agent.resetSession(caregiverPhone: caregiverPhone);
     await gemmaService.startSession(
-      systemInstruction: systemPrompt,
+      systemInstruction: buildSystemPrompt(
+        now: DateTime.now(),
+        location: location,
+        caregiverPhone: caregiverPhone,
+      ),
       tools: buildZekraTools(),
     );
   }
@@ -114,20 +133,17 @@ class _ChatTabState extends State<ChatTab> {
             replyText = 'I found a match but couldn\'t load their profile.';
           } else {
             final memories = _store.memoriesForPerson(person.uid);
-            final memoryLines = memories.take(3).map((m) => '• ${m.title}: ${m.description}').join('\n');
+            final memoryLines = memories
+                .take(3)
+                .map((m) => '• ${m.title}: ${m.description}')
+                .join('\n');
 
-            final reply = StringBuffer()
-              ..writeln('This looks like ${person.name} — your ${person.relationship}.')
-              ..writeln();
-            if ((person.description ?? '').isNotEmpty) {
-              reply.writeln(person.description);
-              reply.writeln();
-            }
-            if (memoryLines.isNotEmpty) {
-              reply.writeln('Some memories you share:');
-              reply.writeln(memoryLines);
-            }
-            replyText = reply.toString().trimRight();
+            final paragraphs = <String>[
+              'This looks like ${person.name} — your ${person.relationship}.',
+              if ((person.description ?? '').isNotEmpty) person.description!,
+              if (memoryLines.isNotEmpty) 'Some memories you share:\n$memoryLines',
+            ];
+            replyText = paragraphs.join('\n\n');
           }
         }
       } else {
@@ -181,7 +197,6 @@ class _ChatTabState extends State<ChatTab> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
 
     return SafeArea(
       child: Column(
@@ -195,7 +210,7 @@ class _ChatTabState extends State<ChatTab> {
           // Message list
           Expanded(
             child: _messages.isEmpty
-                ? _EmptyChat()
+                ? const _EmptyChat()
                 : ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -210,77 +225,99 @@ class _ChatTabState extends State<ChatTab> {
                   ),
           ),
 
-          // Input bar
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-            decoration: BoxDecoration(
-              color: colors.surface,
-              boxShadow: [
-                BoxShadow(
-                  color: colors.shadow.withValues(alpha: 0.1),
-                  blurRadius: 8,
-                  offset: const Offset(0, -2),
-                ),
-              ],
+          _ChatInputBar(
+            controller: _controller,
+            sending: _sending,
+            onSend: _send,
+            onCameraTap: _identifyFromCamera,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChatInputBar extends StatelessWidget {
+  final TextEditingController controller;
+  final bool sending;
+  final Future<void> Function() onSend;
+  final Future<void> Function() onCameraTap;
+
+  const _ChatInputBar({
+    required this.controller,
+    required this.sending,
+    required this.onSend,
+    required this.onCameraTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        boxShadow: [
+          BoxShadow(
+            color: colors.shadow.withValues(alpha: 0.1),
+            blurRadius: 8,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Semantics(
+            label: 'Take a photo to identify someone',
+            child: IconButton(
+              onPressed: sending ? null : onCameraTap,
+              icon: Icon(Icons.camera_alt, size: 28, color: colors.primary),
             ),
-            child: Row(
-              children: [
-                // Camera button — identify someone mid-chat
-                Semantics(
-                  label: 'Take a photo to identify someone',
-                  child: IconButton(
-                    onPressed: _sending ? null : _identifyFromCamera,
-                    icon: Icon(Icons.camera_alt, size: 28, color: colors.primary),
+          ),
+          Semantics(
+            label: 'Voice input',
+            child: IconButton(
+              onPressed: () {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Voice input will be available soon'),
+                    duration: Duration(seconds: 3),
+                  ),
+                );
+              },
+              icon: Icon(Icons.mic, size: 28, color: colors.primary),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Semantics(
+              label: 'Type your message',
+              child: TextField(
+                controller: controller,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => onSend(),
+                style: theme.textTheme.bodyLarge,
+                decoration: InputDecoration(
+                  hintText: 'Ask me anything...',
+                  hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
-                // Mic button (placeholder for speech_to_text)
-                Semantics(
-                  label: 'Voice input',
-                  child: IconButton(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Voice input will be available soon'),
-                          duration: Duration(seconds: 3),
-                        ),
-                      );
-                    },
-                    icon: Icon(Icons.mic, size: 28, color: colors.primary),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                // Text input
-                Expanded(
-                  child: Semantics(
-                    label: 'Type your message',
-                    child: TextField(
-                      controller: _controller,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
-                      style: theme.textTheme.bodyLarge,
-                      decoration: InputDecoration(
-                        hintText: 'Ask me anything...',
-                        hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Send button
-                Semantics(
-                  label: 'Send message',
-                  child: FilledButton(
-                    onPressed: _sending ? null : _send,
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(56, 56),
-                      padding: EdgeInsets.zero,
-                    ),
-                    child: const Icon(Icons.send, size: 24),
-                  ),
-                ),
-              ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Semantics(
+            label: 'Send message',
+            child: FilledButton(
+              onPressed: sending ? null : onSend,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(56, 56),
+                padding: EdgeInsets.zero,
+              ),
+              child: const Icon(Icons.send, size: 24),
             ),
           ),
         ],
@@ -290,6 +327,8 @@ class _ChatTabState extends State<ChatTab> {
 }
 
 class _EmptyChat extends StatelessWidget {
+  const _EmptyChat();
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);

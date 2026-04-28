@@ -1,0 +1,117 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../data/zekra_store.dart';
+import '../../models/entities.dart';
+
+/// Calm, single-button screen reached when the patient taps a med-reminder
+/// notification. Tapping Done marks the reminder complete and writes a
+/// MedLog row, then pops back to the patient shell.
+class DoseDueScreen extends ConsumerWidget {
+  final String reminderUid;
+
+  const DoseDueScreen({super.key, required this.reminderUid});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final store = ref.watch(zekraStoreProvider);
+    final reminder = store.getReminderByUid(reminderUid);
+
+    if (reminder == null) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Reminder not found',
+                    style: TextStyle(fontSize: 22),
+                  ),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Close'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final theme = Theme.of(context);
+    final medication = reminder.title;
+    final detail = reminder.content;
+
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Spacer(),
+              Icon(
+                Icons.medical_services_outlined,
+                size: 96,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(height: 24),
+              Text(
+                'Time to take',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                medication,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.displaySmall,
+              ),
+              if (detail.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Text(
+                  detail,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+              ],
+              const Spacer(),
+              SizedBox(
+                height: 72,
+                child: FilledButton(
+                  onPressed: () => _markDone(context, store, reminder),
+                  child: const Text('Done', style: TextStyle(fontSize: 28)),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _markDone(
+    BuildContext context,
+    ZekraStore store,
+    ReminderEntity reminder,
+  ) {
+    store.markReminderDone(reminder.uid);
+    final schedule = reminder.medSchedule.target;
+    if (schedule != null) {
+      final log = MedLogEntity(
+        uid: const Uuid().v4(),
+        confirmedBy: 'patient',
+      );
+      log.medSchedule.target = schedule;
+      store.putMedLog(log);
+    }
+    Navigator.of(context).popUntil((r) => r.isFirst);
+  }
+}

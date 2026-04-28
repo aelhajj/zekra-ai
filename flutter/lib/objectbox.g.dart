@@ -685,7 +685,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(11, 3859787099363582793),
     name: 'PatientProfileEntity',
-    lastPropertyId: const obx_int.IdUid(9, 6582726121202349779),
+    lastPropertyId: const obx_int.IdUid(10, 3414204347778741906),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -742,6 +742,12 @@ final _entities = <obx_int.ModelEntity>[
         type: 9,
         flags: 0,
       ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(10, 3414204347778741906),
+        name: 'caregiverPhone',
+        type: 9,
+        flags: 0,
+      ),
     ],
     relations: <obx_int.ModelRelation>[],
     backlinks: <obx_int.ModelBacklink>[],
@@ -786,6 +792,65 @@ final _entities = <obx_int.ModelEntity>[
         id: const obx_int.IdUid(6, 4940002572222217527),
         name: 'biometricEnabled',
         type: 1,
+        flags: 0,
+      ),
+    ],
+    relations: <obx_int.ModelRelation>[],
+    backlinks: <obx_int.ModelBacklink>[],
+  ),
+  obx_int.ModelEntity(
+    id: const obx_int.IdUid(13, 4943840796135580862),
+    name: 'PlaceEntity',
+    lastPropertyId: const obx_int.IdUid(8, 6291132084727317584),
+    flags: 0,
+    properties: <obx_int.ModelProperty>[
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(1, 6553401661681677336),
+        name: 'obxId',
+        type: 6,
+        flags: 1,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(2, 2351470611379674748),
+        name: 'uid',
+        type: 9,
+        flags: 2080,
+        indexId: const obx_int.IdUid(20, 5516479725041545707),
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(3, 7091744208235241908),
+        name: 'label',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(4, 3632343365227279565),
+        name: 'latitude',
+        type: 8,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(5, 2815414410710897295),
+        name: 'longitude',
+        type: 8,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(6, 3105065016224823337),
+        name: 'radiusMeters',
+        type: 8,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(7, 1882686502003812053),
+        name: 'wifiSsid',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(8, 6291132084727317584),
+        name: 'createdAt',
+        type: 9,
         flags: 0,
       ),
     ],
@@ -837,8 +902,8 @@ obx_int.ModelDefinition getObjectBoxModel() {
     // Typically, this is done with `dart run build_runner build`.
     generatorVersion: obx_int.GeneratorVersion.v2025_12_16,
     entities: _entities,
-    lastEntityId: const obx_int.IdUid(12, 1501282893923218788),
-    lastIndexId: const obx_int.IdUid(19, 4488879820075652450),
+    lastEntityId: const obx_int.IdUid(13, 4943840796135580862),
+    lastIndexId: const obx_int.IdUid(20, 5516479725041545707),
     lastRelationId: const obx_int.IdUid(2, 2551181964063274592),
     lastSequenceId: const obx_int.IdUid(0, 0),
     retiredEntityUids: const [],
@@ -1688,7 +1753,8 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final emergencyContactRelationshipOffset = fbb.writeString(
           object.emergencyContactRelationship,
         );
-        fbb.startTable(10);
+        final caregiverPhoneOffset = fbb.writeString(object.caregiverPhone);
+        fbb.startTable(11);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, nameOffset);
         fbb.addOffset(2, preferredNameOffset);
@@ -1698,6 +1764,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(6, emergencyContactNameOffset);
         fbb.addOffset(7, emergencyContactPhoneOffset);
         fbb.addOffset(8, emergencyContactRelationshipOffset);
+        fbb.addOffset(9, caregiverPhoneOffset);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1728,6 +1795,9 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final emergencyContactRelationshipParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 20, '');
+        final caregiverPhoneParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 22, '');
         final object = PatientProfileEntity(
           name: nameParam,
           preferredName: preferredNameParam,
@@ -1737,6 +1807,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
           emergencyContactName: emergencyContactNameParam,
           emergencyContactPhone: emergencyContactPhoneParam,
           emergencyContactRelationship: emergencyContactRelationshipParam,
+          caregiverPhone: caregiverPhoneParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
 
         return object;
@@ -1795,6 +1866,79 @@ obx_int.ModelDefinition getObjectBoxModel() {
           failedAttempts: failedAttemptsParam,
           lockoutUntilMs: lockoutUntilMsParam,
           biometricEnabled: biometricEnabledParam,
+        )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
+
+        return object;
+      },
+    ),
+    PlaceEntity: obx_int.EntityDefinition<PlaceEntity>(
+      model: _entities[12],
+      toOneRelations: (PlaceEntity object) => [],
+      toManyRelations: (PlaceEntity object) => {},
+      getId: (PlaceEntity object) => object.obxId,
+      setId: (PlaceEntity object, int id) {
+        object.obxId = id;
+      },
+      objectToFB: (PlaceEntity object, fb.Builder fbb) {
+        final uidOffset = fbb.writeString(object.uid);
+        final labelOffset = fbb.writeString(object.label);
+        final wifiSsidOffset = object.wifiSsid == null
+            ? null
+            : fbb.writeString(object.wifiSsid!);
+        final createdAtOffset = fbb.writeString(object.createdAt);
+        fbb.startTable(9);
+        fbb.addInt64(0, object.obxId);
+        fbb.addOffset(1, uidOffset);
+        fbb.addOffset(2, labelOffset);
+        fbb.addFloat64(3, object.latitude);
+        fbb.addFloat64(4, object.longitude);
+        fbb.addFloat64(5, object.radiusMeters);
+        fbb.addOffset(6, wifiSsidOffset);
+        fbb.addOffset(7, createdAtOffset);
+        fbb.finish(fbb.endTable());
+        return object.obxId;
+      },
+      objectFromFB: (obx.Store store, ByteData fbData) {
+        final buffer = fb.BufferContext(fbData);
+        final rootOffset = buffer.derefObject(0);
+        final uidParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 6, '');
+        final labelParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 8, '');
+        final latitudeParam = const fb.Float64Reader().vTableGet(
+          buffer,
+          rootOffset,
+          10,
+          0,
+        );
+        final longitudeParam = const fb.Float64Reader().vTableGet(
+          buffer,
+          rootOffset,
+          12,
+          0,
+        );
+        final radiusMetersParam = const fb.Float64Reader().vTableGet(
+          buffer,
+          rootOffset,
+          14,
+          0,
+        );
+        final wifiSsidParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGetNullable(buffer, rootOffset, 16);
+        final createdAtParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 18, '');
+        final object = PlaceEntity(
+          uid: uidParam,
+          label: labelParam,
+          latitude: latitudeParam,
+          longitude: longitudeParam,
+          radiusMeters: radiusMetersParam,
+          wifiSsid: wifiSsidParam,
+          createdAt: createdAtParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
 
         return object;
@@ -2328,6 +2472,11 @@ class PatientProfileEntity_ {
       obx.QueryStringProperty<PatientProfileEntity>(
         _entities[10].properties[8],
       );
+
+  /// See [PatientProfileEntity.caregiverPhone].
+  static final caregiverPhone = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[9],
+  );
 }
 
 /// [SettingsEntity] entity fields to define ObjectBox queries.
@@ -2360,5 +2509,48 @@ class SettingsEntity_ {
   /// See [SettingsEntity.biometricEnabled].
   static final biometricEnabled = obx.QueryBooleanProperty<SettingsEntity>(
     _entities[11].properties[5],
+  );
+}
+
+/// [PlaceEntity] entity fields to define ObjectBox queries.
+class PlaceEntity_ {
+  /// See [PlaceEntity.obxId].
+  static final obxId = obx.QueryIntegerProperty<PlaceEntity>(
+    _entities[12].properties[0],
+  );
+
+  /// See [PlaceEntity.uid].
+  static final uid = obx.QueryStringProperty<PlaceEntity>(
+    _entities[12].properties[1],
+  );
+
+  /// See [PlaceEntity.label].
+  static final label = obx.QueryStringProperty<PlaceEntity>(
+    _entities[12].properties[2],
+  );
+
+  /// See [PlaceEntity.latitude].
+  static final latitude = obx.QueryDoubleProperty<PlaceEntity>(
+    _entities[12].properties[3],
+  );
+
+  /// See [PlaceEntity.longitude].
+  static final longitude = obx.QueryDoubleProperty<PlaceEntity>(
+    _entities[12].properties[4],
+  );
+
+  /// See [PlaceEntity.radiusMeters].
+  static final radiusMeters = obx.QueryDoubleProperty<PlaceEntity>(
+    _entities[12].properties[5],
+  );
+
+  /// See [PlaceEntity.wifiSsid].
+  static final wifiSsid = obx.QueryStringProperty<PlaceEntity>(
+    _entities[12].properties[6],
+  );
+
+  /// See [PlaceEntity.createdAt].
+  static final createdAt = obx.QueryStringProperty<PlaceEntity>(
+    _entities[12].properties[7],
   );
 }

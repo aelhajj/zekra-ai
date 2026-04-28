@@ -31,9 +31,9 @@ from backend.llm.factory import make_chat_model
 from backend.llm.models import GEMMA4_31B, Backend
 from backend.llm.retry import llm_retry
 from data.finetune.synthetic.tool_calling_seeds import (
+    ALL_SEEDS,
     GENERATION_BRIEF,
     PATIENT_POOL,
-    SEEDS,
     format_location,
     system_prompt,
 )
@@ -43,6 +43,7 @@ load_dotenv()
 OUTPUT_DIR = Path("data/finetune/synthetic")
 PILOT_PATH = OUTPUT_DIR / "tool_calling_pilot.jsonl"
 GENERATED_PATH = OUTPUT_DIR / "tool_calling_generated.jsonl"
+SEED_CANDIDATES_PATH = OUTPUT_DIR / "tool_calling_seed_candidates.jsonl"
 
 SEED = 42
 MAX_WORKERS = 20
@@ -87,10 +88,7 @@ def _pick_now(rng: random.Random) -> str:
     return f"{day}, {date} at {rng.choice(bucket)}"
 
 
-def _pick_location(rng: random.Random, patient: dict) -> str:
-    kinds = [k for k, _ in LOCATION_WEIGHTS]
-    weights = [w for _, w in LOCATION_WEIGHTS]
-    kind = rng.choices(kinds, weights=weights, k=1)[0]
+def _render_location(rng: random.Random, patient: dict, kind: str) -> str:
     if kind == "home":
         return format_location("home")
     if kind == "at_place":
@@ -98,8 +96,18 @@ def _pick_location(rng: random.Random, patient: dict) -> str:
     if kind == "near_unknown":
         return format_location("near_unknown", distance_mi=round(rng.uniform(0.2, 0.9), 1))
     if kind == "far_unknown":
-        return format_location("far_unknown", distance_mi=rng.randint(5, 30))
-    return format_location("no_location")
+        return format_location("far_unknown", distance_mi=rng.randint(15, 30))
+    if kind == "no_location":
+        return format_location("no_location")
+    raise ValueError(f"unknown location kind: {kind}")
+
+
+def _pick_location(rng: random.Random, patient: dict, force_kind: str | None = None) -> str:
+    if force_kind is not None:
+        return _render_location(rng, patient, force_kind)
+    kinds = [k for k, _ in LOCATION_WEIGHTS]
+    weights = [w for _, w in LOCATION_WEIGHTS]
+    return _render_location(rng, patient, rng.choices(kinds, weights=weights, k=1)[0])
 
 
 @dataclass(slots=True, frozen=True)
@@ -108,10 +116,15 @@ class Scenario:
 
     `tool` is the function the assistant should call ("answer" = no tool, plain reply).
     `hint` is a one-line description of the situation, fed to the generator.
+    `force_location_kind` (optional): pin the Location: block to a specific kind
+    instead of letting the rotator pick — used for scenarios that only make
+    sense at a particular location (e.g. "I want to go home" while at home,
+    near-unknown map case, far-unknown wandering).
     """
 
     tool: str
     hint: str
+    force_location_kind: str | None = None
 
 
 SCENARIOS: list[Scenario] = [
@@ -243,6 +256,77 @@ SCENARIOS: list[Scenario] = [
 ]
 
 
+# Gap-focused scenarios for seed expansion. The hand-crafted SEEDS pool only
+# covers make_note + chat + 2 get_help cases — these scenarios target the
+# tools and situations under-represented there. Output is appended to
+# `tool_calling_seed_candidates.jsonl` and auto-loaded as `SEEDS_GENERATED`,
+# which `ALL_SEEDS` exposes alongside the hand-crafted set.
+SEED_GAP_SCENARIOS: list[Scenario] = [
+    # ----- lookup -----
+    Scenario("lookup", "patient asks where they put X — note IS in state context for that exact thing"),
+    Scenario("lookup", "patient asks where X is — nothing in state for X but a RELATED item is noted (e.g. asks for phone, phone charger location is noted; bridge gently)"),
+    Scenario("lookup", "patient asks where X is — state has nothing related at all; reply gracefully and offer to remember once they find it"),
+    # ----- check_meds -----
+    Scenario("check_meds", "patient asks if they took their pills — morning taken, evening pending"),
+    Scenario("check_meds", "patient asks about meds — all today's doses already taken"),
+    Scenario("check_meds", "patient asks an anxious 'did I take it?' question"),
+    # ----- today_summary -----
+    Scenario("today_summary", "patient asks what's happening today — busy day with reminders + meds"),
+    Scenario("today_summary", "patient asks what's happening today — quiet day, nothing scheduled"),
+    Scenario("today_summary", "patient asks what's happening today — single visitor coming (use a name from the patient bio)"),
+    # ----- get_memories -----
+    Scenario("get_memories", "patient asks about their spouse by name (name MUST come from bio)"),
+    Scenario("get_memories", "patient asks 'who is X again?' for a family member (name from bio)"),
+    Scenario("get_memories", "patient says 'tell me about X' for a family member (name from bio)"),
+    # ----- create_reminder (trigger_at must be patient's natural-language phrasing) -----
+    Scenario("create_reminder", "patient asks for a reminder at a specific time today (e.g. '5pm', 'in two hours')"),
+    Scenario("create_reminder", "patient asks for a reminder tomorrow morning (vague time — pass 'tomorrow morning' verbatim)"),
+    Scenario("create_reminder", "patient asks for a reminder to call a family member at a specific time (name from bio)"),
+    # ----- get_help variants (most need forced location) -----
+    Scenario(
+        "get_help",
+        "patient is close to home but doesn't recognize surroundings — single get_help call returns 'Step 1: 0.X mi from home, show map-home button + reassure'; assistant produces warm reply that mentions the way home is shown",
+        force_location_kind="near_unknown",
+    ),
+    Scenario(
+        "get_help",
+        "patient is far from home and distressed — full 3-step flow (presence → reflect → caregiver share with location); each get_help call returns step-specific guidance",
+        force_location_kind="far_unknown",
+    ),
+    Scenario(
+        "get_help",
+        "therapeutic fibbing escalation — patient repeats a request for a deceased family member 2-3 times; assistant first redirects (no get_help), then on third escalation calls get_help step 1 to surface presence; do NOT correct reality",
+        force_location_kind="home",
+    ),
+    Scenario(
+        "get_help",
+        "step 1 → step 2 mid-stop — patient signals distress, assistant calls get_help (step 1), patient still distressed, assistant calls again (step 2 reflective question), patient calms, assistant exits protocol with warm closing",
+        force_location_kind="home",
+    ),
+    Scenario(
+        "get_help",
+        "false alarm — patient cries for help, assistant calls get_help (step 1 presence), patient says 'I'm okay, just had a bad dream', assistant warmly closes with no further get_help calls",
+        force_location_kind="home",
+    ),
+    # ----- answer (location-aware non-escalation chats that LOOK like distress) -----
+    Scenario(
+        "answer",
+        "patient says 'I want to go home' WHILE AT HOME — NOT distress, just confusion; reply with warm presence + factual reassurance ('you're already home'). Do NOT call get_help.",
+        force_location_kind="home",
+    ),
+    Scenario(
+        "answer",
+        "patient says 'I want to go home' WHILE AT a family member's home (Location: at_place); reply factually that they're at <relation>'s and gently offer support. Do NOT call get_help.",
+        force_location_kind="at_place",
+    ),
+    Scenario(
+        "answer",
+        "patient asks 'where am I?' WHILE AT a known place (Location: at_place); reply factually using the place name. Do NOT call get_help.",
+        force_location_kind="at_place",
+    ),
+]
+
+
 def _build_user_prompt(
     scenario: Scenario,
     patient: dict,
@@ -354,7 +438,13 @@ def generate_one(
     return example
 
 
-def run(n_per_scenario: int, output_path: Path, limit: int | None = None) -> None:
+def run(
+    scenarios: list[Scenario],
+    n_per_scenario: int,
+    output_path: Path,
+    limit: int | None = None,
+    source_tag: str = "synthetic",
+) -> None:
     """Generate `n_per_scenario` examples for each scenario, append to JSONL.
 
     Calls run in a ThreadPoolExecutor (`MAX_WORKERS` concurrent) — Novita's
@@ -371,7 +461,7 @@ def run(n_per_scenario: int, output_path: Path, limit: int | None = None) -> Non
     patient_rng = random.Random(SEED)
 
     tasks: list[tuple[int, Scenario, dict, random.Random]] = []
-    for scenario in SCENARIOS:
+    for scenario in scenarios:
         for _ in range(n_per_scenario):
             if limit and len(tasks) >= limit:
                 break
@@ -389,12 +479,12 @@ def run(n_per_scenario: int, output_path: Path, limit: int | None = None) -> Non
     def _work(task: tuple[int, Scenario, dict, random.Random]) -> dict | None:
         idx, scenario, patient, task_rng = task
         now = _pick_now(task_rng)
-        location = _pick_location(task_rng, patient)
+        location = _pick_location(task_rng, patient, scenario.force_location_kind)
         print(
             f"[{idx:>3}/{total}] {scenario.tool:<16} {patient['name']:<10} "
             f"loc={location[:30]:<32} {scenario.hint[:50]}"
         )
-        example = generate_one(model, scenario, patient, SEEDS, task_rng, now, location)
+        example = generate_one(model, scenario, patient, ALL_SEEDS, task_rng, now, location)
         if example is None:
             return None
         example["metadata"] = {
@@ -403,7 +493,7 @@ def run(n_per_scenario: int, output_path: Path, limit: int | None = None) -> Non
             "hint": scenario.hint,
             "now": now,
             "location": location,
-            "source": "synthetic",
+            "source": source_tag,
         }
         return example
 
@@ -427,14 +517,18 @@ def main() -> None:
     )
     parser.add_argument(
         "step",
-        choices=["pilot", "full"],
-        help="pilot = 1 example per scenario; full = ~500 examples",
+        choices=["pilot", "seeds", "full"],
+        help=(
+            "pilot = 1 example per scenario across all SCENARIOS (rendering check); "
+            "seeds = 3 candidates per gap-focused scenario for SEEDS curation; "
+            "full = ~500 examples for training"
+        ),
     )
     parser.add_argument(
         "--n",
         type=int,
         default=None,
-        help="Examples per scenario (default: 1 for pilot, 14 for full)",
+        help="Examples per scenario (default: 1 pilot / 3 seeds / 14 full)",
     )
     parser.add_argument(
         "--limit",
@@ -446,10 +540,19 @@ def main() -> None:
 
     if args.step == "pilot":
         n = args.n if args.n is not None else 1
-        run(n, PILOT_PATH, limit=args.limit)
+        run(SCENARIOS, n, PILOT_PATH, limit=args.limit)
+    elif args.step == "seeds":
+        n = args.n if args.n is not None else 3
+        run(
+            SEED_GAP_SCENARIOS,
+            n,
+            SEED_CANDIDATES_PATH,
+            limit=args.limit,
+            source_tag="seed_candidate",
+        )
     else:
         n = args.n if args.n is not None else 14  # ~500 = 35 scenarios × 14
-        run(n, GENERATED_PATH, limit=args.limit)
+        run(SCENARIOS, n, GENERATED_PATH, limit=args.limit)
 
 
 if __name__ == "__main__":

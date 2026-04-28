@@ -553,7 +553,7 @@
     },
     {
       "id": "11:3859787099363582793",
-      "lastPropertyId": "9:6582726121202349779",
+      "lastPropertyId": "10:3414204347778741906",
       "name": "PatientProfileEntity",
       "properties": [
         {
@@ -601,6 +601,11 @@
           "id": "9:6582726121202349779",
           "name": "emergencyContactRelationship",
           "type": 9
+        },
+        {
+          "id": "10:3414204347778741906",
+          "name": "caregiverPhone",
+          "type": 9
         }
       ],
       "relations": []
@@ -643,10 +648,61 @@
         }
       ],
       "relations": []
+    },
+    {
+      "id": "13:4943840796135580862",
+      "lastPropertyId": "8:6291132084727317584",
+      "name": "PlaceEntity",
+      "properties": [
+        {
+          "id": "1:6553401661681677336",
+          "name": "obxId",
+          "type": 6,
+          "flags": 1
+        },
+        {
+          "id": "2:2351470611379674748",
+          "name": "uid",
+          "indexId": "20:5516479725041545707",
+          "type": 9,
+          "flags": 2080
+        },
+        {
+          "id": "3:7091744208235241908",
+          "name": "label",
+          "type": 9
+        },
+        {
+          "id": "4:3632343365227279565",
+          "name": "latitude",
+          "type": 8
+        },
+        {
+          "id": "5:2815414410710897295",
+          "name": "longitude",
+          "type": 8
+        },
+        {
+          "id": "6:3105065016224823337",
+          "name": "radiusMeters",
+          "type": 8
+        },
+        {
+          "id": "7:1882686502003812053",
+          "name": "wifiSsid",
+          "type": 9
+        },
+        {
+          "id": "8:6291132084727317584",
+          "name": "createdAt",
+          "type": 9
+        }
+      ],
+      "relations": []
     }
   ],
-  "lastEntityId": "12:1501282893923218788",
-  "lastIndexId": "19:4488879820075652450",
+  "lastEntityId": "13:4943840796135580862",
+  "lastIndexId": "20:5516479725041545707",
   "lastRelationId": "2:2551181964063274592",
   "lastSequenceId": "0:0",
   "modelVersion": 5,

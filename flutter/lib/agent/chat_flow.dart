@@ -2,7 +2,6 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
 import '../services/gemma_service.dart';
-import '../vision/face_embedder.dart';
 import 'tools.dart';
 import 'validation.dart';
 
@@ -20,16 +19,39 @@ const maxValidateRetries = 2;
 ///       dispatch tool locally → sanitize → sendToolResponse
 ///     validate final TextResponse → retry with feedback if banned phrases
 ///     → return prose
+///
+/// Owns a [HelpProtocolState] so the `get_help` 3-step ramp survives across
+/// turns within the session. Call [resetSession] when the chat is restarted.
 class ChatAgent {
   final ZekraStore store;
   final GemmaService gemma;
-  final FaceEmbedder? embedder;
+  final HelpProtocolState helpState;
+
+  /// Caregiver phone read into `get_help` step 3. Pull from
+  /// `PatientProfileEntity.caregiverPhone` at session-start time.
+  String caregiverPhone;
+
+  /// Patient's distance from home in kilometres, refreshed from the GPS
+  /// service just before each `send`. Drives the `STEP=map_home` branch in
+  /// the `get_help` dispatcher when the patient is close-but-disoriented.
+  /// Null when GPS is unavailable or permission was denied — dispatcher
+  /// falls back to the verbal ramp.
+  double? distanceFromHomeKm;
 
   ChatAgent({
     required this.store,
     required this.gemma,
-    this.embedder,
-  });
+    this.caregiverPhone = '',
+    this.distanceFromHomeKm,
+    HelpProtocolState? helpState,
+  }) : helpState = helpState ?? HelpProtocolState();
+
+  /// Reset per-conversation state. Call when starting a fresh Gemma session
+  /// so a returning patient gets the gentle help ramp again.
+  void resetSession({String? caregiverPhone}) {
+    helpState.reset();
+    if (caregiverPhone != null) this.caregiverPhone = caregiverPhone;
+  }
 
   Future<String> send(String userText) async {
     var response = await gemma.send(userText);
@@ -70,7 +92,9 @@ class ChatAgent {
           call.name,
           Map<String, dynamic>.from(call.args),
           store,
-          embedder: embedder,
+          helpState: helpState,
+          caregiverPhone: caregiverPhone,
+          distanceFromHomeKm: distanceFromHomeKm,
         );
         final sanitized = sanitizeToolResult(raw);
         next = await gemma.sendToolResponse(call.name, {'result': sanitized});

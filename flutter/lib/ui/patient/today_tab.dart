@@ -5,6 +5,11 @@ import '../../main.dart';
 import '../../models/entities.dart';
 import '../shared/theme.dart';
 
+/// Last microsecond of [day] in local time. Used to clamp "due today" filters
+/// without the boilerplate of a six-field [DateTime.copyWith].
+DateTime endOfDay(DateTime day) =>
+    DateTime(day.year, day.month, day.day, 23, 59, 59, 999, 999);
+
 class TodayTab extends StatefulWidget {
   const TodayTab({super.key});
 
@@ -27,10 +32,37 @@ class _TodayTabState extends State<TodayTab> {
 
   void _refresh() {
     setState(() {
-      _reminders = _store.listReminders(pendingOnly: true);
+      _reminders = _todayReminders();
       _meds = _store.listActiveSchedules();
       _events = _todayEvents();
     });
+  }
+
+  /// Pending reminders the patient should act on now: freeform todos (no
+  /// trigger time) plus anything triggering on or before end-of-today. Future
+  /// med doses stay in the DB but aren't surfaced until their day rolls
+  /// around — without this filter, a 14-day MedSchedule top-up floods the
+  /// home screen with 28 cards.
+  List<ReminderEntity> _todayReminders() {
+    final cutoff = endOfDay(DateTime.now());
+    final pending = _store.listReminders(pendingOnly: true);
+    return pending.where((r) {
+      final triggerAt = r.triggerAt;
+      if (triggerAt == null) return true;
+      final dt = DateTime.tryParse(triggerAt);
+      if (dt == null) return true;
+      return !dt.isAfter(cutoff);
+    }).toList()
+      ..sort(_byTriggerAt);
+  }
+
+  static int _byTriggerAt(ReminderEntity a, ReminderEntity b) {
+    final at = a.triggerAt;
+    final bt = b.triggerAt;
+    if (at == null && bt == null) return 0;
+    if (at == null) return 1;
+    if (bt == null) return -1;
+    return at.compareTo(bt);
   }
 
   List<EventEntity> _todayEvents() {

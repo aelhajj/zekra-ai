@@ -41,11 +41,21 @@ dependencies:
   path_provider: ^2.0.0
   flutter_local_notifications: ^21.0.0
   timezone: ^0.11.0
+  flutter_timezone: ^4.0.0
   uuid: ^4.0.0
 
   # Auth — caregiver-mode PIN gate + optional biometric shortcut
   crypto: ^3.0.0
   local_auth: ^2.3.0
+
+  # Natural-language datetime parsing for create_reminder(trigger_at)
+  chrono_dart: ^2.0.0
+
+  # Location inference for the chat-turn `Location:` prompt block
+  # geolocator covers GPS on Android + iOS; network_info_plus reads SSID on
+  # Android (iOS gates SSID behind an entitlement, so iOS falls back to GPS).
+  geolocator: ^13.0.0
+  network_info_plus: ^6.0.0
 
 dev_dependencies:
   flutter_test:
