@@ -405,7 +405,7 @@ String getHelpStep(
       final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
           ? 'no caregiver phone saved yet'
           : caregiverPhone;
-      return "STEP=caregiver\nCaregiver phone: $phone\nGuidance: surface the phone verbatim — read it slowly, offer to call together.";
+      return "STEP=caregiver\nCaregiver phone: $phone\nGuidance: surface the phone verbatim and encourage the patient to tap and call when they're ready. Don't claim to dial — the patient (or someone with them) makes the call.";
   }
 }
 
