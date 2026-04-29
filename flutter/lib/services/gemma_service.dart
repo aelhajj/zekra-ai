@@ -10,6 +10,16 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 /// `_createCompleter` caching bug in flutter_gemma_mobile_inference_model.dart
 /// where the second createSession returns the first session with its original
 /// systemInstruction.
+///
+/// Cache management is handled by flutter_gemma itself: when its internal
+/// token counter crosses `maxTokens - tokenBuffer`, it drops oldest history
+/// messages, recreates the native session (preserving systemInstruction), and
+/// replays the trimmed history. Don't reinvent it here.
+///
+/// `maxTokens` must match the export's `cache_length`. Our fine-tuned bundle
+/// was exported at 4096 (the litert-torch default), so 4096 is the right
+/// runtime cap. Asking for more silently corrupts decoding when the cache
+/// wraps; asking for less just leaves headroom on the floor.
 class GemmaService {
   InferenceModel? _model;
   InferenceChat? _chat;
@@ -46,7 +56,7 @@ class GemmaService {
       }
 
       _model = await FlutterGemma.getActiveModel(
-        maxTokens: 2048,
+        maxTokens: 4096,
         preferredBackend: PreferredBackend.cpu,
       );
 

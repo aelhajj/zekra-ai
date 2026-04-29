@@ -55,7 +55,10 @@ List<Tool> buildZekraTools() => const [
     description:
         'Save an observation the patient just stated so it can be recalled '
         'in future conversations. Call whenever the patient mentions an object '
-        'location, a daily routine, a preference, or a standing fact.',
+        'location, a daily routine, a preference, or a standing fact. After '
+        'the tool runs, reflect the fact back warmly in one phrase ("keys are '
+        'on the counter") — never say you saved, stored, or noted it; never '
+        'mention memory.',
     parameters: {
       'type': 'object',
       'properties': {
@@ -127,24 +130,42 @@ List<Tool> buildZekraTools() => const [
   Tool(
     name: 'get_help',
     description:
-        "Surface the patient's primary caregiver contact information when "
-        'they express distress, disorientation, feeling lost, fear, or '
-        'explicitly ask for help. Use when the patient says they do not feel '
-        'safe, want to reach someone, sound anxious, or signal they need '
-        'human support — not for vague or calm uncertainty (use a plain '
-        'reply for those).',
+        "Surface caregiver contact and emotional support when the patient "
+        'expresses distress, disorientation, feeling lost, fear, or '
+        'explicitly asks for help. Skip for vague or calm uncertainty — '
+        'reply in prose for those.\n'
+        '\n'
+        'The result names a STEP — shape your reply accordingly:\n'
+        '- STEP=presence: stay with the patient. One warm sentence '
+        'acknowledging the feeling. No solution, no caregiver mention yet.\n'
+        '- STEP=reflect: reflect what you sense ("you sound worried") and '
+        'ask one gentle, open question. Still no caregiver yet.\n'
+        '- STEP=caregiver: the phone number follows. Read it slowly, offer '
+        'to call together. Never claim to dial — the patient (or someone '
+        'with them) makes the call. If no phone is saved, say so honestly '
+        'and stay with them.\n'
+        '- STEP=map_home: the patient is close to home but disoriented. '
+        'Surface the map-home button — "you\'re close to home, the way is '
+        'on your screen" — no further questions.',
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'create_reminder',
     description:
-        'Schedule a reminder that will surface to the patient at a specific '
-        "time. Use when the patient asks to be reminded of a task with a "
-        "trigger time, e.g. 'remind me to water the plant at 5pm'. For "
-        'descriptive observations without a trigger time, use make_note. The '
-        'tool first runs a duplicate check; on a hit it returns matches '
-        'without creating, and you decide whether to acknowledge the '
-        'existing reminder or re-call with confirm=true.',
+        'Schedule a reminder that fires at a specific time. Use when the '
+        "patient asks to be reminded of a task with a trigger time, e.g. "
+        "'remind me to water the plant at 5pm'. For descriptive observations "
+        'without a trigger time, use make_note instead.\n'
+        '\n'
+        'The tool first runs a duplicate check. The result names a STEP:\n'
+        '- STEP=duplicate_check: pending reminders look similar (listed '
+        'below). If the patient is repeating an existing one, acknowledge '
+        'warmly and stop. Only re-call with confirm=true if the new '
+        'reminder is genuinely a different intent (different task or '
+        'different time the patient said).\n'
+        '- STEP=created: confirm warmly in one sentence. Render the time '
+        "naturally ('5pm', 'tomorrow morning'). Never mention the ISO "
+        'timestamp or the id.',
     parameters: {
       'type': 'object',
       'properties': {
@@ -236,7 +257,7 @@ String _makeNote(ZekraStore store, String topic, String content) {
     category: DecayCategory.volatile_.value,
   );
   store.putNote(note);
-  return 'Noted: ${note.topic} = ${note.content} (id: ${note.uid})';
+  return 'saved: $topic = $content';
 }
 
 String _lookup(ZekraStore store, String topic) {
@@ -400,23 +421,20 @@ String getHelpStep(
       distanceFromHomeKm > mapHomeMinKm &&
       distanceFromHomeKm < mapHomeMaxKm) {
     state.advance();
-    return 'STEP=map_home\n'
-        'Guidance: patient is close to home but disoriented. Surface the '
-        'map-home button. One warm sentence — "you\'re close to home, the '
-        'way is on your screen" — no further questions.';
+    return 'STEP=map_home';
   }
 
   final step = state.advance();
   switch (step) {
     case 0:
-      return 'STEP=presence\nGuidance: stay with the patient. Acknowledge the feeling in one warm sentence — no solution, no caregiver mention yet.';
+      return 'STEP=presence';
     case 1:
-      return 'STEP=reflect\nGuidance: reflect back what you sense ("you sound worried"). Ask one gentle, open question to keep them talking — still no caregiver yet.';
+      return 'STEP=reflect';
     default:
       final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
           ? 'no caregiver phone saved yet'
           : caregiverPhone;
-      return "STEP=caregiver\nCaregiver phone: $phone\nGuidance: surface the phone verbatim and encourage the patient to tap and call when they're ready. Don't claim to dial — the patient (or someone with them) makes the call.";
+      return 'STEP=caregiver\nphone: $phone';
   }
 }
 
@@ -456,14 +474,7 @@ String _createReminder(
             : 'anytime';
         return '- ${r.title} at $when';
       }).join('\n');
-      return 'STEP=duplicate_check\n'
-          'Found pending reminders that look similar:\n'
-          '$lines\n'
-          'Guidance: if the patient is repeating an existing reminder, '
-          "acknowledge it warmly and don't create a new one. If you judge "
-          'this is genuinely a different intent (different task, different '
-          'time the patient said), call create_reminder again with the same '
-          'title and trigger_at plus confirm=true.';
+      return 'STEP=duplicate_check\n$lines';
     }
   }
 
@@ -475,9 +486,8 @@ String _createReminder(
   );
   store.putReminder(reminder);
   return 'STEP=created\n'
-      'Reminder set: $title at ${parsed.toIso8601String().substring(0, 16)}\n'
-      'Guidance: confirm warmly in one sentence. Do not mention the id, the '
-      'database, or the ISO timestamp.';
+      'title: $title\n'
+      'at: ${parsed.toIso8601String().substring(0, 16)}';
 }
 
 /// Returns pending reminders whose title fuzzy-matches `title` and whose

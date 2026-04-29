@@ -5,6 +5,7 @@ import '../../auth/app_mode.dart';
 import '../../auth/inactivity_timer.dart';
 import '../caregiver/manage_tab.dart';
 import '../caregiver/patient_profile_screen.dart';
+import '../caregiver/people_graph_screen.dart';
 import '../caregiver/places_screen.dart';
 
 const _inactivityTimeout = Duration(minutes: 5);
@@ -65,6 +66,16 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
     );
   }
 
+  // PROTOTYPE — Phase 7 graphview render check. Remove with the prototype file
+  // once the real PeopleGraphScreen lands against ZekraStore.
+  void _openPeopleGraphPrototype() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const PeopleGraphPrototypeScreen(),
+      ),
+    );
+  }
+
   String _handBackLabel() {
     final profile = ref.watch(patientProfileProvider);
     final name = profile?.preferredName.isNotEmpty == true
@@ -83,6 +94,11 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
           title: const Text('Caregiver'),
           actions: [
             IconButton(
+              icon: const Icon(Icons.account_tree_outlined),
+              tooltip: 'People graph (prototype)',
+              onPressed: _openPeopleGraphPrototype,
+            ),
+            IconButton(
               icon: const Icon(Icons.place_outlined),
               tooltip: 'Places',
               onPressed: _openPlaces,
@@ -100,15 +116,18 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
             const SizedBox(width: 8),
           ],
         ),
-        body: IndexedStack(
-          index: _tab,
-          children: const [
-            _PeopleTab(),
-            _PlaceholderTab(label: 'Memories', phase: 7),
-            _PlaceholderTab(label: 'Reminders', phase: 8),
-            _PlaceholderTab(label: 'Meds', phase: 7),
-            _PlaceholderTab(label: 'Activity', phase: 7),
-          ],
+        body: SafeArea(
+          top: false,
+          child: IndexedStack(
+            index: _tab,
+            children: const [
+              _PeopleTab(),
+              _PlaceholderTab(label: 'Memories', phase: 7),
+              _PlaceholderTab(label: 'Reminders', phase: 8),
+              _PlaceholderTab(label: 'Meds', phase: 7),
+              _PlaceholderTab(label: 'Activity', phase: 7),
+            ],
+          ),
         ),
         bottomNavigationBar: NavigationBar(
           selectedIndex: _tab,

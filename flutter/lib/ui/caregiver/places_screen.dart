@@ -5,11 +5,19 @@ import 'package:uuid/uuid.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/location_service.dart';
+import 'add_place_by_address_screen.dart';
 
 /// Caregiver-only screen. Lists saved [PlaceEntity]s and lets the caregiver
-/// capture the current location (GPS + Android-only Wi-Fi SSID) as a new
-/// place. The places feed [LocationService] which resolves the chat-turn
-/// `Location:` system-prompt block.
+/// add new ones two ways:
+///
+/// 1. **Mark current location** — GPS + (Android-only) Wi-Fi SSID. Use when
+///    the caregiver is physically at the spot.
+/// 2. **Add by address** — Mapbox forward-geocoding autocomplete with a
+///    static-map confirmation thumbnail. Use for places the caregiver isn't
+///    standing at (a relative's house, an upcoming clinic).
+///
+/// Both feed [LocationService] which resolves the chat-turn `Location:`
+/// system-prompt block.
 class PlacesScreen extends ConsumerStatefulWidget {
   const PlacesScreen({super.key});
 
@@ -94,6 +102,13 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
     );
   }
 
+  Future<void> _addByAddress() async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const AddPlaceByAddressScreen()),
+    );
+    if (saved == true && mounted) setState(() {});
+  }
+
   void _deletePlace(PlaceEntity place) {
     _store.deletePlace(place.uid);
     setState(() {});
@@ -107,10 +122,12 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
     final places = _store.listPlaces();
     return Scaffold(
       appBar: AppBar(title: const Text('Places')),
-      body: Column(
+      body: SafeArea(
+        top: false,
+        child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: FilledButton.icon(
               onPressed: _capturing ? null : _addCurrentLocation,
               icon: _capturing
@@ -123,13 +140,23 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
               label: const Text('Mark current location'),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: OutlinedButton.icon(
+              onPressed: _capturing ? null : _addByAddress,
+              icon: const Icon(Icons.search),
+              label: const Text('Add by address'),
+            ),
+          ),
           if (places.isEmpty)
             const Expanded(
               child: Center(
                 child: Padding(
                   padding: EdgeInsets.all(32),
                   child: Text(
-                    "No places saved yet.\nStand at the spot you want to mark — Home, the doctor's office, a relative's house — then tap above.",
+                    "No places saved yet.\n"
+                    "Tap 'Mark current location' if you're standing at the spot, or "
+                    "'Add by address' to search for it on a map.",
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -155,6 +182,7 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
               ),
             ),
         ],
+        ),
       ),
     );
   }

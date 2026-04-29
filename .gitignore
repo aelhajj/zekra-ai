@@ -144,6 +144,10 @@ celerybeat.pid
 # Environments
 .env
 .envrc
+# Flutter --dart-define-from-file source — read by .vscode/launch.json so the
+# IDE Run button picks up MAPBOX_PUBLIC_TOKEN. Mirrors .env for compile-time
+# Dart secrets; kept out of git for the same reason.
+flutter/dart_defines.env
 .venv
 env/
 venv/

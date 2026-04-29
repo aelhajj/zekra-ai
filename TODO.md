@@ -23,6 +23,12 @@
 - [x] Add pose/occlusion pairs to `prepare_faces.py`
 - [ ] Train face verification LoRA on Colab T4 (`unsloth/gemma-4-E2B-it`, r=32)
 
+### ArcFace embedder fine-tune (fair-comparison + Flutter retrieval lift)
+> Stock `buffalo_l/w600k_r50.onnx` skewed the Adapter 2 vs ArcFace baseline. Fine-tune on the same pair dataset for a fair three-way comparison and a domain-adapted embedder for Flutter vector search. Notebook scaffolding added in Sections 12–13 of [face_recognition_finetune.ipynb](notebooks/face_recognition_finetune.ipynb).
+- [x] Add Section 12 (fine-tune via `onnx2torch` + `CosineEmbeddingLoss`) and Section 13 (three-way comparison) to `face_recognition_finetune.ipynb`
+- [ ] Run Sections 12–13 on Colab T4; confirm fine-tune lift over stock and decide whether VLM stays as tiebreaker
+- [ ] Download `arcface_zekra_r50.onnx`, push to device, update `arcfaceModelFilename` in [flutter/lib/main.dart](flutter/lib/main.dart#L27)
+
 ### Adapter 1: Tool calling + Care dialogue (single LoRA)
 > English-only happy path. Generator: Gemma 4 31B (Novita). Judge: single Gemini 2.5 Flash with thinking. All-Zekra synthetic — care_dialogue at scale dropped (Synthetic Therapy "Alex" pollution at 36% + dementia-care patterns differ from generic counseling).
 > Source of truth: [data/finetune/synthetic/tool_calling_seeds.py](data/finetune/synthetic/tool_calling_seeds.py) (16 seeds, GENERATION_BRIEF, PATIENT_POOL).
@@ -42,16 +48,16 @@
 
 ### Agent updates for new tool surface
 > Flutter Dart agent must match the 7-tool schema in `backend/agent/tool_schemas.py` (Python copy is source of truth for both backends).
-- [ ] Update `flutter/lib/agent/tools.dart` to expose the 7 tools; drop `find_person`, `list_people`, `get_person_profile`, `get_events`, `get_reminders` from runtime
-- [ ] Implement `get_help` 3-step protocol: `HelpProtocolState` Dart class (presence → reflect → caregiver), backend Python equivalent; reset on new conversation
-- [ ] Wire `get_memories(person_name)` fuzzy-match in dispatch
-- [ ] Wire `create_reminder(trigger_at: natural_language)` via `chrono_dart` package; backend uses `dateparser`
-- [ ] Inject `Now:` + `Location:` blocks into system prompt builder; runtime fills from clock + place inference
-- [ ] Add `Place` ObjectBox entity (label, coords, radius, optional wifi_ssid); caregiver-onboarded
-- [ ] Caregiver onboarding flow: "Mark current location as Home" / "Add caregiver office" using `Geolocator` (+ `network_info_plus` on Android)
-- [ ] Location inference at chat-turn start: Wi-Fi-first (Android) → GPS fallback → fills `Location:` line, defaults to `unknown`
-- [ ] Add `caregiverPhone` field to `PatientProfileEntity`; `get_help` step 3 returns it verbatim
-- [ ] Update KG / ObjectBox: ensure caregiver designation is queryable (which family member is primary caregiver per patient)
+- [x] Update `flutter/lib/agent/tools.dart` to expose the 7 tools; drop `find_person`, `list_people`, `get_person_profile`, `get_events`, `get_reminders` from runtime
+- [x] Implement `get_help` 3-step protocol: `HelpProtocolState` Dart class (presence → reflect → caregiver), backend Python equivalent; reset on new conversation
+- [x] Wire `get_memories(person_name)` fuzzy-match in dispatch (Dart + Python: `CONTAINS` pass, then per-token fallback)
+- [x] Wire `create_reminder(trigger_at: natural_language)` via `chrono_dart` package; backend uses `dateparser`
+- [x] Inject `Now:` + `Location:` blocks into system prompt builder; runtime fills from clock + place inference
+- [x] Add `Place` ObjectBox entity (label, coords, radius, optional wifi_ssid); caregiver-onboarded
+- [x] Caregiver onboarding flow: "Mark current location" via `Geolocator` (+ `network_info_plus` on Android) — `PlacesScreen` reachable from CaregiverShell AppBar; one button captures GPS + (Android-only) SSID, caregiver names it
+- [x] Location inference at chat-turn start: Wi-Fi-first (Android) → GPS fallback → fills `Location:` line, defaults to `unknown` ([flutter/lib/services/location_service.dart](flutter/lib/services/location_service.dart))
+- [x] Add `caregiverPhone` field to `PatientProfileEntity`; `get_help` step 3 returns it verbatim. **Run `dart run build_runner build` after pulling Step 1+2 to regenerate `objectbox.g.dart` + `objectbox-model.json` for the new `caregiverPhone` field and `PlaceEntity`.**
+- [ ] Update KG / ObjectBox: ensure caregiver designation is queryable (which family member is primary caregiver per patient) — folded into Phase 7 atomic-relationship work (`relationType = 'caregiver'`)
 
 ### Wrap-up
 - [ ] Test the LoRA + agent updates end-to-end, document results and limitations
@@ -89,6 +95,13 @@
 - [ ] Activity dashboard — patient app usage, recent recognitions, adherence summary
 - [ ] Manage Photos UX — cluster upload validation modal before submitting unlabeled clusters
 
+### Places tab
+> Caregiver-managed `PlaceEntity` rows feed [LocationService] which writes the chat-turn `Location:` system-prompt block. Two add paths so the caregiver can capture spots they're standing at *and* spots they aren't.
+- [x] "Mark current location" — captures GPS + Android-only Wi-Fi SSID
+- [x] "Add by address" — Mapbox forward-geocoding autocomplete + static-map confirmation thumbnail; tap-through to platform Maps app for visual verification before save. Token via `--dart-define=MAPBOX_PUBLIC_TOKEN=...`. See [decisions.md 2026-04-28](docs/decisions.md#2026-04-28-mapbox-over-nominatimgoogle-for-caregiver-address-picking)
+- [ ] Place picker on Event / Reminder / Memory creation flows — surface saved Places as a dropdown so caregivers can attach a known spot rather than re-typing addresses (separate slice — `Event`/`Reminder`/`Memory` schemas need a nullable `placeUid` first)
+- [ ] Tap-to-pick map fallback — for places without a known address (a relative's house in a rural area). Likely `flutter_map` over the existing static-thumbnail flow, only if v1 surfaces real demand
+
 ### People graph (in `CaregiverShell` People tab)
 > See [decisions.md 2026-04-27](docs/decisions.md#2026-04-27-people-graph--atomic-kinship-edges-self-as-person-graphview-ux). Atomic kinship edges (parent/spouse/sibling) + non-kin tags. Patient is a `PersonEntity(isSelf=true)`; `RelationshipEntity` is the only edge store. All composite relations (son-in-law, granddaughter, niece) are derived at narrative time via Dart graph traversal — no LLM in the relationship layer.
 - [ ] Add `bool isSelf` field to `PersonEntity`; regenerate ObjectBox bindings; backfill: `completeOnboarding` creates one Person mirroring `PatientProfileEntity` (name, preferredName, dateOfBirth) with `isSelf = true`
@@ -108,13 +121,13 @@
 
 ## Phase 8: Reminders & notifications (Flutter)
 > See [decisions.md 2026-04-26](docs/decisions.md#2026-04-26-reminders-via-flutter_local_notifications--upfront-scheduling). No background jobs, no `workmanager` — schedule upfront on create/edit, top up on app open.
-- [ ] `flutter_local_notifications` + `timezone` setup; init at app startup; request Android 13+ POST_NOTIFICATIONS permission
-- [ ] `scheduleReminder(Reminder)` / `cancelReminder(int id)` helpers around `zonedSchedule(androidScheduleMode: exactAllowWhileIdle)`
-- [ ] `materializeMedSchedule(MedSchedule, days=14)` — generates `FOR_MEDICATION`-linked Reminders + schedules a notification for each
-- [ ] App-open hook — top up the rolling 14-day window for active `MedSchedule`s; cancel + reschedule on edit
-- [ ] Notification tap → deep-link to a calm "Time to take your blue pill" screen in `PatientShell` with one "Done" button → marks `Reminder.done = true`
-- [ ] Lazy `Note` decay prune in `flutter/lib/memory/recall.dart` on query + app open (no scheduler)
-- [ ] Tests — `materializeMedSchedule` with fake clock produces expected dose times, cancel-on-edit removes pending notifications, lazy decay deletes expired notes
+- [x] `flutter_local_notifications` + `timezone` setup; init at app startup; request Android 13+ POST_NOTIFICATIONS permission ([flutter/lib/services/notification_service.dart](flutter/lib/services/notification_service.dart), manifest `POST_NOTIFICATIONS` + `SCHEDULE_EXACT_ALARM` + boot receiver, `flutter_timezone` for IANA-zone resolution)
+- [x] `scheduleReminder(Reminder)` / `cancelReminder(String uid)` helpers around `zonedSchedule(androidScheduleMode: exactAllowWhileIdle)`, with automatic fallback to `inexactAllowWhileIdle` when the OS denies exact alarms
+- [x] `MedScheduleMaterializer.materialize(MedSchedule, horizon=14d)` — idempotent generator, links Reminders via `medSchedule.target` + schedules a notification for each
+- [x] App-open hook — `ZekraShell` is a `WidgetsBindingObserver`; on first build + `AppLifecycleState.resumed` it tops up active MedSchedules and prunes expired notes. `cancelAndDeleteFor(scheduleUid)` helper for the future MedSchedule-edit screen
+- [x] Notification tap → `DoseDueScreen` in `PatientShell` with one "Done" button → marks `Reminder.done = true` and writes a `MedLogEntity`. Cold-tap launches surface the screen on the first frame via `consumeLaunchPayload`
+- [x] Lazy `Note` decay prune — `pruneExpiredNotes(store)` is now authoritative (deletes rows) and runs on `recallTopic` + app resume
+- [x] Tests — materializer (28-doses-per-14-days, idempotent topup, past-dose skip, `cancelAndDeleteFor`, schedule linkage); notification id derivation; `pruneExpiredNotes` (delete vs. leave vs. no-op)
 
 ## Phase 9: Google Calendar sync (caregiver convenience)
 > Caregiver connects their Google account; events sync into Zekra's `Event` and auto-spawn `Reminder`s. One-way (Google → Zekra), read-only, v1. Free tier of Calendar API is way under the 1M req/day quota — only "cost" is OAuth verification paperwork (skipped while in test mode for the hackathon).

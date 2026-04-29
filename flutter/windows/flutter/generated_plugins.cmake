@@ -11,6 +11,7 @@ list(APPEND FLUTTER_PLUGIN_LIST
   local_auth_windows
   objectbox_flutter_libs
   speech_to_text_windows
+  url_launcher_windows
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST

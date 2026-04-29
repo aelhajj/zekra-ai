@@ -53,17 +53,26 @@ class _ChatTabState extends State<ChatTab> {
   /// so the model has those grounded from turn one. Location resolves via
   /// Wi-Fi-first → GPS-fallback against caregiver-saved Places; defaults to
   /// 'unknown' when no signal matches or permissions are denied.
+  ///
+  /// flutter_gemma trims context internally as the chat grows past
+  /// `maxTokens - tokenBuffer` (sliding window over `_modelHistory`,
+  /// systemInstruction preserved). We don't manage that here.
   Future<void> _ensureSession() async {
     if (gemmaService.hasSession) return;
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
     final location = await _locationService.inferLocation();
     _agent.resetSession(caregiverPhone: caregiverPhone);
+    final patientName = profile?.preferredName.isNotEmpty == true
+        ? profile!.preferredName
+        : (profile?.name ?? '');
     await gemmaService.startSession(
       systemInstruction: buildSystemPrompt(
         now: DateTime.now(),
         location: location,
-        caregiverPhone: caregiverPhone,
+        patientName: patientName,
+        patientDescription: profile?.description ?? '',
+        homeAddress: profile?.homeAddress ?? '',
       ),
       tools: buildZekraTools(),
     );

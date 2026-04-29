@@ -17,10 +17,10 @@ dependencies:
   # State management
   flutter_riverpod: ^3.3.1
 
-  # Agent framework — Genkit Dart with on-device Gemma
-  genkit: ^0.12.0
-  genkit_flutter_gemma: any
-  flutter_gemma: any
+  # On-device LLM — direct flutter_gemma (genkit dropped: unused, was
+  # pinning us to flutter_gemma 0.13.x which lacks Gemma 4 native tool
+  # calling via the LiteRT-LM Conversation API).
+  flutter_gemma: ^0.14.0
 
   # Vision — face detection + ArcFace embedding
   onnxruntime: any
@@ -56,6 +56,20 @@ dependencies:
   # Android (iOS gates SSID behind an entitlement, so iOS falls back to GPS).
   geolocator: ^13.0.0
   network_info_plus: ^6.0.0
+
+  # Mapbox forward-geocoding (autocomplete on address typing) + Static Images
+  # for the place-confirmation thumbnail. Token is supplied at build time via
+  # --dart-define=MAPBOX_PUBLIC_TOKEN=pk.eyJ1...
+  http: ^1.2.0
+
+  # Open the platform maps app from a tapped place thumbnail (Apple Maps on
+  # iOS, Google Maps on Android).
+  url_launcher: ^6.2.0
+
+  # People-graph visualization (Phase 7) — Buchheim-Walker tree layout with
+  # custom node builder. Couples render as one composite node so the spouse
+  # connector + the parent edge to children anchor at the pair's midpoint.
+  graphview: ^1.5.1
 
 dev_dependencies:
   flutter_test:

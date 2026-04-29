@@ -1250,3 +1250,31 @@ Pilot v2 of the fine-tune data showed Gemma 4 E2B routing reliably on `make_note
 - [dateparser – PyPI](https://pypi.org/project/dateparser/) — Python equivalent
 - 2026-04-12 (Router-over-ReAct) — establishes the structured-output dispatch model that this surface plugs into
 - DAWN Method (validation therapy) — the source for the presence → reflect → caregiver ramp in `get_help`
+
+## 2026-04-28: Mapbox over Nominatim/Google for caregiver address picking
+
+### Decision
+
+The caregiver "Add by address" flow uses **Mapbox** for both forward-geocoding autocomplete and the static-map confirmation thumbnail. Tap-to-open hands off to the platform maps app via `url_launcher`; no interactive map SDK in v1.
+
+### Why not Nominatim alone
+
+Nominatim is free with no key, and Phase 9's calendar-driven Place inference still uses it (server-side, batch, with the 1 req/sec cap). For *interactive* caregiver typing, the 1 req/sec hard cap makes autocomplete feel broken — a caregiver typing "Dr. Samir" generates a request per keystroke and gets throttled within the first word. Photon (komoot) lifts the rate cap but has no SLA and weaker business-name coverage.
+
+### Why not Google Places
+
+Better business-name results (the typeahead recognises "AUB Medical Center" before you finish typing), but Google requires a billing account on file even within the $200 monthly credit. For a hackathon project we don't want the friction of caregivers needing to set up Cloud Billing, and we don't want the team's credit card sitting behind a token that ships in builds.
+
+### Why Mapbox
+
+100k forward-geocoding calls + 50k static-image calls per month on the free tier, **no billing account required**, single token for both endpoints, autocomplete UX that's good enough for addresses and acceptable for businesses. Phase 9's Nominatim path stays — it runs server-side over a known list of calendar-event locations, where 1 req/sec is fine and the alert_system_leb pattern already exists.
+
+### Token handling
+
+Public token (`pk....`) supplied at build time via `--dart-define=MAPBOX_PUBLIC_TOKEN=...`. The `deploy_pixel.sh` script forwards the host env var; missing token leaves "Add by address" disabled with a clear message but doesn't break "Mark current location."
+
+### References
+
+- [Mapbox Geocoding API v6 – pricing](https://www.mapbox.com/pricing#geocoding) — free tier scope
+- [alert_system_leb/backend/components/geocoder/nominatim.py](../alert_system_leb/backend/components/geocoder/nominatim.py) — the server-side Nominatim path Phase 9 will reuse
+- 2026-04-26 (Agent tool surface) — describes the `Location:` system-prompt block this Places data feeds into

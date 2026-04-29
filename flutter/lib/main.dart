@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'auth/app_mode.dart';
 import 'data/zekra_store.dart';
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
@@ -104,17 +105,22 @@ Future<void> main() async {
   );
 }
 
-class ZekraApp extends StatelessWidget {
+class ZekraApp extends ConsumerWidget {
   final String? coldTapPayload;
 
   const ZekraApp({super.key, this.coldTapPayload});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(appModeProvider);
+    // Theme lives at MaterialApp so pushed routes + dialogs (built in the root
+    // overlay, above ZekraShell) inherit the right palette. Without this,
+    // anything navigated to from caregiver mode renders in the patient's
+    // green theme — see feedback_caregiver_theme_propagation.
     return MaterialApp(
       title: 'Zekra',
       debugShowCheckedModeBanner: false,
-      theme: patientTheme(),
+      theme: mode == AppMode.caregiver ? adminTheme() : patientTheme(),
       navigatorKey: navigatorKey,
       home: ZekraShell(coldTapPayload: coldTapPayload),
     );
