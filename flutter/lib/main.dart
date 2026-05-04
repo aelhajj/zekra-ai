@@ -7,6 +7,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'agent/prompts.dart';
+import 'agent/tools.dart';
+import 'auth/app_mode.dart';
+import 'data/patient_profile_repository.dart';
 import 'data/zekra_store.dart';
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
@@ -83,6 +87,13 @@ Future<void> main() async {
   if (File(gemmaPath).existsSync()) {
     try {
       await gemmaService.initialize(modelPath: gemmaPath);
+      // Boot-time warm-up: start the real session with the patient's prompt
+      // and fire one tiny turn so kernel JIT + systemInstruction prefill
+      // happen during splash, not on the user's first message. The "Hi"
+      // exchange stays in the KV cache for the session's lifetime — one
+      // short turn is a fair trade for fast first response. chat_tab's
+      // `_ensureSession` short-circuits on `hasSession` so it reuses this.
+      await _warmUpGemma();
     } catch (e) {
       debugPrint('Gemma init failed: $e');
     }
@@ -104,17 +115,50 @@ Future<void> main() async {
   );
 }
 
-class ZekraApp extends StatelessWidget {
+/// Pre-roll the Gemma chat: real systemInstruction, real tools, one throwaway
+/// turn so the GPU kernels are JIT'd and the system prompt is already in the
+/// KV cache before the patient types. Failure is non-fatal — chat_tab will
+/// just start a fresh session on first message and pay the cold cost there.
+Future<void> _warmUpGemma() async {
+  try {
+    final store = ZekraStore(objectboxStore);
+    final profile = PatientProfileRepository(store).get();
+    final patientName = profile?.preferredName.isNotEmpty == true
+        ? profile!.preferredName
+        : (profile?.name ?? '');
+    await gemmaService.startSession(
+      systemInstruction: buildSystemPrompt(
+        now: DateTime.now(),
+        patientName: patientName,
+        patientDescription: profile?.description ?? '',
+        homeAddress: profile?.homeAddress ?? '',
+      ),
+      tools: buildZekraTools(),
+    );
+    final stopwatch = Stopwatch()..start();
+    await gemmaService.send('Hi');
+    debugPrint('GemmaService: warm-up done in ${stopwatch.elapsedMilliseconds}ms');
+  } catch (e) {
+    debugPrint('GemmaService: warm-up failed (ignored): $e');
+  }
+}
+
+class ZekraApp extends ConsumerWidget {
   final String? coldTapPayload;
 
   const ZekraApp({super.key, this.coldTapPayload});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(appModeProvider);
+    // Theme lives at MaterialApp so pushed routes + dialogs (built in the root
+    // overlay, above ZekraShell) inherit the right palette. Without this,
+    // anything navigated to from caregiver mode renders in the patient's
+    // green theme — see feedback_caregiver_theme_propagation.
     return MaterialApp(
       title: 'Zekra',
       debugShowCheckedModeBanner: false,
-      theme: patientTheme(),
+      theme: mode == AppMode.caregiver ? adminTheme() : patientTheme(),
       navigatorKey: navigatorKey,
       home: ZekraShell(coldTapPayload: coldTapPayload),
     );

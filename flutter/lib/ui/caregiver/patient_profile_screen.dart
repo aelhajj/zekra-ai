@@ -61,7 +61,9 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
           ),
         ],
       ),
-      body: ListView(
+      body: SafeArea(
+        top: false,
+        child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           Text('About the patient',
@@ -91,6 +93,7 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
             onTap: _changePin,
           ),
         ],
+        ),
       ),
     );
   }

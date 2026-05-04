@@ -201,6 +201,16 @@ class ZekraStore {
   List<MedScheduleEntity> listActiveSchedules() =>
       medScheduleBox.query(MedScheduleEntity_.active.equals(true)).build().find();
 
+  /// All schedules — both active and inactive. Caregiver UI needs the full
+  /// list to reactivate paused regimens; patient `today_tab` and the
+  /// app-resume materializer top-up only need [listActiveSchedules].
+  List<MedScheduleEntity> listAllSchedules() => medScheduleBox.getAll();
+
+  void deleteMedSchedule(String uid) {
+    final schedule = getMedScheduleByUid(uid);
+    if (schedule != null) medScheduleBox.remove(schedule.obxId);
+  }
+
   // ─── MedLog ──────────────────────────────────────────────────────────────
 
   int putMedLog(MedLogEntity log) => medLogBox.put(log);
@@ -214,6 +224,29 @@ class ZekraStore {
 
     final todayPrefix = DateTime.now().toIso8601String().substring(0, 10);
     return logs.where((l) => l.takenAt.startsWith(todayPrefix)).toList();
+  }
+
+  /// Med doses logged across all schedules. Lexicographic compare on
+  /// ISO-8601 strings is monotonic so it doubles as chronological order.
+  List<MedLogEntity> listMedLogs({DateTime? since}) {
+    if (since == null) return medLogBox.getAll();
+    return medLogBox
+        .query(MedLogEntity_.takenAt.greaterOrEqual(since.toIso8601String()))
+        .build()
+        .find();
+  }
+
+  /// Reminders the patient (or caregiver) has marked done. [since] filters
+  /// on `updatedAt` since that's when `markReminderDone` stamps the row.
+  List<ReminderEntity> listCompletedReminders({DateTime? since}) {
+    if (since == null) {
+      return reminderBox.query(ReminderEntity_.done.equals(true)).build().find();
+    }
+    return reminderBox
+        .query(ReminderEntity_.done.equals(true) &
+               ReminderEntity_.updatedAt.greaterOrEqual(since.toIso8601String()))
+        .build()
+        .find();
   }
 
   // ─── Relationship ────────────────────────────────────────────────────────

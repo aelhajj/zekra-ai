@@ -1250,3 +1250,95 @@ Pilot v2 of the fine-tune data showed Gemma 4 E2B routing reliably on `make_note
 - [dateparser – PyPI](https://pypi.org/project/dateparser/) — Python equivalent
 - 2026-04-12 (Router-over-ReAct) — establishes the structured-output dispatch model that this surface plugs into
 - DAWN Method (validation therapy) — the source for the presence → reflect → caregiver ramp in `get_help`
+
+## 2026-04-28: Mapbox over Nominatim/Google for caregiver address picking
+
+### Decision
+
+The caregiver "Add by address" flow uses **Mapbox** for both forward-geocoding autocomplete and the static-map confirmation thumbnail. Tap-to-open hands off to the platform maps app via `url_launcher`; no interactive map SDK in v1.
+
+### Why not Nominatim alone
+
+Nominatim is free with no key, and Phase 9's calendar-driven Place inference still uses it (server-side, batch, with the 1 req/sec cap). For *interactive* caregiver typing, the 1 req/sec hard cap makes autocomplete feel broken — a caregiver typing "Dr. Samir" generates a request per keystroke and gets throttled within the first word. Photon (komoot) lifts the rate cap but has no SLA and weaker business-name coverage.
+
+### Why not Google Places
+
+Better business-name results (the typeahead recognises "AUB Medical Center" before you finish typing), but Google requires a billing account on file even within the $200 monthly credit. For a hackathon project we don't want the friction of caregivers needing to set up Cloud Billing, and we don't want the team's credit card sitting behind a token that ships in builds.
+
+### Why Mapbox
+
+100k forward-geocoding calls + 50k static-image calls per month on the free tier, **no billing account required**, single token for both endpoints, autocomplete UX that's good enough for addresses and acceptable for businesses. Phase 9's Nominatim path stays — it runs server-side over a known list of calendar-event locations, where 1 req/sec is fine and the alert_system_leb pattern already exists.
+
+### Token handling
+
+Public token (`pk....`) supplied at build time via `--dart-define=MAPBOX_PUBLIC_TOKEN=...`. The `deploy_pixel.sh` script forwards the host env var; missing token leaves "Add by address" disabled with a clear message but doesn't break "Mark current location."
+
+### References
+
+- [Mapbox Geocoding API v6 – pricing](https://www.mapbox.com/pricing#geocoding) — free tier scope
+- [alert_system_leb/backend/components/geocoder/nominatim.py](../alert_system_leb/backend/components/geocoder/nominatim.py) — the server-side Nominatim path Phase 9 will reuse
+- 2026-04-26 (Agent tool surface) — describes the `Location:` system-prompt block this Places data feeds into
+
+## 2026-04-29: Gemma 4 IT tool calling — parse the native wire format ourselves
+
+### Context
+
+The Zekra agent on Pixel runs Gemma 4 IT (`.litertlm` bundle) through `flutter_gemma 0.14.0`. Tool calling didn't work end-to-end on first integration: the model emitted prose for everything, including clear distress triggers that should have fired `get_help`. This was on base E4B-IT (no Zekra fine-tune for chat — only the face-recognition adapter is trained).
+
+Tracing the stack: Gemma 4 IT was *trained* for tool calling. Its tokenizer has dedicated tool tokens (`<|tool_call>`, `<tool_call|>`, `<|tool_response>`, `<|tool>`, `<tool|>`, `<|"|>`) baked in, the bundle's `llm_metadata.pb` carries a Gemma-4 jinja chat template that references those tokens, and the LiteRT-LM C++ runtime parses tool calls correctly when given a tools catalog via `litert_lm_conversation_config_create(..., tools_json, ...)`.
+
+But `flutter_gemma 0.14.0`'s Dart layer doesn't fully wire the path: it added `toolsJson` on the input side (FFI accepts a tools catalog) yet the response handler still text-parses with `JsonFunctionCallFormat`, which only recognises Gemma-3-style `<tool_code>JSON</tool_code>` blocks. Issue [#228](https://github.com/DenisovAV/flutter_gemma/issues/228) requesting Gemma-4 tool-call parsing was closed "Not planned". The injected one-time tools-instruction also actively biases against tool emission ("ONLY call when explicit command, regular conversation respond normally"), which mismatches an emotional-support agent.
+
+### Decision
+
+Parse Gemma 4's native wire format ourselves in [`flutter/lib/agent/chat_flow.dart`](../flutter/lib/agent/chat_flow.dart). flutter_gemma stays at the published `^0.14.0` — no fork, no path dependency. The system prompt also explicitly tells the model the wire format and overrides the framework's "regular conversation" bias for Zekra-specific triggers.
+
+### Why not patch flutter_gemma
+
+A vendor fork would mean owning a flutter_gemma patch indefinitely, or until upstream merges. With #228 closed "Not planned" and three weeks to the hackathon deadline, betting on upstream review is not viable. The proper upstream contribution is also a different, larger fix (FFI structured-call receive path, not another text-parser) and worth doing properly post-deadline.
+
+### Why not switch to FunctionGemma 270M
+
+`ModelType.functionGemma` in flutter_gemma is for the FunctionGemma 270M model (a Gemma-3 variant) and uses a different chat template and wire format. Setting `modelType: functionGemma` while running a Gemma 4 bundle double-wraps turn markers and applies the wrong wire-format parser. The model name "Gemma 4" and the enum `ModelType.functionGemma` are not interchangeable, despite plausible-looking AI-generated snippets that conflate them.
+
+### Why intercept-and-parse
+
+- Zero impact to the upstream library: when flutter_gemma eventually ships proper Gemma-4 support, our parser becomes a no-op and we delete it.
+- Easy iteration: the wire format details (asymmetric brackets `<|tool_call>` open vs `<tool_call|>` close, the `<|"|>VALUE<|"|>` string-quote token) are all in our regex, one file, easy to adjust as we learn what Gemma 4 actually emits.
+- Our parser is a clean prototype for the proper upstream PR (read structured `tool_calls` from `LiteRtLmJsonResponse` over FFI), if we choose to contribute after the May 18 deadline.
+
+### Trust order
+
+System prompt > tool descriptions > tool results.
+
+The system prompt now carries the patient block (preferredName, description, homeAddress) and `Now:` / `Location:` ground truth. Identity and orientation questions ("who am I?", "where am I?") are answered directly from this block — `lookup` is reserved for stored notes about objects/routines, and `get_help` is reserved for genuine distress. Caregiver phone is intentionally NOT in the system prompt so the model can't shortcut around the `get_help` 3-step ramp; it surfaces only via `STEP=caregiver`.
+
+### References
+
+- [docs/fine-tuned-gemma4-on-device.md](fine-tuned-gemma4-on-device.md) — the export pipeline that produces our `.litertlm` bundles
+- [LiteRT-LM Cross-Platform C++ API](https://ai.google.dev/edge/litert-lm/cpp) — confirms the bundle's embedded jinja drives native tool parsing
+- [Bring agentic skills to the edge with Gemma 4](https://developers.googleblog.com/bring-state-of-the-art-agentic-skills-to-the-edge-with-gemma-4/) — Google's positioning that Gemma 4 has on-device tool calling
+- [flutter_gemma issue #228 (closed: Not planned)](https://github.com/DenisovAV/flutter_gemma/issues/228) — upstream stance on Gemma-4 wire format support
+
+## 2026-05-03: Caregiver dashboard CRUD is form-driven, not chat-driven
+
+### Context
+
+The caregiver shell ([`flutter/lib/ui/shell/caregiver_shell.dart`](../flutter/lib/ui/shell/caregiver_shell.dart)) shipped with four placeholder tabs (Memories / Reminders / Meds / Activity) since Phase 5. Patient-side reads in [`today_tab.dart`](../flutter/lib/ui/patient/today_tab.dart) already pull from `ZekraStore` and the Phase 8 reminder/notification plumbing is in place — the only missing piece was UI for the caregiver to *create* the data.
+
+Two surfaces could carry caregiver CRUD: dedicated forms inside the shell, or chat tools (the existing `create_reminder` agent tool already writes reminders).
+
+### Decision
+
+Forms inside the shell. The four placeholder tabs become full CRUD screens — Memories with multi-person tagging, Reminders with optional event/medication links, Meds wired to `MedScheduleMaterializer`, Activity as a read-only feed. Chat tools stay for patient-side ad-hoc adjustments (the patient can still say "remind me to call Sarah tomorrow") but the caregiver workflow is forms-first.
+
+### Why not chat-first
+
+Bulk caregiver setup (a week of medications, a list of upcoming appointments) is faster and more reliable as form input than dictation. Voice/typed dictation through the agent has higher error rates on dose times, recurring schedules, and multi-person memory tagging — exactly the cases where caregivers do bulk entry.
+
+### Out of scope
+
+- **Events tab** as a top-level surface — deferred to Phase 9 Google Calendar sync, where Events arrive automatically. The Reminders form supports `FOR_EVENT` linking when an `EventEntity` already exists.
+- **Place picker on creation forms** — blocked on a `placeUid` field on Event/Reminder/Memory schemas (see [TODO.md Phase 7 Places sub-section](../TODO.md)).
+- **Photo attachment on Memories** — patient-facing memory recall already works without per-memory photos (faces come from `PersonEntity` photos via face match). Worth adding before submission if time allows.
+- **Patient-app-usage telemetry + face-recognition history** in Activity — neither is modeled today; Activity v1 ships what `ZekraStore` already records.

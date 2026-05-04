@@ -13,8 +13,17 @@ import '../../services/location_service.dart';
 import '../../vision/face_search.dart';
 import '../shared/theme.dart';
 
+/// Synthetic user message the patient-shell tile and the in-chat camera
+/// button send to trigger the `whos_with_me` tool. Same wording as the tile
+/// label so the chat history stays self-explanatory.
+const _whosWithMePrompt = "Who's with me?";
+
 class ChatTab extends StatefulWidget {
-  const ChatTab({super.key});
+  /// Optional message auto-sent on first frame. Used by the patient-shell
+  /// "Who's with me?" tile to drop straight into the conversational tool flow.
+  final String? initialMessage;
+
+  const ChatTab({super.key, this.initialMessage});
 
   @override
   State<ChatTab> createState() => _ChatTabState();
@@ -42,7 +51,15 @@ class _ChatTabState extends State<ChatTab> {
       store: _store,
       gemma: gemmaService,
       caregiverPhone: _profileRepo.get()?.caregiverPhone ?? '',
+      identifyFromCamera: _identifyFromCamera,
     );
+
+    if (widget.initialMessage != null && widget.initialMessage!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _controller.text = widget.initialMessage!;
+        _send();
+      });
+    }
   }
 
   /// Lazily start the Gemma session on first use. We defer this past
@@ -53,17 +70,24 @@ class _ChatTabState extends State<ChatTab> {
   /// so the model has those grounded from turn one. Location resolves via
   /// Wi-Fi-first → GPS-fallback against caregiver-saved Places; defaults to
   /// 'unknown' when no signal matches or permissions are denied.
+  ///
+  /// flutter_gemma trims context internally as the chat grows past
+  /// `maxTokens - tokenBuffer` (sliding window over `_modelHistory`,
+  /// systemInstruction preserved). We don't manage that here.
   Future<void> _ensureSession() async {
     if (gemmaService.hasSession) return;
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
-    final location = await _locationService.inferLocation();
     _agent.resetSession(caregiverPhone: caregiverPhone);
+    final patientName = profile?.preferredName.isNotEmpty == true
+        ? profile!.preferredName
+        : (profile?.name ?? '');
     await gemmaService.startSession(
       systemInstruction: buildSystemPrompt(
         now: DateTime.now(),
-        location: location,
-        caregiverPhone: caregiverPhone,
+        patientName: patientName,
+        patientDescription: profile?.description ?? '',
+        homeAddress: profile?.homeAddress ?? '',
       ),
       tools: buildZekraTools(),
     );
@@ -82,6 +106,10 @@ class _ChatTabState extends State<ChatTab> {
 
     try {
       await _ensureSession();
+      // Refresh the agent's location grounding before each turn — Wi-Fi
+      // SSID can flip mid-conversation, and `where_am_i` needs the live
+      // value rather than whatever was set at session start.
+      _agent.currentLocation = await _locationService.inferLocation();
       final reply = await _agent.send(text);
       setState(() {
         _messages.add(_DisplayMessage(role: 'assistant', text: reply));
@@ -99,80 +127,49 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
-  /// Take a photo and identify the person, injecting results into chat.
-  Future<void> _identifyFromCamera() async {
-    final picked = await _picker.pickImage(source: ImageSource.camera, imageQuality: 85);
-    if (picked == null) return;
+  /// Camera button shortcut — sends the same synthetic prompt the patient
+  /// shell uses, so the model takes the same `whos_with_me` tool path.
+  Future<void> _onCameraTap() async {
+    if (_sending) return;
+    _controller.text = _whosWithMePrompt;
+    await _send();
+  }
 
+  /// Camera + face-search callback the `whos_with_me` tool dispatches.
+  /// Returns an [IdentificationOutcome] for the agent's tool dispatcher;
+  /// the model produces the prose reply from the resulting STEP marker.
+  Future<IdentificationOutcome> _identifyFromCamera() async {
+    final XFile? picked;
+    try {
+      picked = await _picker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 85,
+      );
+    } catch (e) {
+      return const IdentificationOutcome.unavailable();
+    }
+    if (picked == null) return const IdentificationOutcome.cancelled();
+
+    final imagePath = picked.path;
     setState(() {
       _messages.add(_DisplayMessage(
         role: 'user',
-        text: 'Who is this person?',
-        imagePath: picked.path,
+        text: '',
+        imagePath: imagePath,
       ));
-      _sending = true;
     });
     _scrollToBottom();
 
-    try {
-      // Try real face embedding first
-      final embedding = await faceEmbedder.embed(picked.path);
+    final embedding = await faceEmbedder.embed(imagePath);
+    if (embedding == null) return const IdentificationOutcome.noFace();
 
-      String replyText;
+    final candidates = searchByVector(_store, embedding, topK: 1);
+    if (candidates.isEmpty) return const IdentificationOutcome.noMatch();
 
-      if (embedding != null) {
-        // Search HNSW for matches
-        final candidates = searchByVector(_store, embedding, topK: 1);
-        if (candidates.isEmpty) {
-          replyText = 'I don\'t recognize this person yet. '
-              'Ask your caregiver to add their photos.';
-        } else {
-          final match = candidates.first;
-          final person = _store.getPersonByUid(match.personId);
-          if (person == null) {
-            replyText = 'I found a match but couldn\'t load their profile.';
-          } else {
-            final memories = _store.memoriesForPerson(person.uid);
-            final memoryLines = memories
-                .take(3)
-                .map((m) => '• ${m.title}: ${m.description}')
-                .join('\n');
+    final contexts = getCandidateContext(_store, candidates);
+    if (contexts.isEmpty) return const IdentificationOutcome.noMatch();
 
-            final paragraphs = <String>[
-              'This looks like ${person.name} — your ${person.relationship}.',
-              if ((person.description ?? '').isNotEmpty) person.description!,
-              if (memoryLines.isNotEmpty) 'Some memories you share:\n$memoryLines',
-            ];
-            replyText = paragraphs.join('\n\n');
-          }
-        }
-      } else {
-        // Fallback: face model not loaded, show first person as demo
-        final people = _store.listPeople();
-        if (people.isEmpty) {
-          replyText = 'I don\'t recognize anyone yet. '
-              'Ask your caregiver to add family members first.';
-        } else {
-          final person = people.first;
-          replyText = 'Face model not loaded — in demo mode.\n\n'
-              'This could be ${person.name} (${person.relationship}).';
-        }
-      }
-
-      setState(() {
-        _messages.add(_DisplayMessage(role: 'assistant', text: replyText));
-      });
-    } catch (e) {
-      setState(() {
-        _messages.add(const _DisplayMessage(
-          role: 'assistant',
-          text: 'I couldn\'t identify this person. Please try again with a clearer photo.',
-        ));
-      });
-    } finally {
-      setState(() => _sending = false);
-      _scrollToBottom();
-    }
+    return IdentificationOutcome.matched(contexts.first);
   }
 
   void _scrollToBottom() {
@@ -229,7 +226,7 @@ class _ChatTabState extends State<ChatTab> {
             controller: _controller,
             sending: _sending,
             onSend: _send,
-            onCameraTap: _identifyFromCamera,
+            onCameraTap: _onCameraTap,
           ),
         ],
       ),
@@ -379,17 +376,26 @@ class _MessageBubble extends StatelessWidget {
     final colors = theme.colorScheme;
     final isUser = message.role == 'user';
 
+    final hasText = message.text.isNotEmpty;
+    final speaker = isUser ? 'You' : 'Zekra';
+    final semanticLabel = hasText
+        ? '$speaker said: ${message.text}'
+        : '$speaker shared a photo';
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Align(
         alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
         child: Semantics(
-          label: '${isUser ? "You" : "Zekra"} said: ${message.text}',
+          label: semanticLabel,
           child: Container(
             constraints: BoxConstraints(
               maxWidth: MediaQuery.of(context).size.width * 0.8,
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: hasText ? 12 : 8,
+            ),
             decoration: BoxDecoration(
               color: isUser ? colors.primaryContainer : colors.surfaceContainerHighest,
               borderRadius: BorderRadius.only(
@@ -403,8 +409,7 @@ class _MessageBubble extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Show image if attached (camera identify)
-                if (message.imagePath != null) ...[
+                if (message.imagePath != null)
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: Image.file(
@@ -414,14 +419,15 @@ class _MessageBubble extends StatelessWidget {
                       fit: BoxFit.cover,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                ],
-                Text(
-                  message.text,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: isUser ? colors.onPrimaryContainer : colors.onSurface,
+                if (hasText) ...[
+                  if (message.imagePath != null) const SizedBox(height: 8),
+                  Text(
+                    message.text,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: isUser ? colors.onPrimaryContainer : colors.onSurface,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

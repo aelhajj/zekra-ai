@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Source repo .env so build-time secrets (MAPBOX_PUBLIC_TOKEN) reach the
+# Flutter build without the caller having to export them manually. The file
+# is gitignored, so the token never lands in source control.
+ENV_FILE="$(dirname "$0")/../.env"
+if [[ -f "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+
 # Find a connected Pixel device via adb
 DEVICE_ID=$(adb devices | awk 'NR>1 && $2=="device" {print $1}' | while read -r id; do
   model=$(adb -s "$id" shell getprop ro.product.model 2>/dev/null)
@@ -20,7 +31,17 @@ echo "Found: $MODEL ($DEVICE_ID)"
 
 echo "Building release APK..."
 cd "$(dirname "$0")/../flutter"
-flutter build apk --release
+
+# Mapbox public token for forward-geocoding + static-map thumbnails on the
+# caregiver Places screen. Sourced from the host env so the token never lands
+# in the repo. Empty token leaves "Add by address" disabled with a clear
+# message; "Mark current location" keeps working.
+DART_DEFINES=()
+if [[ -n "${MAPBOX_PUBLIC_TOKEN:-}" ]]; then
+  DART_DEFINES+=("--dart-define=MAPBOX_PUBLIC_TOKEN=${MAPBOX_PUBLIC_TOKEN}")
+fi
+
+flutter build apk --release "${DART_DEFINES[@]}"
 
 APK=build/app/outputs/flutter-apk/app-release.apk
 echo "Installing $APK..."

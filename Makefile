@@ -1,4 +1,4 @@
-.PHONY: run dev setup-kg setup-db reset-db lint format typecheck test install-runtime typecheck-runtime dev-frontend build-frontend deploy-pixel flutter-analyze
+.PHONY: run dev setup-kg setup-db reset-db lint format typecheck test install-runtime typecheck-runtime dev-frontend build-frontend deploy-pixel flutter-analyze flutter-run
 
 # --- Python backend (hub mode) ---
 
@@ -55,6 +55,18 @@ deploy-pixel:
 
 flutter-analyze:
 	cd flutter && flutter analyze
+
+# Run the Flutter app on the connected device with build-time secrets sourced
+# from .env. Pass extra flutter-run args via ARGS, e.g.
+#   make flutter-run ARGS="-d emulator-5554 --debug"
+flutter-run:
+	@bash -c '\
+		set -a; \
+		[ -f .env ] && source .env; \
+		set +a; \
+		DEFINES=(); \
+		[ -n "$$MAPBOX_PUBLIC_TOKEN" ] && DEFINES+=("--dart-define=MAPBOX_PUBLIC_TOKEN=$$MAPBOX_PUBLIC_TOKEN"); \
+		cd flutter && flutter run "$${DEFINES[@]}" $(ARGS)'
 
 # --- Frontend ---
 

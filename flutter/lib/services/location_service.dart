@@ -17,8 +17,10 @@ import '../models/entities.dart';
 /// iOS skips the Wi-Fi pass and goes straight to GPS.
 ///
 /// Returns the [PlaceEntity.label] of the matched Place, or `'unknown'` when
-/// no signal resolves. The chat tab feeds this directly into the system
-/// prompt's `Location:` block.
+/// no signal resolves. The chat tab refreshes this per-send onto
+/// `ChatAgent.currentLocation`, which the `where_am_i` tool dispatcher reads.
+/// Location intentionally does NOT live in the system prompt — it's dynamic
+/// state that the agent fetches via tool call when the patient asks.
 class LocationService {
   final ZekraStore store;
   final NetworkInfo _network;

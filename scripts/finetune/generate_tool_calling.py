@@ -94,9 +94,9 @@ def _render_location(rng: random.Random, patient: dict, kind: str) -> str:
     if kind == "at_place":
         return format_location("at_place", place=rng.choice(patient["places"]))
     if kind == "near_unknown":
-        return format_location("near_unknown", distance_mi=round(rng.uniform(0.2, 0.9), 1))
+        return format_location("near_unknown", distance_km=round(rng.uniform(0.3, 1.4), 1))
     if kind == "far_unknown":
-        return format_location("far_unknown", distance_mi=rng.randint(15, 30))
+        return format_location("far_unknown", distance_km=rng.randint(25, 50))
     if kind == "no_location":
         return format_location("no_location")
     raise ValueError(f"unknown location kind: {kind}")

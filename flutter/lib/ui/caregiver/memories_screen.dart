@@ -1,0 +1,354 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../data/zekra_store.dart';
+import '../../models/entities.dart';
+
+/// Caregiver-only screen. Cross-person memory list — distinct from the
+/// per-person "Add Memory" form embedded in `manage_tab.dart` which forces a
+/// single-person link. This screen lets the caregiver author a memory and
+/// tag *several* people (a wedding involves many).
+class MemoriesScreen extends ConsumerStatefulWidget {
+  const MemoriesScreen({super.key});
+
+  @override
+  ConsumerState<MemoriesScreen> createState() => _MemoriesScreenState();
+}
+
+class _MemoriesScreenState extends ConsumerState<MemoriesScreen> {
+  late final ZekraStore _store;
+
+  @override
+  void initState() {
+    super.initState();
+    _store = ref.read(zekraStoreProvider);
+  }
+
+  Future<void> _addMemory() async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const _MemoryFormPage()),
+    );
+    if (saved == true && mounted) setState(() {});
+  }
+
+  Future<void> _editMemory(MemoryEntity memory) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => _MemoryFormPage(existing: memory)),
+    );
+    if (saved == true && mounted) setState(() {});
+  }
+
+  Future<void> _deleteMemory(MemoryEntity memory) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete memory?'),
+        content: Text('"${memory.title}" will be removed.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    // Remove from each linked person before deleting the row, otherwise the
+    // backlink leaves dangling references in person.memories.
+    for (final person in memory.people) {
+      person.memories.removeWhere((m) => m.uid == memory.uid);
+      _store.putPerson(person);
+    }
+    _store.deleteMemory(memory.uid);
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final memories = _store.listMemories()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    return Scaffold(
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: FilledButton.icon(
+                onPressed: _addMemory,
+                icon: const Icon(Icons.favorite_outline),
+                label: const Text('Add memory'),
+              ),
+            ),
+            if (memories.isEmpty)
+              const Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(32),
+                    child: Text(
+                      'No memories yet.\n'
+                      'Capture nostalgic moments — a wedding, a holiday, a '
+                      'shared meal — and tag everyone who was there. The '
+                      'patient sees these when they identify a face.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+              )
+            else
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  itemCount: memories.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, i) => _MemoryTile(
+                    memory: memories[i],
+                    onEdit: () => _editMemory(memories[i]),
+                    onDelete: () => _deleteMemory(memories[i]),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MemoryTile extends StatelessWidget {
+  final MemoryEntity memory;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  const _MemoryTile({
+    required this.memory,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final names = memory.people.map((p) => p.name).toList();
+    final dateLine = memory.date;
+
+    return ListTile(
+      leading: const Icon(Icons.favorite, size: 28),
+      title: Text(memory.title, style: theme.textTheme.titleMedium),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (dateLine != null && dateLine.isNotEmpty)
+            Text(dateLine, style: theme.textTheme.bodySmall),
+          if (names.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final name in names)
+                    Chip(
+                      label: Text(name),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+      trailing: IconButton(
+        icon: const Icon(Icons.delete_outline),
+        onPressed: onDelete,
+      ),
+      onTap: onEdit,
+      isThreeLine: names.isNotEmpty,
+    );
+  }
+}
+
+// ─── Form page (create + edit) ──────────────────────────────────────────────
+
+class _MemoryFormPage extends ConsumerStatefulWidget {
+  final MemoryEntity? existing;
+
+  const _MemoryFormPage({this.existing});
+
+  @override
+  ConsumerState<_MemoryFormPage> createState() => _MemoryFormPageState();
+}
+
+class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
+  late final ZekraStore _store;
+  final _uuid = const Uuid();
+  final _formKey = GlobalKey<FormState>();
+  final _titleController = TextEditingController();
+  final _descriptionController = TextEditingController();
+  final _dateController = TextEditingController();
+
+  final Set<String> _selectedPersonUids = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _store = ref.read(zekraStoreProvider);
+    final existing = widget.existing;
+    if (existing != null) {
+      _titleController.text = existing.title;
+      _descriptionController.text = existing.description;
+      _dateController.text = existing.date ?? '';
+      _selectedPersonUids.addAll(existing.people.map((p) => p.uid));
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _descriptionController.dispose();
+    _dateController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    final existing = widget.existing;
+    final uid = existing?.uid ?? 'mem_${_uuid.v4()}';
+    final now = DateTime.now().toIso8601String();
+    final dateText = _dateController.text.trim();
+
+    final memory = MemoryEntity(
+      uid: uid,
+      title: _titleController.text.trim(),
+      description: _descriptionController.text.trim(),
+      date: dateText.isEmpty ? null : dateText,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    );
+    _store.putMemory(memory);
+
+    // Diff against the prior linked-people set so removals actually take
+    // effect on edit. ToMany.add is idempotent; .removeWhere handles the
+    // backlink un-link.
+    final priorPersonUids = existing?.people.map((p) => p.uid).toSet() ?? {};
+    final addedUids = _selectedPersonUids.difference(priorPersonUids);
+    final removedUids = priorPersonUids.difference(_selectedPersonUids);
+
+    for (final personUid in addedUids) {
+      final person = _store.getPersonByUid(personUid);
+      if (person == null) continue;
+      person.memories.add(memory);
+      _store.putPerson(person);
+    }
+    for (final personUid in removedUids) {
+      final person = _store.getPersonByUid(personUid);
+      if (person == null) continue;
+      person.memories.removeWhere((m) => m.uid == memory.uid);
+      _store.putPerson(person);
+    }
+
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final people = _store.listPeople();
+    final isEdit = widget.existing != null;
+
+    return Scaffold(
+      appBar: AppBar(title: Text(isEdit ? 'Edit memory' : 'New memory')),
+      body: SafeArea(
+        top: false,
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              TextFormField(
+                controller: _titleController,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Title',
+                  hintText: 'Wedding day, Trip to Paris',
+                ),
+                validator: (v) =>
+                    (v == null || v.trim().isEmpty) ? 'Title is required' : null,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _descriptionController,
+                textCapitalization: TextCapitalization.sentences,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: 'What happened?',
+                  hintText: 'Who was there, what made it special',
+                ),
+                validator: (v) => (v == null || v.trim().isEmpty)
+                    ? 'Description is required'
+                    : null,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _dateController,
+                decoration: const InputDecoration(
+                  labelText: 'Date (optional)',
+                  hintText: '1985, Summer 2003',
+                ),
+              ),
+              const SizedBox(height: 24),
+              Text('People in this memory', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              if (people.isEmpty)
+                Text(
+                  'No people in the graph yet — add people from the People tab '
+                  'first to link them to memories.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final person in people)
+                      FilterChip(
+                        label: Text(person.name),
+                        selected: _selectedPersonUids.contains(person.uid),
+                        onSelected: (selected) => setState(() {
+                          if (selected) {
+                            _selectedPersonUids.add(person.uid);
+                          } else {
+                            _selectedPersonUids.remove(person.uid);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _save,
+                icon: const Icon(Icons.save),
+                label: Text(isEdit ? 'Save changes' : 'Create memory'),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

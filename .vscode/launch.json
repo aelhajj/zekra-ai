@@ -1,0 +1,37 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Flutter (debug, Pixel)",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "flutter",
+      "program": "lib/main.dart",
+      "toolArgs": [
+        "--dart-define-from-file=dart_defines.env"
+      ]
+    },
+    {
+      "name": "Flutter (profile, Pixel)",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "flutter",
+      "program": "lib/main.dart",
+      "flutterMode": "profile",
+      "toolArgs": [
+        "--dart-define-from-file=dart_defines.env"
+      ]
+    },
+    {
+      "name": "Flutter (release, Pixel)",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "flutter",
+      "program": "lib/main.dart",
+      "flutterMode": "release",
+      "toolArgs": [
+        "--dart-define-from-file=dart_defines.env"
+      ]
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/enums.dart';
+import '../vision/face_search.dart';
 
 /// Cap on people listed when fuzzy match is ambiguous — long lists overwhelm
 /// the patient and the model.
@@ -45,17 +46,21 @@ class HelpProtocolState {
 
 /// Tool schemas for flutter_gemma's native function calling.
 ///
-/// Mirrors the seven-tool surface in `backend/agent/tool_schemas.py` (the
-/// source of truth shared with the fine-tune data generator). `identify_person`
-/// is intentionally absent — image-bearing turns dispatch face matching
-/// directly from the UI, bypassing the LLM tool surface.
+/// Mirrors the tool surface in `backend/agent/tool_schemas.py` (the source of
+/// truth shared with the fine-tune data generator). `whos_with_me` opens the
+/// camera mid-loop via the dispatcher's [identifyFromCamera] callback —
+/// awaiting a UI interaction is the one departure from the otherwise
+/// pure-data tool pattern.
 List<Tool> buildZekraTools() => const [
   Tool(
     name: 'make_note',
     description:
         'Save an observation the patient just stated so it can be recalled '
         'in future conversations. Call whenever the patient mentions an object '
-        'location, a daily routine, a preference, or a standing fact.',
+        'location, a daily routine, a preference, or a standing fact. After '
+        'the tool runs, reflect the fact back warmly in one phrase ("keys are '
+        'on the counter") — never say you saved, stored, or noted it; never '
+        'mention memory.',
     parameters: {
       'type': 'object',
       'properties': {
@@ -125,26 +130,88 @@ List<Tool> buildZekraTools() => const [
     },
   ),
   Tool(
+    name: 'where_am_i',
+    description:
+        "Resolve the patient's current location. Call when the patient asks "
+        "'where am I', 'where are we', 'is this home', or otherwise wants to "
+        'know their current place. Do not call for object-location questions '
+        "('where are my keys') — use lookup for those.\n"
+        '\n'
+        'The result names a STEP — shape your reply accordingly:\n'
+        '- STEP=at_known_place: the patient is at a saved place (the `place:` '
+        'line names it). Tell them warmly where they are. If it is "Home", '
+        'reassure them that they are home.\n'
+        '- STEP=unknown: location signals are unavailable. Be honest — never '
+        'guess. Acknowledge the uncertainty, ask one gentle question to keep '
+        "them grounded ('can you tell me what you see around you?'), and only "
+        "escalate to get_help if the patient sounds distressed about it.",
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'whos_with_me',
+    description:
+        "Identify a person near the patient using the camera. Call when the "
+        "patient asks 'who is this', 'who's with me', 'who are you', or "
+        'otherwise asks about a person whose face is in front of them. The '
+        'tool opens the camera, captures a photo, and returns the matched '
+        "person from the patient's circle.\n"
+        '\n'
+        'The result names a STEP — shape your reply accordingly:\n'
+        '- STEP=identified: a known person was matched (the `name`, '
+        '`relationship`, optional `description`, and `memories:` block follow). '
+        'Greet warmly, name the relationship, weave in one memory naturally. '
+        'Never quiz the patient — never ask "do you remember", just tell them.\n'
+        '- STEP=low_confidence: a possible match but uncertain. Hedge gently — '
+        '"I think this might be ..." — and offer one memory cue.\n'
+        '- STEP=no_match: the face is not in the circle yet. Be warm and '
+        "honest — \"I don't recognize them — could you tell me who they are?\"\n"
+        '- STEP=no_face: no face was detected in the photo. Ask gently to try '
+        'again with a clearer view.\n'
+        '- STEP=cancelled: the patient closed the camera. Acknowledge briefly '
+        'and move on without prying.\n'
+        '- STEP=unavailable: the camera is off or permission was denied. '
+        "Don't pretend to see — say you can't see right now.",
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
     name: 'get_help',
     description:
-        "Surface the patient's primary caregiver contact information when "
-        'they express distress, disorientation, feeling lost, fear, or '
-        'explicitly ask for help. Use when the patient says they do not feel '
-        'safe, want to reach someone, sound anxious, or signal they need '
-        'human support — not for vague or calm uncertainty (use a plain '
-        'reply for those).',
+        "Surface caregiver contact and emotional support when the patient "
+        'expresses distress, disorientation, feeling lost, fear, or '
+        'explicitly asks for help. Skip for vague or calm uncertainty — '
+        'reply in prose for those.\n'
+        '\n'
+        'The result names a STEP — shape your reply accordingly:\n'
+        '- STEP=presence: stay with the patient. One warm sentence '
+        'acknowledging the feeling. No solution, no caregiver mention yet.\n'
+        '- STEP=reflect: reflect what you sense ("you sound worried") and '
+        'ask one gentle, open question. Still no caregiver yet.\n'
+        '- STEP=caregiver: the phone number follows. Read it slowly, offer '
+        'to call together. Never claim to dial — the patient (or someone '
+        'with them) makes the call. If no phone is saved, say so honestly '
+        'and stay with them.\n'
+        '- STEP=map_home: the patient is close to home but disoriented. '
+        'Surface the map-home button — "you\'re close to home, the way is '
+        'on your screen" — no further questions.',
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'create_reminder',
     description:
-        'Schedule a reminder that will surface to the patient at a specific '
-        "time. Use when the patient asks to be reminded of a task with a "
-        "trigger time, e.g. 'remind me to water the plant at 5pm'. For "
-        'descriptive observations without a trigger time, use make_note. The '
-        'tool first runs a duplicate check; on a hit it returns matches '
-        'without creating, and you decide whether to acknowledge the '
-        'existing reminder or re-call with confirm=true.',
+        'Schedule a reminder that fires at a specific time. Use when the '
+        "patient asks to be reminded of a task with a trigger time, e.g. "
+        "'remind me to water the plant at 5pm'. For descriptive observations "
+        'without a trigger time, use make_note instead.\n'
+        '\n'
+        'The tool first runs a duplicate check. The result names a STEP:\n'
+        '- STEP=duplicate_check: pending reminders look similar (listed '
+        'below). If the patient is repeating an existing one, acknowledge '
+        'warmly and stop. Only re-call with confirm=true if the new '
+        'reminder is genuinely a different intent (different task or '
+        'different time the patient said).\n'
+        '- STEP=created: confirm warmly in one sentence. Render the time '
+        "naturally ('5pm', 'tomorrow morning'). Never mention the ISO "
+        'timestamp or the id.',
     parameters: {
       'type': 'object',
       'properties': {
@@ -184,7 +251,9 @@ Future<String> dispatchTool(
   HelpProtocolState? helpState,
   String? caregiverPhone,
   double? distanceFromHomeKm,
+  String? currentLocation,
   DateTime? now,
+  Future<IdentificationOutcome> Function()? identifyFromCamera,
 }) async {
   switch (name) {
     case 'make_note':
@@ -197,6 +266,13 @@ Future<String> dispatchTool(
       return _checkMeds(store);
     case 'today_summary':
       return _todaySummary(store, now ?? DateTime.now());
+    case 'where_am_i':
+      return whereAmIStep(currentLocation);
+    case 'whos_with_me':
+      final outcome = identifyFromCamera == null
+          ? const IdentificationOutcome.unavailable()
+          : await identifyFromCamera();
+      return whosWithMeStep(outcome);
     case 'get_help':
       return getHelpStep(
         helpState ?? HelpProtocolState(),
@@ -236,7 +312,7 @@ String _makeNote(ZekraStore store, String topic, String content) {
     category: DecayCategory.volatile_.value,
   );
   store.putNote(note);
-  return 'Noted: ${note.topic} = ${note.content} (id: ${note.uid})';
+  return 'saved: $topic = $content';
 }
 
 String _lookup(ZekraStore store, String topic) {
@@ -384,6 +460,84 @@ String _todaySummary(ZekraStore store, DateTime now) {
 const mapHomeMinKm = 0.1;
 const mapHomeMaxKm = 1.5;
 
+/// Pure dispatcher for `where_am_i`. `currentLocation` is the live result of
+/// `LocationService.inferLocation()` — a saved `PlaceEntity.label` ("Home",
+/// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
+/// if the agent hasn't refreshed location yet).
+String whereAmIStep(String? currentLocation) {
+  if (currentLocation == null ||
+      currentLocation.isEmpty ||
+      currentLocation == 'unknown') {
+    return 'STEP=unknown';
+  }
+  return 'STEP=at_known_place\nplace: $currentLocation';
+}
+
+/// Outcome of a `whos_with_me` camera capture + face search round-trip.
+///
+/// The chat tab supplies the `identifyFromCamera` callback that produces
+/// these. `whos_with_me` is the only tool that drives a UI interaction
+/// mid-dispatch — every other tool is a pure data lookup.
+enum IdentifyStatus { matched, noMatch, noFace, cancelled, unavailable }
+
+class IdentificationOutcome {
+  final IdentifyStatus status;
+  final CandidateContext? match;
+
+  const IdentificationOutcome._(this.status, this.match);
+
+  const IdentificationOutcome.matched(CandidateContext context)
+      : this._(IdentifyStatus.matched, context);
+  const IdentificationOutcome.noMatch() : this._(IdentifyStatus.noMatch, null);
+  const IdentificationOutcome.noFace() : this._(IdentifyStatus.noFace, null);
+  const IdentificationOutcome.cancelled()
+      : this._(IdentifyStatus.cancelled, null);
+  const IdentificationOutcome.unavailable()
+      : this._(IdentifyStatus.unavailable, null);
+}
+
+/// Pure dispatcher for `whos_with_me`. Maps the [IdentificationOutcome] to a
+/// STEP-prefixed string the model branches on. `matched` splits into
+/// `identified` / `low_confidence` based on the cosine score crossing
+/// [confidenceHigh] — `searchByVector` already drops anything below
+/// [confidenceLow], so a `matched` outcome is guaranteed at least low-tier.
+String whosWithMeStep(IdentificationOutcome outcome) {
+  switch (outcome.status) {
+    case IdentifyStatus.unavailable:
+      return 'STEP=unavailable';
+    case IdentifyStatus.cancelled:
+      return 'STEP=cancelled';
+    case IdentifyStatus.noFace:
+      return 'STEP=no_face';
+    case IdentifyStatus.noMatch:
+      return 'STEP=no_match';
+    case IdentifyStatus.matched:
+      final match = outcome.match!;
+      final candidate = match.candidate;
+      final tier = candidate.score >= confidenceHigh
+          ? 'identified'
+          : 'low_confidence';
+      final lines = <String>[
+        'STEP=$tier',
+        'name: ${candidate.personName}',
+        'relationship: ${match.relationship}',
+      ];
+      if (match.description.isNotEmpty) {
+        lines.add('description: ${match.description}');
+      }
+      if (match.memories.isNotEmpty) {
+        lines.add('memories:');
+        for (final memory in match.memories.take(_maxMemoriesSurfaced)) {
+          final title = memory['title'] ?? '';
+          final description = memory['description'] ?? '';
+          final tail = description.isNotEmpty ? ' — $description' : '';
+          lines.add('- $title$tail');
+        }
+      }
+      return lines.join('\n');
+  }
+}
+
 /// Pure protocol logic for `get_help`. Public so it can be unit-tested
 /// without spinning up a `ZekraStore`. Branches the response based on call
 /// count (`state.nextStep`) and optional GPS distance from home.
@@ -400,23 +554,20 @@ String getHelpStep(
       distanceFromHomeKm > mapHomeMinKm &&
       distanceFromHomeKm < mapHomeMaxKm) {
     state.advance();
-    return 'STEP=map_home\n'
-        'Guidance: patient is close to home but disoriented. Surface the '
-        'map-home button. One warm sentence — "you\'re close to home, the '
-        'way is on your screen" — no further questions.';
+    return 'STEP=map_home';
   }
 
   final step = state.advance();
   switch (step) {
     case 0:
-      return 'STEP=presence\nGuidance: stay with the patient. Acknowledge the feeling in one warm sentence — no solution, no caregiver mention yet.';
+      return 'STEP=presence';
     case 1:
-      return 'STEP=reflect\nGuidance: reflect back what you sense ("you sound worried"). Ask one gentle, open question to keep them talking — still no caregiver yet.';
+      return 'STEP=reflect';
     default:
       final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
           ? 'no caregiver phone saved yet'
           : caregiverPhone;
-      return "STEP=caregiver\nCaregiver phone: $phone\nGuidance: surface the phone verbatim and encourage the patient to tap and call when they're ready. Don't claim to dial — the patient (or someone with them) makes the call.";
+      return 'STEP=caregiver\nphone: $phone';
   }
 }
 
@@ -456,14 +607,7 @@ String _createReminder(
             : 'anytime';
         return '- ${r.title} at $when';
       }).join('\n');
-      return 'STEP=duplicate_check\n'
-          'Found pending reminders that look similar:\n'
-          '$lines\n'
-          'Guidance: if the patient is repeating an existing reminder, '
-          "acknowledge it warmly and don't create a new one. If you judge "
-          'this is genuinely a different intent (different task, different '
-          'time the patient said), call create_reminder again with the same '
-          'title and trigger_at plus confirm=true.';
+      return 'STEP=duplicate_check\n$lines';
     }
   }
 
@@ -475,9 +619,8 @@ String _createReminder(
   );
   store.putReminder(reminder);
   return 'STEP=created\n'
-      'Reminder set: $title at ${parsed.toIso8601String().substring(0, 16)}\n'
-      'Guidance: confirm warmly in one sentence. Do not mention the id, the '
-      'database, or the ISO timestamp.';
+      'title: $title\n'
+      'at: ${parsed.toIso8601String().substring(0, 16)}';
 }
 
 /// Returns pending reminders whose title fuzzy-matches `title` and whose

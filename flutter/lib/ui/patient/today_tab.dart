@@ -1,8 +1,13 @@
-import 'package:flutter/material.dart';
+import 'dart:io' show Platform;
 
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../data/patient_profile_repository.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
+import '../../services/location_service.dart';
 import '../shared/theme.dart';
 
 /// Last microsecond of [day] in local time. Used to clamp "due today" filters
@@ -19,6 +24,9 @@ class TodayTab extends StatefulWidget {
 
 class _TodayTabState extends State<TodayTab> {
   late final ZekraStore _store;
+  late final PatientProfileRepository _profileRepo;
+  late final LocationService _locationService;
+  late Future<String> _locationFuture;
   List<ReminderEntity> _reminders = [];
   List<MedScheduleEntity> _meds = [];
   List<EventEntity> _events = [];
@@ -27,6 +35,9 @@ class _TodayTabState extends State<TodayTab> {
   void initState() {
     super.initState();
     _store = ZekraStore(objectboxStore);
+    _profileRepo = PatientProfileRepository(_store);
+    _locationService = LocationService(_store);
+    _locationFuture = _locationService.inferLocation();
     _refresh();
   }
 
@@ -35,6 +46,7 @@ class _TodayTabState extends State<TodayTab> {
       _reminders = _todayReminders();
       _meds = _store.listActiveSchedules();
       _events = _todayEvents();
+      _locationFuture = _locationService.inferLocation();
     });
   }
 
@@ -88,6 +100,12 @@ class _TodayTabState extends State<TodayTab> {
             Text(
               _formattedDate(),
               style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
+            ),
+            gapMedium,
+
+            _LocationCard(
+              locationFuture: _locationFuture,
+              homeAddress: _profileRepo.get()?.homeAddress ?? '',
             ),
             gapLarge,
 
@@ -271,4 +289,83 @@ class _EventCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _LocationCard extends StatelessWidget {
+  final Future<String> locationFuture;
+  final String homeAddress;
+
+  const _LocationCard({
+    required this.locationFuture,
+    required this.homeAddress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return Card(
+      color: colors.primaryContainer,
+      child: InkWell(
+        onTap: () => _openDirectionsHome(homeAddress),
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(Icons.place, size: 32, color: colors.onPrimaryContainer),
+              const SizedBox(width: 16),
+              Expanded(
+                child: FutureBuilder<String>(
+                  future: locationFuture,
+                  builder: (context, snapshot) {
+                    final label = _labelFor(snapshot);
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'You are at',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onPrimaryContainer.withValues(alpha: 0.8),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          label,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            color: colors.onPrimaryContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              Icon(Icons.directions, size: 28, color: colors.onPrimaryContainer),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _labelFor(AsyncSnapshot<String> snapshot) {
+    if (snapshot.connectionState != ConnectionState.done) return 'Locating…';
+    final value = snapshot.data ?? 'unknown';
+    if (value.isEmpty || value == 'unknown') return 'a place I don\'t know yet';
+    return value;
+  }
+}
+
+/// Launches the platform Maps app with driving directions to [destination].
+/// Address strings are geocoded server-side by Apple/Google Maps — no need
+/// to store coordinates for the patient's home.
+Future<void> _openDirectionsHome(String destination) async {
+  final encoded = Uri.encodeComponent(destination);
+  final uri = Platform.isIOS
+      ? Uri.parse('http://maps.apple.com/?daddr=$encoded&dirflg=d')
+      : Uri.parse('google.navigation:q=$encoded');
+  await launchUrl(uri, mode: LaunchMode.externalApplication);
 }
