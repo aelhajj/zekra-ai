@@ -47,12 +47,19 @@ class ChatAgent {
   /// `LocationService.inferLocation()`. Drives the `where_am_i` dispatcher.
   String? currentLocation;
 
+  /// Camera + face-search hook the `whos_with_me` tool dispatches. The chat
+  /// tab supplies this — it owns the ImagePicker and the embed/search call.
+  /// Null in non-UI contexts (warm-up turn, tests) — dispatcher returns
+  /// `STEP=unavailable` rather than crashing.
+  Future<IdentificationOutcome> Function()? identifyFromCamera;
+
   ChatAgent({
     required this.store,
     required this.gemma,
     this.caregiverPhone = '',
     this.distanceFromHomeKm,
     this.currentLocation,
+    this.identifyFromCamera,
     HelpProtocolState? helpState,
   }) : helpState = helpState ?? HelpProtocolState();
 
@@ -90,6 +97,7 @@ class ChatAgent {
           caregiverPhone: caregiverPhone,
           distanceFromHomeKm: distanceFromHomeKm,
           currentLocation: currentLocation,
+          identifyFromCamera: identifyFromCamera,
         );
         final sanitized = sanitizeToolResult(raw);
         next = await gemma.sendToolResponse(call.name, {'result': sanitized});

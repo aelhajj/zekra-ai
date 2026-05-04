@@ -1319,3 +1319,26 @@ The system prompt now carries the patient block (preferredName, description, hom
 - [LiteRT-LM Cross-Platform C++ API](https://ai.google.dev/edge/litert-lm/cpp) — confirms the bundle's embedded jinja drives native tool parsing
 - [Bring agentic skills to the edge with Gemma 4](https://developers.googleblog.com/bring-state-of-the-art-agentic-skills-to-the-edge-with-gemma-4/) — Google's positioning that Gemma 4 has on-device tool calling
 - [flutter_gemma issue #228 (closed: Not planned)](https://github.com/DenisovAV/flutter_gemma/issues/228) — upstream stance on Gemma-4 wire format support
+
+## 2026-05-03: Caregiver dashboard CRUD is form-driven, not chat-driven
+
+### Context
+
+The caregiver shell ([`flutter/lib/ui/shell/caregiver_shell.dart`](../flutter/lib/ui/shell/caregiver_shell.dart)) shipped with four placeholder tabs (Memories / Reminders / Meds / Activity) since Phase 5. Patient-side reads in [`today_tab.dart`](../flutter/lib/ui/patient/today_tab.dart) already pull from `ZekraStore` and the Phase 8 reminder/notification plumbing is in place — the only missing piece was UI for the caregiver to *create* the data.
+
+Two surfaces could carry caregiver CRUD: dedicated forms inside the shell, or chat tools (the existing `create_reminder` agent tool already writes reminders).
+
+### Decision
+
+Forms inside the shell. The four placeholder tabs become full CRUD screens — Memories with multi-person tagging, Reminders with optional event/medication links, Meds wired to `MedScheduleMaterializer`, Activity as a read-only feed. Chat tools stay for patient-side ad-hoc adjustments (the patient can still say "remind me to call Sarah tomorrow") but the caregiver workflow is forms-first.
+
+### Why not chat-first
+
+Bulk caregiver setup (a week of medications, a list of upcoming appointments) is faster and more reliable as form input than dictation. Voice/typed dictation through the agent has higher error rates on dose times, recurring schedules, and multi-person memory tagging — exactly the cases where caregivers do bulk entry.
+
+### Out of scope
+
+- **Events tab** as a top-level surface — deferred to Phase 9 Google Calendar sync, where Events arrive automatically. The Reminders form supports `FOR_EVENT` linking when an `EventEntity` already exists.
+- **Place picker on creation forms** — blocked on a `placeUid` field on Event/Reminder/Memory schemas (see [TODO.md Phase 7 Places sub-section](../TODO.md)).
+- **Photo attachment on Memories** — patient-facing memory recall already works without per-memory photos (faces come from `PersonEntity` photos via face match). Worth adding before submission if time allows.
+- **Patient-app-usage telemetry + face-recognition history** in Activity — neither is modeled today; Activity v1 ships what `ZekraStore` already records.

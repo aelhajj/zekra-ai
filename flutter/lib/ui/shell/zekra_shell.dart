@@ -5,7 +5,6 @@ import '../../auth/app_mode.dart';
 import '../../data/zekra_store.dart';
 import '../../memory/recall.dart';
 import '../../services/med_schedule_materializer.dart';
-import '../../services/notification_service.dart';
 import '../patient/dose_due_screen.dart';
 import 'caregiver_shell.dart';
 import 'mode_transition.dart';
@@ -66,10 +65,7 @@ class _ZekraShellState extends ConsumerState<ZekraShell>
 
   Future<void> _runResumeTasks() async {
     final store = ref.read(zekraStoreProvider);
-    final materializer = MedScheduleMaterializer(
-      store,
-      NotificationService.instance,
-    );
+    final materializer = ref.read(medScheduleMaterializerProvider);
     for (final schedule in store.listActiveSchedules()) {
       await materializer.materialize(schedule);
     }

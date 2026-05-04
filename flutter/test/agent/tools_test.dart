@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zekra/agent/tools.dart';
 import 'package:zekra/models/entities.dart';
 import 'package:zekra/models/enums.dart';
+import 'package:zekra/vision/face_search.dart';
 
 import '../objectbox_test_skip.dart';
 import '../test_store.dart';
@@ -166,6 +167,30 @@ void main() {
       expect(state.nextStep, 1);
     }, skip: objectBoxSkipReason);
 
+    test('routes whos_with_me through identifyFromCamera callback', () async {
+      var invocations = 0;
+      final out = await dispatchTool(
+        'whos_with_me',
+        const {},
+        handle.zekra,
+        identifyFromCamera: () async {
+          invocations += 1;
+          return const IdentificationOutcome.cancelled();
+        },
+      );
+      expect(invocations, 1);
+      expect(out, 'STEP=cancelled');
+    }, skip: objectBoxSkipReason);
+
+    test('whos_with_me returns STEP=unavailable when no callback wired', () async {
+      final out = await dispatchTool(
+        'whos_with_me',
+        const {},
+        handle.zekra,
+      );
+      expect(out, 'STEP=unavailable');
+    }, skip: objectBoxSkipReason);
+
     test('unknown tool returns descriptive error', () async {
       final out = await dispatchTool(
         'nonexistent_tool',
@@ -174,6 +199,109 @@ void main() {
       );
       expect(out, contains("Unknown tool 'nonexistent_tool'"));
     }, skip: objectBoxSkipReason);
+  });
+
+  group('whosWithMeStep', () {
+    CandidateContext fixture({
+      String name = 'Sarah',
+      String relationship = 'daughter',
+      String description = '',
+      double score = 0.85,
+      List<Map<String, String>> memories = const [],
+    }) {
+      return CandidateContext(
+        candidate: FaceCandidate(
+          personId: 'p_1',
+          personName: name,
+          faceId: 'f_1',
+          score: score,
+        ),
+        relationship: relationship,
+        description: description,
+        memories: memories,
+      );
+    }
+
+    test('unavailable maps to STEP=unavailable', () {
+      expect(
+        whosWithMeStep(const IdentificationOutcome.unavailable()),
+        'STEP=unavailable',
+      );
+    });
+
+    test('cancelled maps to STEP=cancelled', () {
+      expect(
+        whosWithMeStep(const IdentificationOutcome.cancelled()),
+        'STEP=cancelled',
+      );
+    });
+
+    test('no face maps to STEP=no_face', () {
+      expect(
+        whosWithMeStep(const IdentificationOutcome.noFace()),
+        'STEP=no_face',
+      );
+    });
+
+    test('no match maps to STEP=no_match', () {
+      expect(
+        whosWithMeStep(const IdentificationOutcome.noMatch()),
+        'STEP=no_match',
+      );
+    });
+
+    test('high-confidence match emits STEP=identified with name + relationship', () {
+      final out = whosWithMeStep(IdentificationOutcome.matched(fixture()));
+      expect(out, startsWith('STEP=identified'));
+      expect(out, contains('name: Sarah'));
+      expect(out, contains('relationship: daughter'));
+      expect(out, isNot(contains('description:')));
+      expect(out, isNot(contains('memories:')));
+    });
+
+    test('match below confidenceHigh emits STEP=low_confidence', () {
+      final out = whosWithMeStep(
+        IdentificationOutcome.matched(fixture(score: 0.55)),
+      );
+      expect(out, startsWith('STEP=low_confidence'));
+      expect(out, contains('name: Sarah'));
+    });
+
+    test('boundary: score == confidenceHigh is identified, not low_confidence', () {
+      final out = whosWithMeStep(
+        IdentificationOutcome.matched(fixture(score: confidenceHigh)),
+      );
+      expect(out, startsWith('STEP=identified'));
+    });
+
+    test('description appears when non-empty', () {
+      final out = whosWithMeStep(
+        IdentificationOutcome.matched(fixture(description: 'lives in Beirut')),
+      );
+      expect(out, contains('description: lives in Beirut'));
+    });
+
+    test('memories list each render as bullet with em-dash separator', () {
+      final out = whosWithMeStep(IdentificationOutcome.matched(fixture(
+        memories: const [
+          {'title': 'Wedding', 'description': '1985 in Tyre'},
+          {'title': 'Beirut visit', 'description': 'summer 2010'},
+        ],
+      )));
+      expect(out, contains('memories:'));
+      expect(out, contains('- Wedding — 1985 in Tyre'));
+      expect(out, contains('- Beirut visit — summer 2010'));
+    });
+
+    test('memory with empty description omits the em-dash tail', () {
+      final out = whosWithMeStep(IdentificationOutcome.matched(fixture(
+        memories: const [
+          {'title': 'Wedding', 'description': ''},
+        ],
+      )));
+      expect(out, contains('- Wedding'));
+      expect(out, isNot(contains('Wedding —')));
+    });
   });
 
   group('create_reminder — duplicate detection', () {

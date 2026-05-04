@@ -7,7 +7,6 @@ import '../../auth/settings_repository.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../patient/chat_tab.dart';
-import '../patient/identify_tab.dart';
 import '../patient/today_tab.dart';
 import '../shared/theme.dart';
 import 'pin_pad.dart';
@@ -40,7 +39,7 @@ class PatientShell extends ConsumerWidget {
                   icon: Icons.camera_alt_outlined,
                   label: "Who's with me?",
                   description: 'Take a photo to remember a face',
-                  onTap: () => _openIdentify(context),
+                  onTap: () => _openChat(context, initialMessage: "Who's with me?"),
                 ),
                 _ActionTile(
                   icon: Icons.chat_bubble_outline,
@@ -58,23 +57,12 @@ class PatientShell extends ConsumerWidget {
     );
   }
 
-  void _openIdentify(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text("Who's with me?")),
-          body: const IdentifyTab(),
-        ),
-      ),
-    );
-  }
-
-  void _openChat(BuildContext context) {
+  void _openChat(BuildContext context, {String? initialMessage}) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
           appBar: AppBar(title: const Text('Chat')),
-          body: const ChatTab(),
+          body: ChatTab(initialMessage: initialMessage),
         ),
       ),
     );

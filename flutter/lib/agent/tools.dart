@@ -4,6 +4,7 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/enums.dart';
+import '../vision/face_search.dart';
 
 /// Cap on people listed when fuzzy match is ambiguous — long lists overwhelm
 /// the patient and the model.
@@ -45,10 +46,11 @@ class HelpProtocolState {
 
 /// Tool schemas for flutter_gemma's native function calling.
 ///
-/// Mirrors the seven-tool surface in `backend/agent/tool_schemas.py` (the
-/// source of truth shared with the fine-tune data generator). `identify_person`
-/// is intentionally absent — image-bearing turns dispatch face matching
-/// directly from the UI, bypassing the LLM tool surface.
+/// Mirrors the tool surface in `backend/agent/tool_schemas.py` (the source of
+/// truth shared with the fine-tune data generator). `whos_with_me` opens the
+/// camera mid-loop via the dispatcher's [identifyFromCamera] callback —
+/// awaiting a UI interaction is the one departure from the otherwise
+/// pure-data tool pattern.
 List<Tool> buildZekraTools() => const [
   Tool(
     name: 'make_note',
@@ -146,6 +148,32 @@ List<Tool> buildZekraTools() => const [
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
+    name: 'whos_with_me',
+    description:
+        "Identify a person near the patient using the camera. Call when the "
+        "patient asks 'who is this', 'who's with me', 'who are you', or "
+        'otherwise asks about a person whose face is in front of them. The '
+        'tool opens the camera, captures a photo, and returns the matched '
+        "person from the patient's circle.\n"
+        '\n'
+        'The result names a STEP — shape your reply accordingly:\n'
+        '- STEP=identified: a known person was matched (the `name`, '
+        '`relationship`, optional `description`, and `memories:` block follow). '
+        'Greet warmly, name the relationship, weave in one memory naturally. '
+        'Never quiz the patient — never ask "do you remember", just tell them.\n'
+        '- STEP=low_confidence: a possible match but uncertain. Hedge gently — '
+        '"I think this might be ..." — and offer one memory cue.\n'
+        '- STEP=no_match: the face is not in the circle yet. Be warm and '
+        "honest — \"I don't recognize them — could you tell me who they are?\"\n"
+        '- STEP=no_face: no face was detected in the photo. Ask gently to try '
+        'again with a clearer view.\n'
+        '- STEP=cancelled: the patient closed the camera. Acknowledge briefly '
+        'and move on without prying.\n'
+        '- STEP=unavailable: the camera is off or permission was denied. '
+        "Don't pretend to see — say you can't see right now.",
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
     name: 'get_help',
     description:
         "Surface caregiver contact and emotional support when the patient "
@@ -225,6 +253,7 @@ Future<String> dispatchTool(
   double? distanceFromHomeKm,
   String? currentLocation,
   DateTime? now,
+  Future<IdentificationOutcome> Function()? identifyFromCamera,
 }) async {
   switch (name) {
     case 'make_note':
@@ -239,6 +268,11 @@ Future<String> dispatchTool(
       return _todaySummary(store, now ?? DateTime.now());
     case 'where_am_i':
       return whereAmIStep(currentLocation);
+    case 'whos_with_me':
+      final outcome = identifyFromCamera == null
+          ? const IdentificationOutcome.unavailable()
+          : await identifyFromCamera();
+      return whosWithMeStep(outcome);
     case 'get_help':
       return getHelpStep(
         helpState ?? HelpProtocolState(),
@@ -437,6 +471,71 @@ String whereAmIStep(String? currentLocation) {
     return 'STEP=unknown';
   }
   return 'STEP=at_known_place\nplace: $currentLocation';
+}
+
+/// Outcome of a `whos_with_me` camera capture + face search round-trip.
+///
+/// The chat tab supplies the `identifyFromCamera` callback that produces
+/// these. `whos_with_me` is the only tool that drives a UI interaction
+/// mid-dispatch — every other tool is a pure data lookup.
+enum IdentifyStatus { matched, noMatch, noFace, cancelled, unavailable }
+
+class IdentificationOutcome {
+  final IdentifyStatus status;
+  final CandidateContext? match;
+
+  const IdentificationOutcome._(this.status, this.match);
+
+  const IdentificationOutcome.matched(CandidateContext context)
+      : this._(IdentifyStatus.matched, context);
+  const IdentificationOutcome.noMatch() : this._(IdentifyStatus.noMatch, null);
+  const IdentificationOutcome.noFace() : this._(IdentifyStatus.noFace, null);
+  const IdentificationOutcome.cancelled()
+      : this._(IdentifyStatus.cancelled, null);
+  const IdentificationOutcome.unavailable()
+      : this._(IdentifyStatus.unavailable, null);
+}
+
+/// Pure dispatcher for `whos_with_me`. Maps the [IdentificationOutcome] to a
+/// STEP-prefixed string the model branches on. `matched` splits into
+/// `identified` / `low_confidence` based on the cosine score crossing
+/// [confidenceHigh] — `searchByVector` already drops anything below
+/// [confidenceLow], so a `matched` outcome is guaranteed at least low-tier.
+String whosWithMeStep(IdentificationOutcome outcome) {
+  switch (outcome.status) {
+    case IdentifyStatus.unavailable:
+      return 'STEP=unavailable';
+    case IdentifyStatus.cancelled:
+      return 'STEP=cancelled';
+    case IdentifyStatus.noFace:
+      return 'STEP=no_face';
+    case IdentifyStatus.noMatch:
+      return 'STEP=no_match';
+    case IdentifyStatus.matched:
+      final match = outcome.match!;
+      final candidate = match.candidate;
+      final tier = candidate.score >= confidenceHigh
+          ? 'identified'
+          : 'low_confidence';
+      final lines = <String>[
+        'STEP=$tier',
+        'name: ${candidate.personName}',
+        'relationship: ${match.relationship}',
+      ];
+      if (match.description.isNotEmpty) {
+        lines.add('description: ${match.description}');
+      }
+      if (match.memories.isNotEmpty) {
+        lines.add('memories:');
+        for (final memory in match.memories.take(_maxMemoriesSurfaced)) {
+          final title = memory['title'] ?? '';
+          final description = memory['description'] ?? '';
+          final tail = description.isNotEmpty ? ' — $description' : '';
+          lines.add('- $title$tail');
+        }
+      }
+      return lines.join('\n');
+  }
 }
 
 /// Pure protocol logic for `get_help`. Public so it can be unit-tested

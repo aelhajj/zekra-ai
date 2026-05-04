@@ -1,7 +1,7 @@
 # TODO — Zekra
 
 > **Owner:** amanie
-> **Deadline:** May 18, 2026 (22 days remaining as of 2026-04-26)
+> **Deadline:** May 18, 2026 (15 days remaining as of 2026-05-03)
 > **Stack:** Flutter / Dart, fully on-device — Genkit + ObjectBox + flutter_gemma. The Python `backend/` and React `frontend/` directories are historical reference, not on the demo path. See [decisions.md 2026-04-17](docs/decisions.md#2026-04-17-full-dart-migration--genkit--objectbox--flutter_gemma).
 
 ## Done
@@ -13,6 +13,10 @@
 - ~~Domain API in Python — Memory / Note / Reminder / Event / Relationships CRUD (superseded by `flutter/lib/data/zekra_store.dart` after the Dart migration; Python layer kept only as reference)~~
 - ~~Dart core port — agent (`chat_flow`, `tools`, `validation`), data (ObjectBox `zekra_store`), memory (`decay`, `recall`), models (`entities`, `enums`), vision (face detector + embedder + clustering + search + `ingest_pipeline`), `gemma_service`~~
 - ~~LiteRT export — Gemma 4 E2B + merged LoRA runs on Pixel 9 Pro GPU~~
+- ~~LiteRT deploy — Gemma 4 E4B IT base bundle on Pixel; demo defaults to base, fine-tuned E2B deferred behind it~~
+- ~~Gemma 4 native tool calling — intercept-and-parse `<|tool_call>...<tool_call|>` in `flutter/lib/agent/chat_flow.dart` (flutter_gemma 0.14.0 doesn't parse it). See [decisions.md 2026-04-29](docs/decisions.md#2026-04-29-gemma-4-it-tool-calling--parse-the-native-wire-format-ourselves)~~
+- ~~KV cache stability — `maxTokens` pinned at 4096 (matches export's `cache_length`); flutter_gemma's auto-trim handles overflow. Replaces the abandoned manual-reset machinery from earlier iterations~~
+- ~~Mapbox upgrade — switched from Geocoding v6 to Search Box API (`/suggest` → `/retrieve`) so POI / business / landmark queries resolve ("Centre Bell" works)~~
 - ~~Embedding model upgrade — InsightFace `buffalo_sc` → `buffalo_l` (top-1 70% → 73%)~~
 
 ## Phase 4: Fine-tuning Gemma 4
@@ -52,10 +56,10 @@
 - [x] Implement `get_help` 3-step protocol: `HelpProtocolState` Dart class (presence → reflect → caregiver), backend Python equivalent; reset on new conversation
 - [x] Wire `get_memories(person_name)` fuzzy-match in dispatch (Dart + Python: `CONTAINS` pass, then per-token fallback)
 - [x] Wire `create_reminder(trigger_at: natural_language)` via `chrono_dart` package; backend uses `dateparser`
-- [x] Inject `Now:` + `Location:` blocks into system prompt builder; runtime fills from clock + place inference
+- [x] Inject `Now:` block + patient identity (preferredName, description, homeAddress) into system prompt builder. **Location moved out of the prompt into the `where_am_i` tool** — data flows through tools, not through prompt
 - [x] Add `Place` ObjectBox entity (label, coords, radius, optional wifi_ssid); caregiver-onboarded
 - [x] Caregiver onboarding flow: "Mark current location" via `Geolocator` (+ `network_info_plus` on Android) — `PlacesScreen` reachable from CaregiverShell AppBar; one button captures GPS + (Android-only) SSID, caregiver names it
-- [x] Location inference at chat-turn start: Wi-Fi-first (Android) → GPS fallback → fills `Location:` line, defaults to `unknown` ([flutter/lib/services/location_service.dart](flutter/lib/services/location_service.dart))
+- [x] `where_am_i` tool — chat-turn refresh: Wi-Fi-first (Android) → GPS fallback → matches saved Place by SSID or haversine radius → returns `STEP=at_known_place\nplace: <label>` or `STEP=unknown` ([flutter/lib/services/location_service.dart](flutter/lib/services/location_service.dart) + [flutter/lib/agent/tools.dart](flutter/lib/agent/tools.dart))
 - [x] Add `caregiverPhone` field to `PatientProfileEntity`; `get_help` step 3 returns it verbatim. **Run `dart run build_runner build` after pulling Step 1+2 to regenerate `objectbox.g.dart` + `objectbox-model.json` for the new `caregiverPhone` field and `PlaceEntity`.**
 - [ ] Update KG / ObjectBox: ensure caregiver designation is queryable (which family member is primary caregiver per patient) — folded into Phase 7 atomic-relationship work (`relationType = 'caregiver'`)
 
@@ -88,17 +92,20 @@
 ## Phase 7: Caregiver UI (in `CaregiverShell`)
 > All CRUD via `flutter/lib/data/zekra_store.dart` → ObjectBox. Naming: [docs/domain-model.md](docs/domain-model.md).
 - [ ] People tab — add/edit/delete persons, attach reference photos (encourage multiple angles for face verification robustness), set relationships (sister, doctor, neighbor)
-- [ ] Memories tab — author nostalgic souvenirs tied to people, optional photos
-- [ ] Reminders tab — create freeform todos or event/medication-linked reminders
-- [ ] Events tab — schedule events, link reminders
-- [ ] Meds tab — manage MedSchedules (dose times, dates), view MedLog (taken/pending/missed)
-- [ ] Activity dashboard — patient app usage, recent recognitions, adherence summary
+- [x] Memories tab — author nostalgic souvenirs tied to people (multi-person tagging via `FilterChip` set in [`memories_screen.dart`](flutter/lib/ui/caregiver/memories_screen.dart))
+   - [ ] Optional photo attachment per memory — currently text-only; photos still come from `PersonEntity` reference photos via face match
+- [x] Reminders tab — create freeform todos or event/medication-linked reminders ([`reminders_screen.dart`](flutter/lib/ui/caregiver/reminders_screen.dart)); save schedules a local notification, edit cancels-and-reschedules, done/delete cancels
+- [ ] Events tab — schedule events, link reminders. **Deferred to Phase 9 Google Calendar sync** — primary Event source will be calendar import, not manual creation. Reminders form supports `FOR_EVENT` linking when an Event already exists
+- [x] Meds tab — manage MedSchedules (medication, dosage, dose times, active toggle), view MedLog (taken/expected/missed for last 7 days) ([`meds_screen.dart`](flutter/lib/ui/caregiver/meds_screen.dart)); save routes through `MedScheduleMaterializer` so 14 days of dose reminders are spawned + scheduled, edit re-materializes via `cancelAndDeleteFor`
+- [x] Activity dashboard v1 — interleaved feed of med doses logged, reminders completed, and memories added in the last 7 days ([`activity_screen.dart`](flutter/lib/ui/caregiver/activity_screen.dart))
+   - [ ] Activity v2: patient app usage telemetry (open count, time-in-app) — not modeled today
+   - [ ] Activity v2: recent face recognitions from "Who's with me?" — needs `RecognitionEvent` entity logged from the identify flow
 - [ ] Manage Photos UX — cluster upload validation modal before submitting unlabeled clusters
 
 ### Places tab
 > Caregiver-managed `PlaceEntity` rows feed [LocationService] which writes the chat-turn `Location:` system-prompt block. Two add paths so the caregiver can capture spots they're standing at *and* spots they aren't.
 - [x] "Mark current location" — captures GPS + Android-only Wi-Fi SSID
-- [x] "Add by address" — Mapbox forward-geocoding autocomplete + static-map confirmation thumbnail; tap-through to platform Maps app for visual verification before save. Token via `--dart-define=MAPBOX_PUBLIC_TOKEN=...`. See [decisions.md 2026-04-28](docs/decisions.md#2026-04-28-mapbox-over-nominatimgoogle-for-caregiver-address-picking)
+- [x] "Add by address" — Mapbox **Search Box** autocomplete (`/suggest` → `/retrieve` with session_token billing) + static-map confirmation thumbnail; tap-through to platform Maps app for visual verification before save. POI/business search supported (Geocoding v6 was address-only). Token via `--dart-define=MAPBOX_PUBLIC_TOKEN=...`. See [decisions.md 2026-04-28](docs/decisions.md#2026-04-28-mapbox-over-nominatimgoogle-for-caregiver-address-picking)
 - [ ] Place picker on Event / Reminder / Memory creation flows — surface saved Places as a dropdown so caregivers can attach a known spot rather than re-typing addresses (separate slice — `Event`/`Reminder`/`Memory` schemas need a nullable `placeUid` first)
 - [ ] Tap-to-pick map fallback — for places without a known address (a relative's house in a rural area). Likely `flutter_map` over the existing static-thumbnail flow, only if v1 surfaces real demand
 

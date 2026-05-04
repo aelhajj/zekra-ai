@@ -1,6 +1,17 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import 'notification_service.dart';
+
+/// Singleton materializer wired to the global [NotificationService] and the
+/// store from [zekraStoreProvider]. The caregiver Meds screen + the
+/// app-resume topup in `ZekraShell` both read through this so they share one
+/// instance instead of building it per tap.
+final medScheduleMaterializerProvider = Provider<MedScheduleMaterializer>((ref) {
+  final store = ref.watch(zekraStoreProvider);
+  return MedScheduleMaterializer(store, NotificationService.instance);
+});
 
 /// Generates and schedules per-dose reminders for a [MedScheduleEntity] over
 /// a rolling horizon. Idempotent — running it twice with the same `now` is a
