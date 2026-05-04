@@ -10,6 +10,7 @@ import '../../data/patient_profile_repository.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../services/location_service.dart';
+import '../../services/speech_service.dart';
 import '../../vision/face_search.dart';
 import '../shared/theme.dart';
 
@@ -33,8 +34,10 @@ class _ChatTabState extends State<ChatTab> {
   final _controller = TextEditingController();
   final _scrollController = ScrollController();
   final _picker = ImagePicker();
+  final _speech = SpeechService();
   final _messages = <_DisplayMessage>[];
   bool _sending = false;
+  bool _listening = false;
 
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
@@ -135,6 +138,40 @@ class _ChatTabState extends State<ChatTab> {
     await _send();
   }
 
+  /// Mic button — push-to-talk dictation into the text field. The patient
+  /// still taps Send to commit, so a mis-recognition is correctable. Voice
+  /// output (TTS) is Phase 10 / Chirp 3 territory; this is input only.
+  Future<void> _onMicTap() async {
+    if (_sending) return;
+    if (_listening) {
+      await _speech.stop();
+      return;
+    }
+    setState(() => _listening = true);
+    await _speech.start(
+      onPartial: (partial) {
+        _controller.value = TextEditingValue(
+          text: partial,
+          selection: TextSelection.collapsed(offset: partial.length),
+        );
+      },
+      onFinal: (finalText) {
+        _controller.value = TextEditingValue(
+          text: finalText,
+          selection: TextSelection.collapsed(offset: finalText.length),
+        );
+        if (mounted) setState(() => _listening = false);
+      },
+      onError: (message) {
+        if (!mounted) return;
+        setState(() => _listening = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message), duration: const Duration(seconds: 3)),
+        );
+      },
+    );
+  }
+
   /// Camera + face-search callback the `whos_with_me` tool dispatches.
   /// Returns an [IdentificationOutcome] for the agent's tool dispatcher;
   /// the model produces the prose reply from the resulting STEP marker.
@@ -186,6 +223,7 @@ class _ChatTabState extends State<ChatTab> {
 
   @override
   void dispose() {
+    _speech.cancel();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -225,8 +263,10 @@ class _ChatTabState extends State<ChatTab> {
           _ChatInputBar(
             controller: _controller,
             sending: _sending,
+            listening: _listening,
             onSend: _send,
             onCameraTap: _onCameraTap,
+            onMicTap: _onMicTap,
           ),
         ],
       ),
@@ -237,14 +277,18 @@ class _ChatTabState extends State<ChatTab> {
 class _ChatInputBar extends StatelessWidget {
   final TextEditingController controller;
   final bool sending;
+  final bool listening;
   final Future<void> Function() onSend;
   final Future<void> Function() onCameraTap;
+  final Future<void> Function() onMicTap;
 
   const _ChatInputBar({
     required this.controller,
     required this.sending,
+    required this.listening,
     required this.onSend,
     required this.onCameraTap,
+    required this.onMicTap,
   });
 
   @override
@@ -274,17 +318,15 @@ class _ChatInputBar extends StatelessWidget {
             ),
           ),
           Semantics(
-            label: 'Voice input',
+            label: listening ? 'Stop voice input' : 'Voice input',
+            button: true,
             child: IconButton(
-              onPressed: () {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Voice input will be available soon'),
-                    duration: Duration(seconds: 3),
-                  ),
-                );
-              },
-              icon: Icon(Icons.mic, size: 28, color: colors.primary),
+              onPressed: sending ? null : onMicTap,
+              icon: Icon(
+                listening ? Icons.mic : Icons.mic_none,
+                size: 28,
+                color: listening ? colors.error : colors.primary,
+              ),
             ),
           ),
           const SizedBox(width: 4),

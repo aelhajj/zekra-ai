@@ -188,6 +188,15 @@
 - Real-time push via Google's `watch` endpoint — polling is fine
 - Multiple caregivers syncing into one patient profile
 
+## Phase 9.5: Voice input (patient chat)
+> Push-to-talk dictation into the existing chat. Platform STT (`speech_to_text`), not Gemma — `flutter_gemma` doesn't expose audio tokens, and on-device `SpeechRecognizer` / iOS `Speech` is faster and locale-aware. English-only to start; Send tap still required so mis-recognitions are correctable.
+- [x] `flutter/lib/services/speech_service.dart` — push-to-talk wrapper with partial + final callbacks, lazy init, `pauseFor` auto-stop
+- [x] Wire mic button in `chat_tab.dart` — swap snackbar for `_onMicTap`, red mic icon while listening, disabled while `_sending`
+- [x] iOS `Info.plist` — `NSMicrophoneUsageDescription` + `NSSpeechRecognitionUsageDescription`
+- [ ] On-device test on Pixel — verify mic perm prompt fires, partials stream, `pauseFor` auto-stops
+- [ ] Arabic locale — add a locale picker (caregiver setting) once English flow is validated
+- [ ] Stretch: hands-free / wake-word — keeps mic open across turns. Battery + privacy review needed; defer alongside Phase 10
+
 ## Phase 10: Voice output — Chirp 3 TTS (stretch)
 > Narratives in a caregiver's cloned voice. Familiar voices work even in advanced dementia.
 - [ ] Request Chirp 3 Instant Custom Voice allow-list access (Google Cloud)
