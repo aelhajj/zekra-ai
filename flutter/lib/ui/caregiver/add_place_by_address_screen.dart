@@ -38,10 +38,11 @@ class _AddPlaceByAddressScreenState
 
   Timer? _debounce;
   bool _searching = false;
+  bool _resolving = false;
   bool _saving = false;
   String? _searchError;
   List<MapboxSuggestion> _suggestions = const [];
-  MapboxSuggestion? _selected;
+  MapboxResolvedPlace? _selected;
 
   @override
   void initState() {
@@ -102,15 +103,36 @@ class _AddPlaceByAddressScreenState
     }
   }
 
-  void _selectSuggestion(MapboxSuggestion suggestion) {
+  Future<void> _selectSuggestion(MapboxSuggestion suggestion) async {
     setState(() {
-      _selected = suggestion;
-      // Pre-fill the label with the short name; caregiver can rename it to
-      // something patient-friendly like "Home" or "Dr. Samir".
-      if (_labelController.text.isEmpty) {
-        _labelController.text = suggestion.name;
-      }
+      _resolving = true;
+      _searchError = null;
     });
+    try {
+      final resolved = await _geocoder.retrieve(suggestion.mapboxId);
+      if (!mounted) return;
+      setState(() {
+        _selected = resolved;
+        _resolving = false;
+        // Pre-fill the label with the short name; caregiver can rename it to
+        // something patient-friendly like "Home" or "Dr. Samir".
+        if (_labelController.text.isEmpty) {
+          _labelController.text = resolved.name;
+        }
+      });
+    } on MapboxConfigException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _resolving = false;
+        _searchError = e.message;
+      });
+    } on MapboxRequestException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _resolving = false;
+        _searchError = e.message;
+      });
+    }
   }
 
   Future<void> _openInMapsApp() async {
@@ -148,6 +170,10 @@ class _AddPlaceByAddressScreenState
       latitude: selected.latitude,
       longitude: selected.longitude,
     ));
+    // Mapbox bills suggest+retrieve as one session keyed by `session_token`.
+    // Rotate after a successful save so the next caregiver search opens a
+    // fresh billable session per Mapbox's pricing model.
+    _geocoder.newSession();
     if (!mounted) return;
     Navigator.of(context).pop(true);
   }
@@ -202,6 +228,9 @@ class _AddPlaceByAddressScreenState
   Widget _buildBody() {
     final selected = _selected;
     if (selected != null) return _buildSelectedView(selected);
+    if (_resolving) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (_suggestions.isEmpty) return _buildEmptyHint();
     return ListView.separated(
       itemCount: _suggestions.length,
@@ -209,7 +238,7 @@ class _AddPlaceByAddressScreenState
       itemBuilder: (_, i) {
         final suggestion = _suggestions[i];
         return ListTile(
-          leading: const Icon(Icons.place_outlined),
+          leading: Icon(_iconForFeatureType(suggestion.featureType)),
           title: Text(suggestion.name),
           subtitle: suggestion.fullAddress != suggestion.name
               ? Text(suggestion.fullAddress)
@@ -218,6 +247,22 @@ class _AddPlaceByAddressScreenState
         );
       },
     );
+  }
+
+  IconData _iconForFeatureType(String featureType) {
+    switch (featureType) {
+      case 'poi':
+        return Icons.business_outlined;
+      case 'address':
+      case 'street':
+        return Icons.signpost_outlined;
+      case 'place':
+      case 'locality':
+      case 'neighborhood':
+        return Icons.location_city_outlined;
+      default:
+        return Icons.place_outlined;
+    }
   }
 
   Widget _buildEmptyHint() {
@@ -233,7 +278,7 @@ class _AddPlaceByAddressScreenState
     );
   }
 
-  Widget _buildSelectedView(MapboxSuggestion selected) {
+  Widget _buildSelectedView(MapboxResolvedPlace selected) {
     final imageUrl = _geocoder.staticMapImageUrl(
       latitude: selected.latitude,
       longitude: selected.longitude,

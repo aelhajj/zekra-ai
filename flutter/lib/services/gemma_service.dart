@@ -57,7 +57,7 @@ class GemmaService {
 
       _model = await FlutterGemma.getActiveModel(
         maxTokens: 4096,
-        preferredBackend: PreferredBackend.cpu,
+        preferredBackend: PreferredBackend.gpu,
       );
 
       _initialized = true;

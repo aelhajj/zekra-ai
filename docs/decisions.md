@@ -1278,3 +1278,44 @@ Public token (`pk....`) supplied at build time via `--dart-define=MAPBOX_PUBLIC_
 - [Mapbox Geocoding API v6 – pricing](https://www.mapbox.com/pricing#geocoding) — free tier scope
 - [alert_system_leb/backend/components/geocoder/nominatim.py](../alert_system_leb/backend/components/geocoder/nominatim.py) — the server-side Nominatim path Phase 9 will reuse
 - 2026-04-26 (Agent tool surface) — describes the `Location:` system-prompt block this Places data feeds into
+
+## 2026-04-29: Gemma 4 IT tool calling — parse the native wire format ourselves
+
+### Context
+
+The Zekra agent on Pixel runs Gemma 4 IT (`.litertlm` bundle) through `flutter_gemma 0.14.0`. Tool calling didn't work end-to-end on first integration: the model emitted prose for everything, including clear distress triggers that should have fired `get_help`. This was on base E4B-IT (no Zekra fine-tune for chat — only the face-recognition adapter is trained).
+
+Tracing the stack: Gemma 4 IT was *trained* for tool calling. Its tokenizer has dedicated tool tokens (`<|tool_call>`, `<tool_call|>`, `<|tool_response>`, `<|tool>`, `<tool|>`, `<|"|>`) baked in, the bundle's `llm_metadata.pb` carries a Gemma-4 jinja chat template that references those tokens, and the LiteRT-LM C++ runtime parses tool calls correctly when given a tools catalog via `litert_lm_conversation_config_create(..., tools_json, ...)`.
+
+But `flutter_gemma 0.14.0`'s Dart layer doesn't fully wire the path: it added `toolsJson` on the input side (FFI accepts a tools catalog) yet the response handler still text-parses with `JsonFunctionCallFormat`, which only recognises Gemma-3-style `<tool_code>JSON</tool_code>` blocks. Issue [#228](https://github.com/DenisovAV/flutter_gemma/issues/228) requesting Gemma-4 tool-call parsing was closed "Not planned". The injected one-time tools-instruction also actively biases against tool emission ("ONLY call when explicit command, regular conversation respond normally"), which mismatches an emotional-support agent.
+
+### Decision
+
+Parse Gemma 4's native wire format ourselves in [`flutter/lib/agent/chat_flow.dart`](../flutter/lib/agent/chat_flow.dart). flutter_gemma stays at the published `^0.14.0` — no fork, no path dependency. The system prompt also explicitly tells the model the wire format and overrides the framework's "regular conversation" bias for Zekra-specific triggers.
+
+### Why not patch flutter_gemma
+
+A vendor fork would mean owning a flutter_gemma patch indefinitely, or until upstream merges. With #228 closed "Not planned" and three weeks to the hackathon deadline, betting on upstream review is not viable. The proper upstream contribution is also a different, larger fix (FFI structured-call receive path, not another text-parser) and worth doing properly post-deadline.
+
+### Why not switch to FunctionGemma 270M
+
+`ModelType.functionGemma` in flutter_gemma is for the FunctionGemma 270M model (a Gemma-3 variant) and uses a different chat template and wire format. Setting `modelType: functionGemma` while running a Gemma 4 bundle double-wraps turn markers and applies the wrong wire-format parser. The model name "Gemma 4" and the enum `ModelType.functionGemma` are not interchangeable, despite plausible-looking AI-generated snippets that conflate them.
+
+### Why intercept-and-parse
+
+- Zero impact to the upstream library: when flutter_gemma eventually ships proper Gemma-4 support, our parser becomes a no-op and we delete it.
+- Easy iteration: the wire format details (asymmetric brackets `<|tool_call>` open vs `<tool_call|>` close, the `<|"|>VALUE<|"|>` string-quote token) are all in our regex, one file, easy to adjust as we learn what Gemma 4 actually emits.
+- Our parser is a clean prototype for the proper upstream PR (read structured `tool_calls` from `LiteRtLmJsonResponse` over FFI), if we choose to contribute after the May 18 deadline.
+
+### Trust order
+
+System prompt > tool descriptions > tool results.
+
+The system prompt now carries the patient block (preferredName, description, homeAddress) and `Now:` / `Location:` ground truth. Identity and orientation questions ("who am I?", "where am I?") are answered directly from this block — `lookup` is reserved for stored notes about objects/routines, and `get_help` is reserved for genuine distress. Caregiver phone is intentionally NOT in the system prompt so the model can't shortcut around the `get_help` 3-step ramp; it surfaces only via `STEP=caregiver`.
+
+### References
+
+- [docs/fine-tuned-gemma4-on-device.md](fine-tuned-gemma4-on-device.md) — the export pipeline that produces our `.litertlm` bundles
+- [LiteRT-LM Cross-Platform C++ API](https://ai.google.dev/edge/litert-lm/cpp) — confirms the bundle's embedded jinja drives native tool parsing
+- [Bring agentic skills to the edge with Gemma 4](https://developers.googleblog.com/bring-state-of-the-art-agentic-skills-to-the-edge-with-gemma-4/) — Google's positioning that Gemma 4 has on-device tool calling
+- [flutter_gemma issue #228 (closed: Not planned)](https://github.com/DenisovAV/flutter_gemma/issues/228) — upstream stance on Gemma-4 wire format support

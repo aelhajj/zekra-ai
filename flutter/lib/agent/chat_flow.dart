@@ -42,11 +42,17 @@ class ChatAgent {
   /// falls back to the verbal ramp.
   double? distanceFromHomeKm;
 
+  /// Patient's current location label (e.g. `Home`, `Doctor's Office`), or
+  /// `'unknown'` / null when no Place matched. Refreshed per-send from
+  /// `LocationService.inferLocation()`. Drives the `where_am_i` dispatcher.
+  String? currentLocation;
+
   ChatAgent({
     required this.store,
     required this.gemma,
     this.caregiverPhone = '',
     this.distanceFromHomeKm,
+    this.currentLocation,
     HelpProtocolState? helpState,
   }) : helpState = helpState ?? HelpProtocolState();
 
@@ -83,6 +89,7 @@ class ChatAgent {
           helpState: helpState,
           caregiverPhone: caregiverPhone,
           distanceFromHomeKm: distanceFromHomeKm,
+          currentLocation: currentLocation,
         );
         final sanitized = sanitizeToolResult(raw);
         next = await gemma.sendToolResponse(call.name, {'result': sanitized});

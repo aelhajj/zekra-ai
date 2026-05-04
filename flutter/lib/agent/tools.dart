@@ -128,6 +128,24 @@ List<Tool> buildZekraTools() => const [
     },
   ),
   Tool(
+    name: 'where_am_i',
+    description:
+        "Resolve the patient's current location. Call when the patient asks "
+        "'where am I', 'where are we', 'is this home', or otherwise wants to "
+        'know their current place. Do not call for object-location questions '
+        "('where are my keys') — use lookup for those.\n"
+        '\n'
+        'The result names a STEP — shape your reply accordingly:\n'
+        '- STEP=at_known_place: the patient is at a saved place (the `place:` '
+        'line names it). Tell them warmly where they are. If it is "Home", '
+        'reassure them that they are home.\n'
+        '- STEP=unknown: location signals are unavailable. Be honest — never '
+        'guess. Acknowledge the uncertainty, ask one gentle question to keep '
+        "them grounded ('can you tell me what you see around you?'), and only "
+        "escalate to get_help if the patient sounds distressed about it.",
+    parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
     name: 'get_help',
     description:
         "Surface caregiver contact and emotional support when the patient "
@@ -205,6 +223,7 @@ Future<String> dispatchTool(
   HelpProtocolState? helpState,
   String? caregiverPhone,
   double? distanceFromHomeKm,
+  String? currentLocation,
   DateTime? now,
 }) async {
   switch (name) {
@@ -218,6 +237,8 @@ Future<String> dispatchTool(
       return _checkMeds(store);
     case 'today_summary':
       return _todaySummary(store, now ?? DateTime.now());
+    case 'where_am_i':
+      return whereAmIStep(currentLocation);
     case 'get_help':
       return getHelpStep(
         helpState ?? HelpProtocolState(),
@@ -404,6 +425,19 @@ String _todaySummary(ZekraStore store, DateTime now) {
 /// tool.
 const mapHomeMinKm = 0.1;
 const mapHomeMaxKm = 1.5;
+
+/// Pure dispatcher for `where_am_i`. `currentLocation` is the live result of
+/// `LocationService.inferLocation()` — a saved `PlaceEntity.label` ("Home",
+/// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
+/// if the agent hasn't refreshed location yet).
+String whereAmIStep(String? currentLocation) {
+  if (currentLocation == null ||
+      currentLocation.isEmpty ||
+      currentLocation == 'unknown') {
+    return 'STEP=unknown';
+  }
+  return 'STEP=at_known_place\nplace: $currentLocation';
+}
 
 /// Pure protocol logic for `get_help`. Public so it can be unit-tested
 /// without spinning up a `ZekraStore`. Branches the response based on call

@@ -61,7 +61,6 @@ class _ChatTabState extends State<ChatTab> {
     if (gemmaService.hasSession) return;
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
-    final location = await _locationService.inferLocation();
     _agent.resetSession(caregiverPhone: caregiverPhone);
     final patientName = profile?.preferredName.isNotEmpty == true
         ? profile!.preferredName
@@ -69,7 +68,6 @@ class _ChatTabState extends State<ChatTab> {
     await gemmaService.startSession(
       systemInstruction: buildSystemPrompt(
         now: DateTime.now(),
-        location: location,
         patientName: patientName,
         patientDescription: profile?.description ?? '',
         homeAddress: profile?.homeAddress ?? '',
@@ -91,6 +89,10 @@ class _ChatTabState extends State<ChatTab> {
 
     try {
       await _ensureSession();
+      // Refresh the agent's location grounding before each turn — Wi-Fi
+      // SSID can flip mid-conversation, and `where_am_i` needs the live
+      // value rather than whatever was set at session start.
+      _agent.currentLocation = await _locationService.inferLocation();
       final reply = await _agent.send(text);
       setState(() {
         _messages.add(_DisplayMessage(role: 'assistant', text: reply));
