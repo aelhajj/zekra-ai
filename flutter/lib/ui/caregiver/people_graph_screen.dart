@@ -1,38 +1,35 @@
-// PROTOTYPE — Phase 7 People graph render check.
-//
-// Hardcoded fake family. No ObjectBox. The goal is to verify that
-// `graphview` renders composite spouse-pair nodes correctly with parent
-// edges anchored at the midpoint of the pair, before we wire the real
-// PersonEntity / RelationshipEntity store + traversal in.
-//
-// Discard this file when the real PeopleGraphScreen lands.
-
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:graphview/GraphView.dart';
+import 'package:uuid/uuid.dart';
 
-class PeopleGraphPrototypeScreen extends StatefulWidget {
-  const PeopleGraphPrototypeScreen({super.key});
+import '../../data/zekra_store.dart';
+import '../../models/entities.dart';
+import '../../models/relation_types.dart';
+import '../../vision/relations.dart';
+
+/// Caregiver-shell People tab. Loads `PersonEntity` + `RelationshipEntity`
+/// from `ZekraStore` into a `RelationGraphSnapshot`, collapses spouse pairs
+/// into composite render units, and lays the kinship subtree out via
+/// `graphview`'s Buchheim-Walker algorithm centered on SELF. Non-kin (doctor,
+/// friend, neighbor, caregiver) render in a separate Social cluster strip.
+///
+/// See docs/decisions.md § 2026-04-27 for the rendering algorithm and the
+/// MVP happy-path scope (no remarriage, no half/step distinctions).
+class PeopleGraphScreen extends ConsumerStatefulWidget {
+  const PeopleGraphScreen({super.key});
 
   @override
-  State<PeopleGraphPrototypeScreen> createState() =>
-      _PeopleGraphPrototypeScreenState();
+  ConsumerState<PeopleGraphScreen> createState() => _PeopleGraphScreenState();
 }
 
-class _PeopleGraphPrototypeScreenState
-    extends State<PeopleGraphPrototypeScreen> {
-  late final _Family family;
-  late final Graph graph;
-  late final BuchheimWalkerConfiguration config;
-  late final Map<String, _Unit> unitById;
+class _PeopleGraphScreenState extends ConsumerState<PeopleGraphScreen> {
+  late final BuchheimWalkerConfiguration _config;
 
   @override
   void initState() {
     super.initState();
-    family = _seedFamily();
-    final built = _buildGraph(family);
-    graph = built.graph;
-    unitById = built.unitById;
-    config = BuchheimWalkerConfiguration()
+    _config = BuchheimWalkerConfiguration()
       ..siblingSeparation = 32
       ..levelSeparation = 64
       ..subtreeSeparation = 48
@@ -41,92 +38,198 @@ class _PeopleGraphPrototypeScreenState
 
   @override
   Widget build(BuildContext context) {
-    final standalone = family.people.values
-        .where((p) => !family.isInTree(p.id) && !p.isSelf)
-        .toList();
+    final store = ref.watch(zekraStoreProvider);
+    final snapshot = store.relationGraphSnapshot();
+    final selfUid = snapshot.selfUid;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('People graph (prototype)')),
+      appBar: AppBar(title: const Text('People')),
       body: SafeArea(
         top: false,
-        child: Column(
-        children: [
-          Expanded(
-            child: InteractiveViewer(
-              constrained: false,
-              boundaryMargin: const EdgeInsets.all(400),
-              minScale: 0.3,
-              maxScale: 2.5,
-              child: Padding(
-                padding: const EdgeInsets.all(48),
-                child: GraphView(
-                  graph: graph,
-                  algorithm: BuchheimWalkerAlgorithm(
-                    config,
-                    TreeEdgeRenderer(config),
-                  ),
-                  builder: (node) {
-                    final unit = unitById[node.key!.value as String]!;
-                    return _UnitWidget(
-                      unit: unit,
-                      onTapPerson: _showPersonSheet,
-                    );
-                  },
-                ),
+        child: selfUid == null
+            ? const _NoSelfState()
+            : _GraphBody(
+                snapshot: snapshot,
+                config: _config,
+                onTapPerson: _showPersonSheet,
               ),
-            ),
-          ),
-          if (standalone.isNotEmpty)
-            _SocialCluster(
-              people: standalone,
-              onTapPerson: _showPersonSheet,
-            ),
-        ],
-        ),
       ),
     );
   }
 
-  void _showPersonSheet(_Person person) {
-    showDialog<void>(
+  Future<void> _showPersonSheet(PersonEntity person) async {
+    await showDialog<void>(
       context: context,
-      builder: (_) => _PersonDialog(person: person, family: family),
+      builder: (_) => _PersonSheet(person: person),
+    );
+    if (mounted) setState(() {}); // refresh after possible mutation
+  }
+}
+
+// ─── Empty / no-SELF state ───────────────────────────────────────────────────
+
+class _NoSelfState extends StatelessWidget {
+  const _NoSelfState();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.person_outline,
+              size: 64,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              "Patient profile isn't set up yet.",
+              style: theme.textTheme.titleMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Open the patient profile from the AppBar to finish onboarding.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
 
-// ─── Composite-node algorithm ────────────────────────────────────────────────
+// ─── Graph body ──────────────────────────────────────────────────────────────
+
+class _GraphBody extends StatelessWidget {
+  final RelationGraphSnapshot snapshot;
+  final BuchheimWalkerConfiguration config;
+  final void Function(PersonEntity) onTapPerson;
+
+  const _GraphBody({
+    required this.snapshot,
+    required this.config,
+    required this.onTapPerson,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final built = _buildGraph(snapshot);
+    final standalone = snapshot.peopleByUid.values
+        .where((p) => !built.unitByPersonUid.containsKey(p.uid) && !p.isSelf)
+        .toList();
+
+    return Column(
+      children: [
+        Expanded(
+          child: built.unitById.length <= 1 && standalone.isEmpty
+              ? _SoloSelfCard(
+                  self: snapshot.peopleByUid[snapshot.selfUid!]!,
+                  onTap: onTapPerson,
+                )
+              : InteractiveViewer(
+                  constrained: false,
+                  boundaryMargin: const EdgeInsets.all(400),
+                  minScale: 0.3,
+                  maxScale: 2.5,
+                  child: Padding(
+                    padding: const EdgeInsets.all(48),
+                    child: GraphView(
+                      graph: built.graph,
+                      algorithm: BuchheimWalkerAlgorithm(
+                        config,
+                        TreeEdgeRenderer(config),
+                      ),
+                      builder: (node) {
+                        final unit = built.unitById[node.key!.value as String]!;
+                        return _UnitWidget(
+                          unit: unit,
+                          snapshot: snapshot,
+                          onTapPerson: onTapPerson,
+                        );
+                      },
+                    ),
+                  ),
+                ),
+        ),
+        if (standalone.isNotEmpty)
+          _SocialCluster(
+            people: standalone,
+            snapshot: snapshot,
+            onTapPerson: onTapPerson,
+          ),
+      ],
+    );
+  }
+}
+
+// ─── Composite-node pre-pass ─────────────────────────────────────────────────
 //
-// Walk spouse edges → group people into _Unit (singleton or pair).
-// For every parent edge, find the unit containing the parent and the unit
-// containing the child; emit one graphview edge per (parent_unit, child_unit)
-// pair, dedup'd. Children render below the composite midpoint automatically
-// because the layout engine measures the rendered widget's actual width.
+// Spouse edges are an undirected lateral relation that breaks Buchheim-Walker's
+// strict tree assumption. Pre-pass collapses each married pair into one render
+// unit so the layout sees a clean tree of units. See docs/decisions.md
+// § 2026-04-27 § Rendering.
 
 class _BuiltGraph {
   final Graph graph;
   final Map<String, _Unit> unitById;
-  _BuiltGraph(this.graph, this.unitById);
+  final Map<String, _Unit> unitByPersonUid;
+  _BuiltGraph(this.graph, this.unitById, this.unitByPersonUid);
 }
 
-_BuiltGraph _buildGraph(_Family family) {
-  final unitOfPerson = <String, _Unit>{};
+_BuiltGraph _buildGraph(RelationGraphSnapshot snapshot) {
+  final unitByPersonUid = <String, _Unit>{};
   final unitById = <String, _Unit>{};
 
-  for (final spouse in family.spouseEdges) {
-    final a = family.people[spouse.a]!;
-    final b = family.people[spouse.b]!;
+  // Index spouse edges. MVP happy-path: each person has at most one spouse
+  // (debug-asserted in `ZekraStore.writeRelationship`).
+  final spousePairs = <String, String>{};
+  for (final edge in snapshot.relationships) {
+    if (edge.relationType != RelationType.spouse) continue;
+    final fromUid = edge.fromPerson.target?.uid;
+    final toUid = edge.toPerson.target?.uid;
+    if (fromUid == null || toUid == null) continue;
+    spousePairs[fromUid] = toUid;
+  }
+
+  // Build couple units first so we don't double-add either partner.
+  for (final entry in spousePairs.entries) {
+    if (unitByPersonUid.containsKey(entry.key)) continue;
+    final a = snapshot.peopleByUid[entry.key];
+    final b = snapshot.peopleByUid[entry.value];
+    if (a == null || b == null) continue;
     final unit = _Unit.couple(a, b);
-    unitOfPerson[a.id] = unit;
-    unitOfPerson[b.id] = unit;
+    unitByPersonUid[a.uid] = unit;
+    unitByPersonUid[b.uid] = unit;
     unitById[unit.id] = unit;
   }
 
-  for (final person in family.people.values) {
-    if (unitOfPerson.containsKey(person.id)) continue;
-    if (!family.isInTree(person.id)) continue;
+  // Singleton units for everyone in the kinship tree (parent edge or SELF)
+  // who isn't already in a couple unit.
+  bool isInKinTree(PersonEntity p) {
+    if (p.isSelf) return true;
+    if (unitByPersonUid.containsKey(p.uid)) return true;
+    for (final edge in snapshot.relationships) {
+      if (edge.relationType != RelationType.parent) continue;
+      final fromUid = edge.fromPerson.target?.uid;
+      final toUid = edge.toPerson.target?.uid;
+      if (fromUid == p.uid || toUid == p.uid) return true;
+    }
+    return false;
+  }
+
+  for (final person in snapshot.peopleByUid.values) {
+    if (unitByPersonUid.containsKey(person.uid)) continue;
+    if (!isInKinTree(person)) continue;
     final unit = _Unit.single(person);
-    unitOfPerson[person.id] = unit;
+    unitByPersonUid[person.uid] = unit;
     unitById[unit.id] = unit;
   }
 
@@ -135,10 +238,16 @@ _BuiltGraph _buildGraph(_Family family) {
     graph.addNode(Node.Id(unit.id));
   }
 
+  // Parent edges: collapse to unit-to-unit edges, deduped (a child of two
+  // parents in one couple unit produces one edge from the unit to the child).
   final emitted = <String>{};
-  for (final edge in family.parentEdges) {
-    final parentUnit = unitOfPerson[edge.parent];
-    final childUnit = unitOfPerson[edge.child];
+  for (final edge in snapshot.relationships) {
+    if (edge.relationType != RelationType.parent) continue;
+    final parentUid = edge.fromPerson.target?.uid;
+    final childUid = edge.toPerson.target?.uid;
+    if (parentUid == null || childUid == null) continue;
+    final parentUnit = unitByPersonUid[parentUid];
+    final childUnit = unitByPersonUid[childUid];
     if (parentUnit == null || childUnit == null) continue;
     final key = '${parentUnit.id}->${childUnit.id}';
     if (emitted.contains(key)) continue;
@@ -146,62 +255,85 @@ _BuiltGraph _buildGraph(_Family family) {
     graph.addEdge(Node.Id(parentUnit.id), Node.Id(childUnit.id));
   }
 
-  return _BuiltGraph(graph, unitById);
+  return _BuiltGraph(graph, unitById, unitByPersonUid);
 }
-
-// ─── Unit + widget ───────────────────────────────────────────────────────────
 
 class _Unit {
   final String id;
-  final _Person primary;
-  final _Person? spouse;
+  final PersonEntity primary;
+  final PersonEntity? spouse;
 
   _Unit.single(this.primary)
       : spouse = null,
-        id = 'person:${primary.id}';
+        id = 'person:${primary.uid}';
 
-  _Unit.couple(this.primary, _Person spouseOf)
+  _Unit.couple(this.primary, PersonEntity spouseOf)
       : spouse = spouseOf,
-        // Order ids so couple(A, B) and couple(B, A) collapse to one unit.
-        id = 'couple:${[primary.id, spouseOf.id]..sort()}'.replaceAll(
+        // Order uids so couple(A, B) and couple(B, A) collapse to one unit.
+        id = 'couple:${[primary.uid, spouseOf.uid]..sort()}'.replaceAll(
           RegExp(r'[\[\]\s]'),
           '',
         );
 }
 
+// ─── Render widgets ──────────────────────────────────────────────────────────
+
 class _UnitWidget extends StatelessWidget {
   final _Unit unit;
-  final void Function(_Person) onTapPerson;
+  final RelationGraphSnapshot snapshot;
+  final void Function(PersonEntity) onTapPerson;
 
-  const _UnitWidget({required this.unit, required this.onTapPerson});
+  const _UnitWidget({
+    required this.unit,
+    required this.snapshot,
+    required this.onTapPerson,
+  });
 
   @override
   Widget build(BuildContext context) {
     if (unit.spouse == null) {
-      return _PersonCard(person: unit.primary, onTap: () => onTapPerson(unit.primary));
+      return _PersonCard(
+        person: unit.primary,
+        snapshot: snapshot,
+        onTap: () => onTapPerson(unit.primary),
+      );
     }
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        _PersonCard(person: unit.primary, onTap: () => onTapPerson(unit.primary)),
+        _PersonCard(
+          person: unit.primary,
+          snapshot: snapshot,
+          onTap: () => onTapPerson(unit.primary),
+        ),
         const _SpouseConnector(),
-        _PersonCard(person: unit.spouse!, onTap: () => onTapPerson(unit.spouse!)),
+        _PersonCard(
+          person: unit.spouse!,
+          snapshot: snapshot,
+          onTap: () => onTapPerson(unit.spouse!),
+        ),
       ],
     );
   }
 }
 
 class _PersonCard extends StatelessWidget {
-  final _Person person;
+  final PersonEntity person;
+  final RelationGraphSnapshot snapshot;
   final VoidCallback onTap;
 
-  const _PersonCard({required this.person, required this.onTap});
+  const _PersonCard({
+    required this.person,
+    required this.snapshot,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isSelf = person.isSelf;
+    final relation = describeRelationToSelf(person.uid, snapshot);
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -225,7 +357,7 @@ class _PersonCard extends StatelessWidget {
             CircleAvatar(
               radius: 18,
               backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              child: Text(person.initials, style: theme.textTheme.bodyMedium),
+              child: Text(_initials(person.name), style: theme.textTheme.bodyMedium),
             ),
             const SizedBox(height: 4),
             Text(
@@ -236,7 +368,7 @@ class _PersonCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
             Text(
-              isSelf ? 'You' : person.relation,
+              isSelf ? 'You' : relation,
               style: theme.textTheme.labelSmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -263,10 +395,7 @@ class _SpouseConnector extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          Container(
-            height: 2,
-            color: theme.colorScheme.outline,
-          ),
+          Container(height: 2, color: theme.colorScheme.outline),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             color: theme.scaffoldBackgroundColor,
@@ -282,11 +411,78 @@ class _SpouseConnector extends StatelessWidget {
   }
 }
 
-class _SocialCluster extends StatelessWidget {
-  final List<_Person> people;
-  final void Function(_Person) onTapPerson;
+class _SoloSelfCard extends StatelessWidget {
+  final PersonEntity self;
+  final void Function(PersonEntity) onTap;
 
-  const _SocialCluster({required this.people, required this.onTapPerson});
+  const _SoloSelfCard({required this.self, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            GestureDetector(
+              onTap: () => onTap(self),
+              child: Container(
+                width: 140,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: theme.colorScheme.primary, width: 2),
+                ),
+                child: Column(
+                  children: [
+                    CircleAvatar(
+                      radius: 28,
+                      backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                      child: Text(
+                        _initials(self.name),
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(self.name, style: theme.textTheme.titleSmall),
+                    Text(
+                      'You',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.onPrimaryContainer,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              "Tap your card to add your first relative.",
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SocialCluster extends StatelessWidget {
+  final List<PersonEntity> people;
+  final RelationGraphSnapshot snapshot;
+  final void Function(PersonEntity) onTapPerson;
+
+  const _SocialCluster({
+    required this.people,
+    required this.snapshot,
+    required this.onTapPerson,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -310,6 +506,7 @@ class _SocialCluster extends StatelessWidget {
               separatorBuilder: (_, _) => const SizedBox(width: 12),
               itemBuilder: (_, i) => _PersonCard(
                 person: people[i],
+                snapshot: snapshot,
                 onTap: () => onTapPerson(people[i]),
               ),
             ),
@@ -320,141 +517,412 @@ class _SocialCluster extends StatelessWidget {
   }
 }
 
-class _PersonDialog extends StatelessWidget {
-  final _Person person;
-  final _Family family;
+String _initials(String name) {
+  final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty);
+  if (parts.isEmpty) return '?';
+  return parts.take(2).map((p) => p[0].toUpperCase()).join();
+}
 
-  const _PersonDialog({required this.person, required this.family});
+// ─── PersonSheet (tap-to-edit) ───────────────────────────────────────────────
+
+class _PersonSheet extends ConsumerWidget {
+  final PersonEntity person;
+
+  const _PersonSheet({required this.person});
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final relations = family.atomicRelationsOf(person.id).toList();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final store = ref.watch(zekraStoreProvider);
+    final snapshot = store.relationGraphSnapshot();
+    final relation = describeRelationToSelf(person.uid, snapshot);
+    final atomicEdges = _atomicEdgeLabels(person, snapshot);
 
     return AlertDialog(
       title: Text(person.name),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            person.isSelf ? 'Patient' : person.relation,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              person.isSelf ? 'You (the patient)' : relation,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
             ),
-          ),
-          const SizedBox(height: 16),
-          Text('Atomic relations (debug)', style: theme.textTheme.titleSmall),
-          const SizedBox(height: 4),
-          if (relations.isEmpty)
-            Text('— none —', style: theme.textTheme.bodySmall)
-          else
-            ...relations.map(
-              (s) => Text('• $s', style: theme.textTheme.bodySmall),
-            ),
-        ],
+            if (atomicEdges.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(
+                'Relationships',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              ...atomicEdges.map(
+                (label) => Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text('• $label'),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
       actions: [
+        if (!person.isSelf)
+          TextButton(
+            onPressed: () => _confirmDelete(context, ref),
+            child: Text(
+              'Delete',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Close'),
         ),
-        FilledButton.tonal(
-          onPressed: () => Navigator.pop(context),
+        FilledButton(
+          onPressed: () async {
+            Navigator.pop(context);
+            await showDialog<void>(
+              context: context,
+              builder: (_) => _AddRelativeSheet(anchor: person),
+            );
+          },
           child: const Text('Add relative'),
         ),
       ],
     );
   }
+
+  List<String> _atomicEdgeLabels(PersonEntity person, RelationGraphSnapshot g) {
+    final labels = <String>[];
+    for (final edge in g.relationships) {
+      final fromUid = edge.fromPerson.target?.uid;
+      final toUid = edge.toPerson.target?.uid;
+      if (fromUid == null || toUid == null) continue;
+      if (fromUid != person.uid && toUid != person.uid) continue;
+
+      final type = edge.relationType;
+      if (type == RelationType.parent) {
+        if (fromUid == person.uid) {
+          labels.add('parent of ${g.peopleByUid[toUid]?.name ?? toUid}');
+        } else {
+          labels.add('child of ${g.peopleByUid[fromUid]?.name ?? fromUid}');
+        }
+      } else if (RelationType.symmetric.contains(type)) {
+        // Two stored rows for symmetric edges; only emit the outgoing one
+        // so the list doesn't show "spouse of X" twice.
+        if (fromUid != person.uid) continue;
+        labels.add('$type of ${g.peopleByUid[toUid]?.name ?? toUid}');
+      } else {
+        // Non-kin: outgoing direction (from SELF to person) — show the tag.
+        final otherUid = fromUid == person.uid ? toUid : fromUid;
+        labels.add('$type — ${g.peopleByUid[otherUid]?.name ?? otherUid}');
+      }
+    }
+    return labels;
+  }
+
+  Future<void> _confirmDelete(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove person?'),
+        content: Text(
+          'Remove ${person.name} from the People graph? Their memories and '
+          'photos stay; only the kinship/relationship edges are removed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    ref.read(zekraStoreProvider).deletePerson(person.uid);
+    if (context.mounted) Navigator.pop(context);
+  }
 }
 
-// ─── Hardcoded family (prototype) ────────────────────────────────────────────
+// ─── AddRelativeSheet ────────────────────────────────────────────────────────
+//
+// Step 1: pick a relation type (4 kin + 4 non-kin buttons).
+// Step 2: search & pick existing Person, or inline-create a new one.
+// Confirm: writes via [ZekraStore.writeRelationship] (transactional, dedup'd,
+// inverse-paired for symmetric types). The "Child" button writes
+// `parent(anchor, newPerson)` — UI label only; store call uses canonical
+// types.
 
-class _Person {
-  final String id;
-  final String name;
-  final String relation; // human label only, not used for traversal in v1
-  final bool isSelf;
-  _Person(this.id, this.name, this.relation, {this.isSelf = false});
-  String get initials => name.split(' ').take(2).map((p) => p[0]).join();
+class _AddRelativeSheet extends ConsumerStatefulWidget {
+  final PersonEntity anchor;
+  const _AddRelativeSheet({required this.anchor});
+
+  @override
+  ConsumerState<_AddRelativeSheet> createState() => _AddRelativeSheetState();
 }
 
-class _ParentEdge {
-  final String parent;
-  final String child;
-  _ParentEdge(this.parent, this.child);
+/// UI labels are role-from-anchor's-perspective; the canonical write direction
+/// is fixed regardless of which button the caregiver tapped.
+enum _RelativeRole { parent, spouse, child, sibling, doctor, friend, neighbor, caregiver }
+
+extension on _RelativeRole {
+  String get label => switch (this) {
+        _RelativeRole.parent => 'Parent',
+        _RelativeRole.spouse => 'Spouse',
+        _RelativeRole.child => 'Child',
+        _RelativeRole.sibling => 'Sibling',
+        _RelativeRole.doctor => 'Doctor',
+        _RelativeRole.friend => 'Friend',
+        _RelativeRole.neighbor => 'Neighbor',
+        _RelativeRole.caregiver => 'Caregiver',
+      };
+
+  IconData get icon => switch (this) {
+        _RelativeRole.parent => Icons.escalator_warning_outlined,
+        _RelativeRole.spouse => Icons.favorite_outline,
+        _RelativeRole.child => Icons.child_care_outlined,
+        _RelativeRole.sibling => Icons.people_outline,
+        _RelativeRole.doctor => Icons.medical_services_outlined,
+        _RelativeRole.friend => Icons.emoji_people_outlined,
+        _RelativeRole.neighbor => Icons.house_outlined,
+        _RelativeRole.caregiver => Icons.volunteer_activism_outlined,
+      };
 }
 
-class _SpouseEdge {
-  final String a;
-  final String b;
-  _SpouseEdge(this.a, this.b);
+class _AddRelativeSheetState extends ConsumerState<_AddRelativeSheet> {
+  _RelativeRole? _role;
+  final _searchController = TextEditingController();
+  final _newNameController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _newNameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_role == null) {
+      return AlertDialog(
+        title: Text('Add relative for ${widget.anchor.name}'),
+        content: SizedBox(
+          width: 360,
+          child: _RoleGrid(onPick: (r) => setState(() => _role = r)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+        ],
+      );
+    }
+    return _PickPersonDialog(
+      role: _role!,
+      anchor: widget.anchor,
+      searchController: _searchController,
+      newNameController: _newNameController,
+      onBack: () => setState(() => _role = null),
+      onSubmit: _submit,
+    );
+  }
+
+  Future<void> _submit({PersonEntity? existing, String? newName}) async {
+    final store = ref.read(zekraStoreProvider);
+    PersonEntity relative;
+    if (existing != null) {
+      relative = existing;
+    } else {
+      final name = (newName ?? '').trim();
+      if (name.isEmpty) return;
+      const uuid = Uuid();
+      relative = PersonEntity(
+        uid: 'p_${uuid.v4().substring(0, 12)}',
+        name: name,
+      );
+      store.putPerson(relative);
+    }
+
+    final (fromUid, toUid, type) = _canonicalize(widget.anchor, relative, _role!);
+    store.writeRelationship(fromUid, toUid, type);
+    if (mounted) Navigator.pop(context);
+  }
+
+  /// Translate a UI role chosen relative to [anchor] into the canonical
+  /// `(fromUid, toUid, RelationType)` tuple stored on disk.
+  (String fromUid, String toUid, String type) _canonicalize(
+    PersonEntity anchor,
+    PersonEntity relative,
+    _RelativeRole role,
+  ) {
+    switch (role) {
+      case _RelativeRole.parent:
+        return (relative.uid, anchor.uid, RelationType.parent);
+      case _RelativeRole.child:
+        return (anchor.uid, relative.uid, RelationType.parent);
+      case _RelativeRole.spouse:
+        return (anchor.uid, relative.uid, RelationType.spouse);
+      case _RelativeRole.sibling:
+        return (anchor.uid, relative.uid, RelationType.sibling);
+      case _RelativeRole.doctor:
+        return (anchor.uid, relative.uid, RelationType.doctor);
+      case _RelativeRole.friend:
+        return (anchor.uid, relative.uid, RelationType.friend);
+      case _RelativeRole.neighbor:
+        return (anchor.uid, relative.uid, RelationType.neighbor);
+      case _RelativeRole.caregiver:
+        return (anchor.uid, relative.uid, RelationType.caregiver);
+    }
+  }
 }
 
-class _Family {
-  final Map<String, _Person> people;
-  final List<_ParentEdge> parentEdges;
-  final List<_SpouseEdge> spouseEdges;
+class _RoleGrid extends StatelessWidget {
+  final void Function(_RelativeRole) onPick;
+  const _RoleGrid({required this.onPick});
 
-  _Family({
-    required this.people,
-    required this.parentEdges,
-    required this.spouseEdges,
+  @override
+  Widget build(BuildContext context) {
+    return GridView.count(
+      shrinkWrap: true,
+      crossAxisCount: 2,
+      mainAxisSpacing: 8,
+      crossAxisSpacing: 8,
+      childAspectRatio: 2.4,
+      children: [
+        for (final role in _RelativeRole.values)
+          OutlinedButton.icon(
+            onPressed: () => onPick(role),
+            icon: Icon(role.icon, size: 22),
+            label: Text(role.label),
+          ),
+      ],
+    );
+  }
+}
+
+class _PickPersonDialog extends ConsumerStatefulWidget {
+  final _RelativeRole role;
+  final PersonEntity anchor;
+  final TextEditingController searchController;
+  final TextEditingController newNameController;
+  final VoidCallback onBack;
+  final Future<void> Function({PersonEntity? existing, String? newName}) onSubmit;
+
+  const _PickPersonDialog({
+    required this.role,
+    required this.anchor,
+    required this.searchController,
+    required this.newNameController,
+    required this.onBack,
+    required this.onSubmit,
   });
 
-  // A person is "in the kinship tree" if they have any parent or spouse edge,
-  // OR they're SELF. Standalone non-kin (doctor) render in the Social cluster.
-  bool isInTree(String id) {
-    if (people[id]?.isSelf == true) return true;
-    final hasParent = parentEdges.any((e) => e.parent == id || e.child == id);
-    final hasSpouse = spouseEdges.any((e) => e.a == id || e.b == id);
-    return hasParent || hasSpouse;
-  }
-
-  Iterable<String> atomicRelationsOf(String id) sync* {
-    for (final e in parentEdges.where((e) => e.parent == id)) {
-      yield 'parent of ${people[e.child]?.name ?? e.child}';
-    }
-    for (final e in parentEdges.where((e) => e.child == id)) {
-      yield 'child of ${people[e.parent]?.name ?? e.parent}';
-    }
-    for (final e in spouseEdges) {
-      if (e.a == id) yield 'spouse of ${people[e.b]?.name ?? e.b}';
-      if (e.b == id) yield 'spouse of ${people[e.a]?.name ?? e.a}';
-    }
-  }
+  @override
+  ConsumerState<_PickPersonDialog> createState() => _PickPersonDialogState();
 }
 
-_Family _seedFamily() {
-  final people = <String, _Person>{
-    'self': _Person('self', 'Amina', 'Patient', isSelf: true),
-    'omar': _Person('omar', 'Omar', 'spouse'),
-    'sarah': _Person('sarah', 'Sarah', 'daughter'),
-    'mike': _Person('mike', 'Mike', 'son-in-law'),
-    'ahmad': _Person('ahmad', 'Ahmad', 'grandson'),
-    'layla': _Person('layla', 'Layla', 'granddaughter'),
-    'tariq': _Person('tariq', 'Tariq', 'son'),
-    'nour': _Person('nour', 'Nour', 'granddaughter'),
-    'doctor': _Person('doctor', 'Dr. Samir', 'doctor'),
-  };
-  final parentEdges = <_ParentEdge>[
-    _ParentEdge('self', 'sarah'),
-    _ParentEdge('omar', 'sarah'),
-    _ParentEdge('self', 'tariq'),
-    _ParentEdge('omar', 'tariq'),
-    _ParentEdge('sarah', 'ahmad'),
-    _ParentEdge('mike', 'ahmad'),
-    _ParentEdge('sarah', 'layla'),
-    _ParentEdge('mike', 'layla'),
-    _ParentEdge('tariq', 'nour'),
-  ];
-  final spouseEdges = <_SpouseEdge>[
-    _SpouseEdge('self', 'omar'),
-    _SpouseEdge('sarah', 'mike'),
-  ];
-  return _Family(
-    people: people,
-    parentEdges: parentEdges,
-    spouseEdges: spouseEdges,
-  );
+class _PickPersonDialogState extends ConsumerState<_PickPersonDialog> {
+  // 'existing' | 'new'
+  String _mode = 'existing';
+
+  @override
+  Widget build(BuildContext context) {
+    final store = ref.watch(zekraStoreProvider);
+    final query = widget.searchController.text.trim();
+    final matches = query.isEmpty
+        ? <PersonEntity>[]
+        : store
+            .findPeopleByName(query)
+            .where((p) => p.uid != widget.anchor.uid)
+            .toList();
+
+    return AlertDialog(
+      title: Text('${widget.role.label} for ${widget.anchor.name}'),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'existing', label: Text('Existing')),
+                ButtonSegment(value: 'new', label: Text('New person')),
+              ],
+              selected: {_mode},
+              onSelectionChanged: (s) => setState(() => _mode = s.first),
+            ),
+            const SizedBox(height: 12),
+            if (_mode == 'existing') ...[
+              TextField(
+                controller: widget.searchController,
+                decoration: const InputDecoration(
+                  labelText: 'Search by name',
+                  prefixIcon: Icon(Icons.search),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 8),
+              if (query.isEmpty)
+                const Text('Start typing to find a saved person.')
+              else if (matches.isEmpty)
+                Text(
+                  "No one named '$query' yet — try New person instead.",
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: matches.length,
+                    itemBuilder: (_, i) {
+                      final p = matches[i];
+                      return ListTile(
+                        title: Text(p.name),
+                        onTap: () => widget.onSubmit(existing: p),
+                      );
+                    },
+                  ),
+                ),
+            ] else ...[
+              TextField(
+                controller: widget.newNameController,
+                decoration: const InputDecoration(
+                  labelText: 'Name',
+                  hintText: 'e.g. Sarah',
+                ),
+                textCapitalization: TextCapitalization.words,
+                autofocus: true,
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: widget.onBack, child: const Text('Back')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        if (_mode == 'new')
+          FilledButton(
+            onPressed: () => widget.onSubmit(newName: widget.newNameController.text),
+            child: const Text('Add'),
+          ),
+      ],
+    );
+  }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -18,6 +19,8 @@ class DoseDueScreen extends ConsumerWidget {
     final store = ref.watch(zekraStoreProvider);
     final reminder = store.getReminderByUid(reminderUid);
 
+    final theme = Theme.of(context);
+
     if (reminder == null) {
       return Scaffold(
         body: SafeArea(
@@ -27,9 +30,9 @@ class DoseDueScreen extends ConsumerWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
+                  Text(
                     'Reminder not found',
-                    style: TextStyle(fontSize: 22),
+                    style: theme.textTheme.titleLarge,
                   ),
                   const SizedBox(height: 24),
                   FilledButton(
@@ -44,9 +47,11 @@ class DoseDueScreen extends ConsumerWidget {
       );
     }
 
-    final theme = Theme.of(context);
     final medication = reminder.title;
     final detail = reminder.content;
+    final semanticSummary = detail.isEmpty
+        ? 'Time to take $medication'
+        : 'Time to take $medication, $detail';
 
     return Scaffold(
       body: SafeArea(
@@ -56,37 +61,49 @@ class DoseDueScreen extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Spacer(),
-              Icon(
-                Icons.medical_services_outlined,
-                size: 96,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(height: 24),
-              Text(
-                'Time to take',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                medication,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.displaySmall,
-              ),
-              if (detail.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Text(
-                  detail,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium,
+              Semantics(
+                label: semanticSummary,
+                container: true,
+                child: Column(
+                  children: [
+                    Icon(
+                      Icons.medical_services_outlined,
+                      size: 96,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(height: 24),
+                    Text(
+                      'Time to take',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      medication,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.displaySmall,
+                    ),
+                    if (detail.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        detail,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ],
+                  ],
                 ),
-              ],
+              ),
               const Spacer(),
-              SizedBox(
-                height: 72,
-                child: FilledButton(
-                  onPressed: () => _markDone(context, store, reminder),
-                  child: const Text('Done', style: TextStyle(fontSize: 28)),
+              Semantics(
+                button: true,
+                label: 'Mark $medication as taken',
+                child: SizedBox(
+                  height: 72,
+                  child: FilledButton(
+                    onPressed: () => _markDone(context, store, reminder),
+                    child: const Text('Done', style: TextStyle(fontSize: 28)),
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
@@ -102,6 +119,7 @@ class DoseDueScreen extends ConsumerWidget {
     ZekraStore store,
     ReminderEntity reminder,
   ) {
+    HapticFeedback.lightImpact();
     store.markReminderDone(reminder.uid);
     final schedule = reminder.medSchedule.target;
     if (schedule != null) {

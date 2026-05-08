@@ -169,7 +169,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(3, 7901773283753293395),
     name: 'MedLogEntity',
-    lastPropertyId: const obx_int.IdUid(6, 94221055522359541),
+    lastPropertyId: const obx_int.IdUid(7, 7700000000000000007),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -211,6 +211,12 @@ final _entities = <obx_int.ModelEntity>[
         indexId: const obx_int.IdUid(8, 878731597607832413),
         relationField: 'medSchedule',
         relationTarget: 'MedScheduleEntity',
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(7, 7700000000000000007),
+        name: 'skipped',
+        type: 1,
+        flags: 0,
       ),
     ],
     relations: <obx_int.ModelRelation>[],
@@ -685,7 +691,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(11, 3859787099363582793),
     name: 'PatientProfileEntity',
-    lastPropertyId: const obx_int.IdUid(10, 3414204347778741906),
+    lastPropertyId: const obx_int.IdUid(11, 4517681800847500570),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -748,6 +754,12 @@ final _entities = <obx_int.ModelEntity>[
         type: 9,
         flags: 0,
       ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(11, 4517681800847500570),
+        name: 'caregiverName',
+        type: 9,
+        flags: 0,
+      ),
     ],
     relations: <obx_int.ModelRelation>[],
     backlinks: <obx_int.ModelBacklink>[],
@@ -755,7 +767,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(12, 1501282893923218788),
     name: 'SettingsEntity',
-    lastPropertyId: const obx_int.IdUid(6, 4940002572222217527),
+    lastPropertyId: const obx_int.IdUid(7, 7281944639205812847),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -791,6 +803,12 @@ final _entities = <obx_int.ModelEntity>[
       obx_int.ModelProperty(
         id: const obx_int.IdUid(6, 4940002572222217527),
         name: 'biometricEnabled',
+        type: 1,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(7, 7281944639205812847),
+        name: 'speakRepliesEnabled',
         type: 1,
         flags: 0,
       ),
@@ -1106,13 +1124,14 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final notesOffset = object.notes == null
             ? null
             : fbb.writeString(object.notes!);
-        fbb.startTable(7);
+        fbb.startTable(8);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, takenAtOffset);
         fbb.addOffset(3, confirmedByOffset);
         fbb.addOffset(4, notesOffset);
         fbb.addInt64(5, object.medSchedule.targetId);
+        fbb.addBool(6, object.skipped);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1131,11 +1150,18 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final notesParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGetNullable(buffer, rootOffset, 12);
+        final skippedParam = const fb.BoolReader().vTableGet(
+          buffer,
+          rootOffset,
+          16,
+          false,
+        );
         final object = MedLogEntity(
           uid: uidParam,
           takenAt: takenAtParam,
           confirmedBy: confirmedByParam,
           notes: notesParam,
+          skipped: skippedParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
         object.medSchedule.targetId = const fb.Int64Reader().vTableGet(
           buffer,
@@ -1756,7 +1782,8 @@ obx_int.ModelDefinition getObjectBoxModel() {
           object.emergencyContactRelationship,
         );
         final caregiverPhoneOffset = fbb.writeString(object.caregiverPhone);
-        fbb.startTable(11);
+        final caregiverNameOffset = fbb.writeString(object.caregiverName);
+        fbb.startTable(12);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, nameOffset);
         fbb.addOffset(2, preferredNameOffset);
@@ -1767,6 +1794,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(7, emergencyContactPhoneOffset);
         fbb.addOffset(8, emergencyContactRelationshipOffset);
         fbb.addOffset(9, caregiverPhoneOffset);
+        fbb.addOffset(10, caregiverNameOffset);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1800,6 +1828,9 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final caregiverPhoneParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 22, '');
+        final caregiverNameParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 24, '');
         final object = PatientProfileEntity(
           name: nameParam,
           preferredName: preferredNameParam,
@@ -1810,6 +1841,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
           emergencyContactPhone: emergencyContactPhoneParam,
           emergencyContactRelationship: emergencyContactRelationshipParam,
           caregiverPhone: caregiverPhoneParam,
+          caregiverName: caregiverNameParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
 
         return object;
@@ -1826,13 +1858,14 @@ obx_int.ModelDefinition getObjectBoxModel() {
       objectToFB: (SettingsEntity object, fb.Builder fbb) {
         final pinHashOffset = fbb.writeString(object.pinHash);
         final pinSaltOffset = fbb.writeString(object.pinSalt);
-        fbb.startTable(7);
+        fbb.startTable(8);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, pinHashOffset);
         fbb.addOffset(2, pinSaltOffset);
         fbb.addInt64(3, object.failedAttempts);
         fbb.addInt64(4, object.lockoutUntilMs);
         fbb.addBool(5, object.biometricEnabled);
+        fbb.addBool(6, object.speakRepliesEnabled);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1862,12 +1895,19 @@ obx_int.ModelDefinition getObjectBoxModel() {
           14,
           false,
         );
+        final speakRepliesEnabledParam = const fb.BoolReader().vTableGet(
+          buffer,
+          rootOffset,
+          16,
+          false,
+        );
         final object = SettingsEntity(
           pinHash: pinHashParam,
           pinSalt: pinSaltParam,
           failedAttempts: failedAttemptsParam,
           lockoutUntilMs: lockoutUntilMsParam,
           biometricEnabled: biometricEnabledParam,
+          speakRepliesEnabled: speakRepliesEnabledParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
 
         return object;
@@ -2085,6 +2125,11 @@ class MedLogEntity_ {
       obx.QueryRelationToOne<MedLogEntity, MedScheduleEntity>(
         _entities[2].properties[5],
       );
+
+  /// See [MedLogEntity.skipped].
+  static final skipped = obx.QueryBooleanProperty<MedLogEntity>(
+    _entities[2].properties[6],
+  );
 }
 
 /// [MedScheduleEntity] entity fields to define ObjectBox queries.
@@ -2479,6 +2524,11 @@ class PatientProfileEntity_ {
   static final caregiverPhone = obx.QueryStringProperty<PatientProfileEntity>(
     _entities[10].properties[9],
   );
+
+  /// See [PatientProfileEntity.caregiverName].
+  static final caregiverName = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[10],
+  );
 }
 
 /// [SettingsEntity] entity fields to define ObjectBox queries.
@@ -2511,6 +2561,11 @@ class SettingsEntity_ {
   /// See [SettingsEntity.biometricEnabled].
   static final biometricEnabled = obx.QueryBooleanProperty<SettingsEntity>(
     _entities[11].properties[5],
+  );
+
+  /// See [SettingsEntity.speakRepliesEnabled].
+  static final speakRepliesEnabled = obx.QueryBooleanProperty<SettingsEntity>(
+    _entities[11].properties[6],
   );
 }
 

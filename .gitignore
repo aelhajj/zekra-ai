@@ -239,3 +239,18 @@ package-lock.json
 models/
 !flutter/lib/models/
 merged_lora_faces/
+
+# ArcFace ONNX bundled into the APK at build time. Tracked out-of-band — too
+# large for git, populated locally via `adb pull /sdcard/Download/w600k_r50.onnx`
+# or any copy of the InsightFace buffalo_l weights. See pubspec.yaml `assets:`.
+flutter/assets/models/*.onnx
+
+# "Load sample family" reference photos — bundled into the local APK only.
+# Real photos are PII; the user drops their own JPEGs into each subfolder for
+# demo recordings on their own device. Folder structure stays in git via
+# the .gitkeep stubs.
+flutter/assets/seed_family/*/*.jpg
+flutter/assets/seed_family/*/*.jpeg
+flutter/assets/seed_family/*/*.png
+flutter/assets/seed_family/*/*.webp
+flutter/assets/seed_family/*/*.heic

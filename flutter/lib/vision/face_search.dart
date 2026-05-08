@@ -1,4 +1,5 @@
 import '../data/zekra_store.dart';
+import 'relations.dart';
 
 /// Cosine similarity thresholds (from docs/decisions.md guardrail 2).
 const confidenceHigh = 0.7;
@@ -45,6 +46,8 @@ List<FaceCandidate> searchByVector(
 
     final person = result.object.person.target;
     if (person == null) continue;
+    // Patient never matches herself in the "Who's with me?" flow.
+    if (person.isSelf) continue;
 
     candidates.add(FaceCandidate(
       personId: person.uid,
@@ -90,11 +93,16 @@ class CandidateContext {
   }
 }
 
-/// Fetch KG context (profile + memories) for each candidate.
+/// Fetch KG context (profile + memories) for each candidate. The
+/// `relationship` field on [CandidateContext] is a bare label
+/// ("daughter", "doctor") via [describeRelationToSelf] — the agent prompt
+/// composes the narrative; the patient UI wraps it via
+/// [composeNarrativeRelation] at render time.
 List<CandidateContext> getCandidateContext(
   ZekraStore store,
   List<FaceCandidate> candidates,
 ) {
+  final snapshot = store.relationGraphSnapshot();
   final results = <CandidateContext>[];
 
   for (final c in candidates) {
@@ -108,7 +116,7 @@ List<CandidateContext> getCandidateContext(
 
     results.add(CandidateContext(
       candidate: c,
-      relationship: person.relationship,
+      relationship: describeRelationToSelf(person.uid, snapshot),
       description: person.description ?? '',
       memories: memoryMaps,
     ));

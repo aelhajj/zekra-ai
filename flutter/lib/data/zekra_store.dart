@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entities.dart';
+import '../models/relation_types.dart';
 import '../objectbox.g.dart';
+import '../vision/relations.dart';
 
 /// Riverpod handle on the singleton [ZekraStore]. Override in `main()` after
 /// the ObjectBox `Store` is opened. Tests override with an in-memory store.
@@ -51,12 +53,41 @@ class ZekraStore {
 
   List<PersonEntity> listPeople() => personBox.getAll();
 
-  List<PersonEntity> findPeopleByName(String name) =>
-      personBox.query(PersonEntity_.name.contains(name, caseSensitive: false)).build().find();
+  /// Name search excluding the SELF row — the patient themselves never
+  /// surfaces in caregiver typeahead, agent fuzzy-match, or face-search hits.
+  List<PersonEntity> findPeopleByName(String name) => personBox
+      .query(PersonEntity_.name.contains(name, caseSensitive: false) &
+          PersonEntity_.isSelf.equals(false))
+      .build()
+      .find();
 
+  /// The singleton SELF Person (the patient). Created at onboarding by
+  /// [PatientProfileRepository.saveWithSelfPerson] and kept in sync with
+  /// [PatientProfileEntity] on caregiver-mode profile edits.
+  PersonEntity? selfPerson() =>
+      personBox.query(PersonEntity_.isSelf.equals(true)).build().findFirst();
+
+  /// Transactional cascade delete: scrubs every [RelationshipEntity] incident
+  /// to the row, then removes the Person. Refuses to delete the SELF row —
+  /// the patient is not deletable from the People graph.
   void deletePerson(String uid) {
-    final person = getPersonByUid(uid);
-    if (person != null) personBox.remove(person.obxId);
+    store.runInTransaction(TxMode.write, () {
+      final person = getPersonByUid(uid);
+      if (person == null) return;
+      if (person.isSelf) {
+        throw StateError('Cannot delete the SELF person');
+      }
+      final obxId = person.obxId;
+      final incidentEdges = relationshipBox
+          .query(RelationshipEntity_.fromPerson.equals(obxId) |
+              RelationshipEntity_.toPerson.equals(obxId))
+          .build()
+          .find();
+      for (final edge in incidentEdges) {
+        relationshipBox.remove(edge.obxId);
+      }
+      personBox.remove(obxId);
+    });
   }
 
   // ─── Photo ───────────────────────────────────────────────────────────────
@@ -213,7 +244,34 @@ class ZekraStore {
 
   // ─── MedLog ──────────────────────────────────────────────────────────────
 
-  int putMedLog(MedLogEntity log) => medLogBox.put(log);
+  /// Insert a dose log, deduping double-taps. If a log for the same
+  /// `medSchedule` was inserted within [_medLogDedupeWindow], the new write
+  /// is dropped and the existing row's id returned. Reason: AD patients
+  /// often re-tap the "Taken" button before the UI repaints, and the cost
+  /// of a duplicate log is silent overdose-risk in the adherence display.
+  /// The window only applies to *active* (non-skipped) confirmations — a
+  /// caregiver explicitly recording a skipped dose right after a taken one
+  /// should still go through.
+  int putMedLog(MedLogEntity log) {
+    if (!log.skipped) {
+      final scheduleId = log.medSchedule.targetId;
+      if (scheduleId != 0) {
+        final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
+        final recent = medLogBox
+            .query(
+              MedLogEntity_.medSchedule.equals(scheduleId) &
+                  MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()) &
+                  MedLogEntity_.skipped.equals(false),
+            )
+            .build()
+            .find();
+        if (recent.isNotEmpty) return recent.first.obxId;
+      }
+    }
+    return medLogBox.put(log);
+  }
+
+  static const Duration _medLogDedupeWindow = Duration(seconds: 60);
 
   /// Logs for a specific schedule, optionally filtered to today.
   List<MedLogEntity> logsForSchedule(String scheduleUid, {bool todayOnly = false}) {
@@ -224,6 +282,40 @@ class ZekraStore {
 
     final todayPrefix = DateTime.now().toIso8601String().substring(0, 10);
     return logs.where((l) => l.takenAt.startsWith(todayPrefix)).toList();
+  }
+
+  /// Today's dose times for [schedule] that are 6h+ past with no log
+  /// claiming them. Surfaces on the caregiver's "Unverified doses" panel —
+  /// the patient view stops showing these so AD patients aren't asked to
+  /// recall whether they took a pill hours ago. The same `[dose-30min,
+  /// dose+4h]` window used by the patient card defines "claimed" here.
+  List<DateTime> unverifiedDosesToday(MedScheduleEntity schedule) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final logs = logsForSchedule(schedule.uid, todayOnly: true);
+    final logTimes = logs
+        .map((l) => (DateTime.tryParse(l.takenAt), l))
+        .where((p) => p.$1 != null)
+        .toList();
+
+    final unverified = <DateTime>[];
+    for (final timeStr in schedule.times) {
+      final parts = timeStr.split(':');
+      if (parts.length != 2) continue;
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+      if (hour == null || minute == null) continue;
+      final dose = today.add(Duration(hours: hour, minutes: minute));
+      if (now.isBefore(dose.add(const Duration(hours: 6)))) continue;
+      final earliest = dose.subtract(const Duration(minutes: 30));
+      final latest = dose.add(const Duration(hours: 4));
+      final claimed = logTimes.any((p) {
+        final t = p.$1!;
+        return !t.isBefore(earliest) && !t.isAfter(latest);
+      });
+      if (!claimed) unverified.add(dose);
+    }
+    return unverified;
   }
 
   /// Med doses logged across all schedules. Lexicographic compare on
@@ -250,9 +342,106 @@ class ZekraStore {
   }
 
   // ─── Relationship ────────────────────────────────────────────────────────
+  //
+  // Atomic-edge model. See docs/decisions.md 2026-04-27.
+  //   - parent / non-kin: stored as one row. Inverse direction (child for
+  //     parent; nothing for non-kin) is derived at query time.
+  //   - spouse / sibling: symmetric; two rows written so any from/to query
+  //     picks them up without special-casing direction.
 
-  int putRelationship(RelationshipEntity rel) => relationshipBox.put(rel);
+  /// Write an atomic relationship edge. Validates [type] against
+  /// [RelationType.all], dedups against an existing identical edge, and writes
+  /// the inverse row in the same transaction for symmetric types.
+  ///
+  /// Returns the obxId of the primary row (the inverse, if any, is stored but
+  /// not surfaced — `relationshipsForPerson` finds both directions).
+  int writeRelationship(String fromUid, String toUid, String type) {
+    if (!RelationType.all.contains(type)) {
+      throw ArgumentError.value(type, 'type', 'unknown RelationType');
+    }
+    if (fromUid == toUid) {
+      throw ArgumentError('relationship endpoints must differ');
+    }
+    return store.runInTransaction(TxMode.write, () {
+      final fromPerson = getPersonOrThrow(fromUid);
+      final toPerson = getPersonOrThrow(toUid);
 
+      final existing = relationshipBox
+          .query(RelationshipEntity_.fromPerson.equals(fromPerson.obxId) &
+              RelationshipEntity_.toPerson.equals(toPerson.obxId) &
+              RelationshipEntity_.relationType.equals(type))
+          .build()
+          .findFirst();
+      if (existing != null) return existing.obxId;
+
+      final primary = RelationshipEntity(relationType: type)
+        ..fromPerson.target = fromPerson
+        ..toPerson.target = toPerson;
+      final primaryId = relationshipBox.put(primary);
+
+      if (RelationType.symmetric.contains(type)) {
+        final inverse = relationshipBox
+            .query(RelationshipEntity_.fromPerson.equals(toPerson.obxId) &
+                RelationshipEntity_.toPerson.equals(fromPerson.obxId) &
+                RelationshipEntity_.relationType.equals(type))
+            .build()
+            .findFirst();
+        if (inverse == null) {
+          relationshipBox.put(
+            RelationshipEntity(relationType: type)
+              ..fromPerson.target = toPerson
+              ..toPerson.target = fromPerson,
+          );
+        }
+      }
+
+      // MVP happy-path invariant: at most one spouse per person. Fires in
+      // debug only — release builds tolerate the inconsistency rather than
+      // crash the caregiver mid-edit. See plan §"Second spouses".
+      assert(() {
+        if (type != RelationType.spouse) return true;
+        for (final personObxId in [fromPerson.obxId, toPerson.obxId]) {
+          final spouseRows = relationshipBox
+              .query(RelationshipEntity_.fromPerson.equals(personObxId) &
+                  RelationshipEntity_.relationType.equals(RelationType.spouse))
+              .build()
+              .find();
+          if (spouseRows.length > 1) {
+            throw StateError(
+              'Person $personObxId now has ${spouseRows.length} spouse rows — '
+              'multi-spouse is out of scope for MVP',
+            );
+          }
+        }
+        return true;
+      }());
+
+      return primaryId;
+    });
+  }
+
+  /// Delete a relationship edge by obxId. For symmetric types, the inverse
+  /// row is removed in the same transaction; otherwise just the one row.
+  void deleteRelationship(int relationshipObxId) {
+    store.runInTransaction(TxMode.write, () {
+      final edge = relationshipBox.get(relationshipObxId);
+      if (edge == null) return;
+      relationshipBox.remove(relationshipObxId);
+      if (!RelationType.symmetric.contains(edge.relationType)) return;
+      final fromObxId = edge.fromPerson.targetId;
+      final toObxId = edge.toPerson.targetId;
+      final inverse = relationshipBox
+          .query(RelationshipEntity_.fromPerson.equals(toObxId) &
+              RelationshipEntity_.toPerson.equals(fromObxId) &
+              RelationshipEntity_.relationType.equals(edge.relationType))
+          .build()
+          .findFirst();
+      if (inverse != null) relationshipBox.remove(inverse.obxId);
+    });
+  }
+
+  /// All edges incident to [personUid] (either direction). Used by the People
+  /// graph snapshot loader and `PersonSheet`.
   List<RelationshipEntity> relationshipsForPerson(String personUid) {
     final person = getPersonByUid(personUid);
     if (person == null) return [];
@@ -262,6 +451,85 @@ class ZekraStore {
                RelationshipEntity_.toPerson.equals(obxId))
         .build()
         .find();
+  }
+
+  /// Every relationship row in the store — used by the graph snapshot loader.
+  List<RelationshipEntity> listRelationships() => relationshipBox.getAll();
+
+  /// Build a frozen [RelationGraphSnapshot] for traversal. One read of the
+  /// Person + Relationship boxes; the snapshot is a normal Dart object that
+  /// can be passed to pure-Dart [describeRelationToSelf] without further
+  /// ObjectBox calls.
+  RelationGraphSnapshot relationGraphSnapshot() {
+    return RelationGraphSnapshot.from(
+      people: listPeople(),
+      relationships: listRelationships(),
+    );
+  }
+
+  /// People with a `parent(X, person)` edge.
+  List<PersonEntity> parentsOf(String personUid) {
+    final person = getPersonByUid(personUid);
+    if (person == null) return [];
+    final edges = relationshipBox
+        .query(RelationshipEntity_.toPerson.equals(person.obxId) &
+            RelationshipEntity_.relationType.equals(RelationType.parent))
+        .build()
+        .find();
+    return edges.map((e) => e.fromPerson.target).whereType<PersonEntity>().toList();
+  }
+
+  /// People with a `parent(person, X)` edge — the child direction is derived,
+  /// never stored.
+  List<PersonEntity> childrenOf(String personUid) {
+    final person = getPersonByUid(personUid);
+    if (person == null) return [];
+    final edges = relationshipBox
+        .query(RelationshipEntity_.fromPerson.equals(person.obxId) &
+            RelationshipEntity_.relationType.equals(RelationType.parent))
+        .build()
+        .find();
+    return edges.map((e) => e.toPerson.target).whereType<PersonEntity>().toList();
+  }
+
+  List<PersonEntity> spousesOf(String personUid) =>
+      _symmetricPeers(personUid, RelationType.spouse);
+
+  List<PersonEntity> siblingsOf(String personUid) =>
+      _symmetricPeers(personUid, RelationType.sibling);
+
+  /// Non-kin tags this person carries. v1 stores them as outgoing edges from
+  /// SELF, so for SELF this returns the doctor / friend / neighbor / caregiver
+  /// rows; for others it returns whichever direction was written.
+  List<PersonEntity> nonKinOf(String personUid) {
+    final person = getPersonByUid(personUid);
+    if (person == null) return [];
+    final edges = relationshipBox
+        .query((RelationshipEntity_.fromPerson.equals(person.obxId) |
+                RelationshipEntity_.toPerson.equals(person.obxId)) &
+            RelationshipEntity_.relationType.oneOf(RelationType.nonKin.toList()))
+        .build()
+        .find();
+    return edges
+        .map((e) => e.fromPerson.targetId == person.obxId
+            ? e.toPerson.target
+            : e.fromPerson.target)
+        .whereType<PersonEntity>()
+        .toList();
+  }
+
+  List<PersonEntity> _symmetricPeers(String personUid, String type) {
+    assert(RelationType.symmetric.contains(type));
+    final person = getPersonByUid(personUid);
+    if (person == null) return [];
+    // Symmetric edges are stored both directions; reading via fromPerson is
+    // sufficient and avoids returning the same peer twice.
+    final edges = relationshipBox
+        .query(RelationshipEntity_.fromPerson.equals(person.obxId) &
+            RelationshipEntity_.relationType.equals(type))
+        .build()
+        .find();
+    return edges.map((e) => e.toPerson.target).whereType<PersonEntity>().toList();
   }
 
   // ─── Place ───────────────────────────────────────────────────────────────

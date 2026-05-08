@@ -398,6 +398,36 @@ Cluster mergeClusterPair(
   );
 }
 
+/// Walk transitive redirects until a stable id is reached.
+///
+/// `redirect` maps absorbed → surviving; this returns whatever id `from` chains
+/// up to. For non-merged clusters the input id passes through unchanged.
+String resolveRoot(String from, Map<String, String> redirect) {
+  var current = from;
+  while (redirect.containsKey(current)) {
+    current = redirect[current]!;
+  }
+  return current;
+}
+
+/// Build a flat redirect map from [mergePairs] with transitive chains
+/// pre-resolved. Returned map has every absorbed id pointing directly at its
+/// final surviving root, so consumers don't need to walk the chain themselves.
+Map<String, String> buildRedirectMap(List<List<String>> mergePairs) {
+  final redirect = <String, String>{};
+  for (final pair in mergePairs) {
+    final surviving = resolveRoot(pair[0], redirect);
+    final absorbed = resolveRoot(pair[1], redirect);
+    if (surviving == absorbed) continue;
+    redirect[absorbed] = surviving;
+  }
+  // Flatten transitive chains: absorbed → ... → root collapses to absorbed → root.
+  for (final key in redirect.keys.toList()) {
+    redirect[key] = resolveRoot(key, redirect);
+  }
+  return redirect;
+}
+
 /// Apply a list of merge operations to the cluster set.
 ///
 /// Each merge pair is [survivingId, absorbedId]. Transitive chains are resolved.
@@ -423,16 +453,8 @@ List<Cluster> applyMerges(
   final redirect = <String, String>{};
 
   for (final pair in mergePairs) {
-    var survivingId = pair[0];
-    var absorbedId = pair[1];
-
-    // Resolve transitive redirects
-    while (redirect.containsKey(survivingId)) {
-      survivingId = redirect[survivingId]!;
-    }
-    while (redirect.containsKey(absorbedId)) {
-      absorbedId = redirect[absorbedId]!;
-    }
+    final survivingId = resolveRoot(pair[0], redirect);
+    final absorbedId = resolveRoot(pair[1], redirect);
 
     if (survivingId == absorbedId) continue;
 

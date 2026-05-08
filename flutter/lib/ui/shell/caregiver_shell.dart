@@ -70,12 +70,10 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
     );
   }
 
-  // PROTOTYPE — Phase 7 graphview render check. Remove with the prototype file
-  // once the real PeopleGraphScreen lands against ZekraStore.
-  void _openPeopleGraphPrototype() {
+  void _openPeopleGraph() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => const PeopleGraphPrototypeScreen(),
+        builder: (_) => const PeopleGraphScreen(),
       ),
     );
   }
@@ -99,8 +97,8 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
           actions: [
             IconButton(
               icon: const Icon(Icons.account_tree_outlined),
-              tooltip: 'People graph (prototype)',
-              onPressed: _openPeopleGraphPrototype,
+              tooltip: 'People graph',
+              onPressed: _openPeopleGraph,
             ),
             IconButton(
               icon: const Icon(Icons.place_outlined),

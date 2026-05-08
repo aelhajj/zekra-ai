@@ -89,3 +89,16 @@ flutter:
   # to bundle and stays on the run-as / debug-APK push path.
   assets:
     - assets/models/w600k_r50.onnx
+
+    # Demo "Load sample family" reference photos. Each subfolder maps to one
+    # seeded PersonEntity (uid in flutter/lib/data/demo_seed.dart). Drop 1-3
+    # JPEGs per person locally and `flutter run` will bundle them into the
+    # APK; on first seed they're copied to the app docs dir, embedded by
+    # ArcFace, and written as PhotoEntity + FaceDetectionEntity rows. Folders
+    # may be empty — seeding tolerates zero photos for a given person, the
+    # graph just won't recognise that face until real ingest happens.
+    - assets/seed_family/omar/
+    - assets/seed_family/sarah/
+    - assets/seed_family/mike/
+    - assets/seed_family/layla/
+    - assets/seed_family/dr_khoury/

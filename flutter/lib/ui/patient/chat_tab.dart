@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../agent/chat_flow.dart';
 import '../../agent/prompts.dart';
 import '../../agent/tools.dart';
+import '../../auth/settings_repository.dart';
 import '../../data/patient_profile_repository.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
@@ -45,6 +46,7 @@ class _ChatTabState extends State<ChatTab> {
 
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
+  late final SettingsRepository _settingsRepo;
   late final LocationService _locationService;
   late final ChatAgent _agent;
 
@@ -53,6 +55,8 @@ class _ChatTabState extends State<ChatTab> {
     super.initState();
     _store = ZekraStore(objectboxStore);
     _profileRepo = PatientProfileRepository(_store);
+    _settingsRepo = SettingsRepository(_store);
+    _speakReplies = _settingsRepo.get()?.speakRepliesEnabled ?? false;
     _locationService = LocationService(_store);
     _agent = ChatAgent(
       store: _store,
@@ -152,9 +156,11 @@ class _ChatTabState extends State<ChatTab> {
 
   /// Speaker toggle — flip between silent and read-aloud. When turning off
   /// mid-utterance, cancel the in-flight speech so the patient isn't talked
-  /// over by stale audio.
+  /// over by stale audio. Persisted in `SettingsEntity` so the choice
+  /// survives app restart.
   Future<void> _onSpeakerTap() async {
     setState(() => _speakReplies = !_speakReplies);
+    _settingsRepo.setSpeakRepliesEnabled(_speakReplies);
     if (!_speakReplies) {
       await _tts.stop();
     }
