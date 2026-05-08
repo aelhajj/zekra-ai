@@ -424,9 +424,9 @@ final _entities = <obx_int.ModelEntity>[
         flags: 0,
       ),
       obx_int.ModelProperty(
-        id: const obx_int.IdUid(4, 7310109273964004183),
-        name: 'relationship',
-        type: 9,
+        id: const obx_int.IdUid(4, 8000000000000000001),
+        name: 'isSelf',
+        type: 1,
         flags: 0,
       ),
       obx_int.ModelProperty(
@@ -1406,7 +1406,6 @@ obx_int.ModelDefinition getObjectBoxModel() {
       objectToFB: (PersonEntity object, fb.Builder fbb) {
         final uidOffset = fbb.writeString(object.uid);
         final nameOffset = fbb.writeString(object.name);
-        final relationshipOffset = fbb.writeString(object.relationship);
         final dateOfBirthOffset = object.dateOfBirth == null
             ? null
             : fbb.writeString(object.dateOfBirth!);
@@ -1420,7 +1419,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, nameOffset);
-        fbb.addOffset(3, relationshipOffset);
+        fbb.addBool(3, object.isSelf);
         fbb.addOffset(4, dateOfBirthOffset);
         fbb.addOffset(5, descriptionOffset);
         fbb.addOffset(6, notesOffset);
@@ -1436,9 +1435,12 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final nameParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 8, '');
-        final relationshipParam = const fb.StringReader(
-          asciiOptimization: true,
-        ).vTableGet(buffer, rootOffset, 10, '');
+        final isSelfParam = const fb.BoolReader().vTableGet(
+          buffer,
+          rootOffset,
+          10,
+          false,
+        );
         final dateOfBirthParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGetNullable(buffer, rootOffset, 12);
@@ -1451,7 +1453,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final object = PersonEntity(
           uid: uidParam,
           name: nameParam,
-          relationship: relationshipParam,
+          isSelf: isSelfParam,
           dateOfBirth: dateOfBirthParam,
           description: descriptionParam,
           notes: notesParam,
@@ -2232,8 +2234,8 @@ class PersonEntity_ {
     _entities[6].properties[2],
   );
 
-  /// See [PersonEntity.relationship].
-  static final relationship = obx.QueryStringProperty<PersonEntity>(
+  /// See [PersonEntity.isSelf].
+  static final isSelf = obx.QueryBooleanProperty<PersonEntity>(
     _entities[6].properties[3],
   );
 

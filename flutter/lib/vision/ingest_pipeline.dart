@@ -43,8 +43,7 @@ class ExistingPersonLabel extends ClusterLabel {
 
 class NewPersonLabel extends ClusterLabel {
   final String name;
-  final String relationship;
-  NewPersonLabel(this.name, {this.relationship = ''});
+  NewPersonLabel(this.name);
 }
 
 class SkipLabel extends ClusterLabel {}
@@ -234,7 +233,6 @@ Future<void> applyClusterLabels(
       final person = PersonEntity(
         uid: personUid,
         name: label.name,
-        relationship: label.relationship,
       );
       store.putPerson(person);
     } else {

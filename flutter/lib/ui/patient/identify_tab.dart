@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../vision/face_search.dart';
+import '../../vision/relations.dart';
 import '../shared/theme.dart';
 
 class IdentifyTab extends StatefulWidget {
@@ -64,6 +65,7 @@ class _IdentifyTabState extends State<IdentifyTab> {
         return <String, String>{'title': m.title, 'description': m.description};
       }).toList();
 
+      final relation = describeRelationToSelf(person.uid, store.relationGraphSnapshot());
       setState(() {
         _results = [
           CandidateContext(
@@ -73,7 +75,7 @@ class _IdentifyTabState extends State<IdentifyTab> {
               faceId: 'demo',
               score: 0.0,
             ),
-            relationship: person.relationship,
+            relationship: relation,
             description: person.description ?? '',
             memories: memoryMaps,
           ),

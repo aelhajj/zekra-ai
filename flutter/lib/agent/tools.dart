@@ -5,6 +5,7 @@ import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/enums.dart';
 import '../vision/face_search.dart';
+import '../vision/relations.dart';
 
 /// Cap on people listed when fuzzy match is ambiguous — long lists overwhelm
 /// the patient and the model.
@@ -381,7 +382,8 @@ String _getMemories(ZekraStore store, String personName) {
     if (m.date != null) parts.add('date=${m.date}');
     return '${i + 1}. ${parts.join(', ')}';
   });
-  return 'Memories with ${person.name} (${person.relationship}):\n${lines.join('\n')}';
+  final relation = describeRelationToSelf(person.uid, store.relationGraphSnapshot());
+  return 'Memories with ${person.name} ($relation):\n${lines.join('\n')}';
 }
 
 List<PersonEntity> _resolvePerson(ZekraStore store, String personName) {

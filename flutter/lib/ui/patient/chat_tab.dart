@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,8 @@ import '../../data/patient_profile_repository.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../services/location_service.dart';
+import '../../services/speech_service.dart';
+import '../../services/tts_service.dart';
 import '../../vision/face_search.dart';
 import '../shared/theme.dart';
 
@@ -33,8 +36,12 @@ class _ChatTabState extends State<ChatTab> {
   final _controller = TextEditingController();
   final _scrollController = ScrollController();
   final _picker = ImagePicker();
+  final _speech = SpeechService();
+  final _tts = TtsService();
   final _messages = <_DisplayMessage>[];
   bool _sending = false;
+  bool _listening = false;
+  bool _speakReplies = false;
 
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
@@ -114,6 +121,14 @@ class _ChatTabState extends State<ChatTab> {
       setState(() {
         _messages.add(_DisplayMessage(role: 'assistant', text: reply));
       });
+      if (_speakReplies) {
+        unawaited(
+          _tts.speak(reply).catchError(
+            (Object e, StackTrace s) =>
+                debugPrint('chat_tab: tts.speak failed: $e\n$s'),
+          ),
+        );
+      }
     } catch (e) {
       setState(() {
         _messages.add(const _DisplayMessage(
@@ -133,6 +148,56 @@ class _ChatTabState extends State<ChatTab> {
     if (_sending) return;
     _controller.text = _whosWithMePrompt;
     await _send();
+  }
+
+  /// Speaker toggle — flip between silent and read-aloud. When turning off
+  /// mid-utterance, cancel the in-flight speech so the patient isn't talked
+  /// over by stale audio.
+  Future<void> _onSpeakerTap() async {
+    setState(() => _speakReplies = !_speakReplies);
+    if (!_speakReplies) {
+      await _tts.stop();
+    }
+  }
+
+  /// Mic button — push-to-talk dictation that auto-sends on end-of-speech.
+  /// The recognizer fires `onFinal` after `pauseFor` of silence (2s by
+  /// default in `SpeechService`), and we send immediately so the patient
+  /// doesn't have to find the Send button after speaking. Tapping mic
+  /// again mid-listen cancels without sending.
+  Future<void> _onMicTap() async {
+    if (_sending) return;
+    if (_listening) {
+      await _speech.cancel();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    setState(() => _listening = true);
+    await _speech.start(
+      onPartial: (partial) {
+        _controller.value = TextEditingValue(
+          text: partial,
+          selection: TextSelection.collapsed(offset: partial.length),
+        );
+      },
+      onFinal: (finalText) {
+        _controller.value = TextEditingValue(
+          text: finalText,
+          selection: TextSelection.collapsed(offset: finalText.length),
+        );
+        if (mounted) setState(() => _listening = false);
+        if (finalText.trim().isNotEmpty) {
+          unawaited(_send());
+        }
+      },
+      onError: (message) {
+        if (!mounted) return;
+        setState(() => _listening = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message), duration: const Duration(seconds: 3)),
+        );
+      },
+    );
   }
 
   /// Camera + face-search callback the `whos_with_me` tool dispatches.
@@ -186,6 +251,8 @@ class _ChatTabState extends State<ChatTab> {
 
   @override
   void dispose() {
+    _speech.cancel();
+    _tts.stop();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -225,8 +292,12 @@ class _ChatTabState extends State<ChatTab> {
           _ChatInputBar(
             controller: _controller,
             sending: _sending,
+            listening: _listening,
+            speakReplies: _speakReplies,
             onSend: _send,
             onCameraTap: _onCameraTap,
+            onMicTap: _onMicTap,
+            onSpeakerTap: _onSpeakerTap,
           ),
         ],
       ),
@@ -237,14 +308,22 @@ class _ChatTabState extends State<ChatTab> {
 class _ChatInputBar extends StatelessWidget {
   final TextEditingController controller;
   final bool sending;
+  final bool listening;
+  final bool speakReplies;
   final Future<void> Function() onSend;
   final Future<void> Function() onCameraTap;
+  final Future<void> Function() onMicTap;
+  final Future<void> Function() onSpeakerTap;
 
   const _ChatInputBar({
     required this.controller,
     required this.sending,
+    required this.listening,
+    required this.speakReplies,
     required this.onSend,
     required this.onCameraTap,
+    required this.onMicTap,
+    required this.onSpeakerTap,
   });
 
   @override
@@ -274,17 +353,27 @@ class _ChatInputBar extends StatelessWidget {
             ),
           ),
           Semantics(
-            label: 'Voice input',
+            label: listening ? 'Stop voice input' : 'Voice input',
+            button: true,
             child: IconButton(
-              onPressed: () {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Voice input will be available soon'),
-                    duration: Duration(seconds: 3),
-                  ),
-                );
-              },
-              icon: Icon(Icons.mic, size: 28, color: colors.primary),
+              onPressed: sending ? null : onMicTap,
+              icon: Icon(
+                listening ? Icons.mic : Icons.mic_none,
+                size: 28,
+                color: listening ? colors.error : colors.primary,
+              ),
+            ),
+          ),
+          Semantics(
+            label: speakReplies ? 'Mute Zekra' : 'Read replies aloud',
+            button: true,
+            child: IconButton(
+              onPressed: onSpeakerTap,
+              icon: Icon(
+                speakReplies ? Icons.volume_up : Icons.volume_off,
+                size: 28,
+                color: speakReplies ? colors.primary : colors.onSurfaceVariant,
+              ),
             ),
           ),
           const SizedBox(width: 4),
