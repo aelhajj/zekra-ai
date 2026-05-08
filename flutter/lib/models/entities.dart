@@ -384,6 +384,12 @@ class PatientProfileEntity {
   /// contact for medical escalation. Empty string until onboarding fills it.
   String caregiverPhone;
 
+  /// Primary caregiver's display name. Used to auto-create their
+  /// [PersonEntity] row on profile save and write a `caregiver(SELF, them)`
+  /// edge so the People graph reflects the relationship without the
+  /// caregiver having to add themselves manually.
+  String caregiverName;
+
   PatientProfileEntity({
     required this.name,
     this.preferredName = '',
@@ -394,6 +400,7 @@ class PatientProfileEntity {
     this.emergencyContactPhone = '',
     this.emergencyContactRelationship = '',
     this.caregiverPhone = '',
+    this.caregiverName = '',
   });
 }
 

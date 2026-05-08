@@ -7,7 +7,7 @@
 //
 // Then flip `objectBoxLibInstalled` to `true` and re-run `flutter test`.
 
-const bool objectBoxLibInstalled = false;
+const bool objectBoxLibInstalled = true;
 
 String? get objectBoxSkipReason => objectBoxLibInstalled
     ? null

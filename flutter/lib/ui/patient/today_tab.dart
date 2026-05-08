@@ -10,6 +10,7 @@ import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
 import '../../services/location_service.dart';
+import '../../vision/relations.dart';
 import '../shared/theme.dart';
 
 /// Last microsecond of [day] in local time. Used to clamp "due today" filters
@@ -45,6 +46,31 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     });
   }
 
+  /// A medication card surfaces on the home screen only when one of its dose
+  /// times falls inside [_medSurfacingWindow] before now — through end of
+  /// day. Keeps the 8pm pill out of the 6am view; once a dose enters its
+  /// window it stays visible for the rest of the day so a missed dose
+  /// doesn't silently vanish. The reminder notification still fires at the
+  /// scheduled trigger time regardless.
+  static const Duration _medSurfacingWindow = Duration(hours: 2);
+
+  bool _isMedDueSoon(MedScheduleEntity med) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final endToday = endOfDay(today);
+    for (final timeStr in med.times) {
+      final parts = timeStr.split(':');
+      if (parts.length != 2) continue;
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+      if (hour == null || minute == null) continue;
+      final doseTime = today.add(Duration(hours: hour, minutes: minute));
+      final earliest = doseTime.subtract(_medSurfacingWindow);
+      if (!now.isBefore(earliest) && !now.isAfter(endToday)) return true;
+    }
+    return false;
+  }
+
   /// Reminders the patient should see on the home screen: freeform todos (no
   /// trigger time) plus anything triggering on or before end-of-today, with
   /// medication-category entries excluded. Med doses already appear in the
@@ -75,7 +101,16 @@ class _TodayTabState extends ConsumerState<TodayTab> {
 
   List<EventEntity> _filterTodayEvents(List<EventEntity> events) {
     final todayPrefix = DateTime.now().toIso8601String().substring(0, 10);
-    return events.where((e) => e.eventDate.startsWith(todayPrefix)).toList();
+    return events.where((e) => e.eventDate.startsWith(todayPrefix)).toList()
+      ..sort((a, b) => a.eventDate.compareTo(b.eventDate));
+  }
+
+  /// "Who's with you today" when at least one event has a linked person —
+  /// keeps "Events Today" otherwise. Surfacing people first matches the
+  /// orientation-home framing in the Phase 6 brief.
+  String _eventsHeader(List<EventEntity> events) {
+    final anyPerson = events.any((e) => e.person.target != null);
+    return anyPerson ? "Who's with you today" : 'Events today';
   }
 
   @override
@@ -120,7 +155,8 @@ class _TodayTabState extends ConsumerState<TodayTab> {
               gapMedium,
               Text(
                 'Nothing scheduled for today',
-                style: theme.textTheme.bodyLarge?.copyWith(color: colors.outlineVariant),
+                style: theme.textTheme.bodyLarge
+                    ?.copyWith(color: colors.onSurfaceVariant),
                 textAlign: TextAlign.center,
               ),
             ],
@@ -145,9 +181,20 @@ class _TodayTabState extends ConsumerState<TodayTab> {
 
             // Events
             if (events.isNotEmpty) ...[
-              _SectionHeader(icon: Icons.event, title: 'Events Today'),
+              _SectionHeader(
+                icon: Icons.event,
+                title: _eventsHeader(events),
+              ),
               gapSmall,
-              for (final event in events) _EventCard(event: event),
+              Builder(builder: (_) {
+                final graph = _store.relationGraphSnapshot();
+                return Column(
+                  children: [
+                    for (final event in events)
+                      _EventCard(event: event, graph: graph),
+                  ],
+                );
+              }),
               gapMedium,
             ],
           ],
@@ -221,10 +268,12 @@ class _MedCard extends StatelessWidget {
                   label: 'Mark ${med.medication} as taken',
                   child: FilledButton(
                     onPressed: () {
-                      store.putMedLog(MedLogEntity(
+                      final log = MedLogEntity(
                         uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
                         confirmedBy: 'patient',
-                      )..medSchedule.targetId = med.obxId);
+                      );
+                      log.medSchedule.target = med;
+                      store.putMedLog(log);
                       onChanged();
                     },
                     child: const Text('Taken'),
@@ -274,22 +323,99 @@ class _ReminderCard extends StatelessWidget {
 
 class _EventCard extends StatelessWidget {
   final EventEntity event;
-  const _EventCard({required this.event});
+  final RelationGraphSnapshot graph;
+  const _EventCard({required this.event, required this.graph});
+
+  /// "3:00 PM" if the eventDate carries a time, empty otherwise. We accept
+  /// either a date-only ("2026-05-08") or full ISO ("2026-05-08T15:00:00")
+  /// since EventEntity stores it as a string.
+  String _formatTime() {
+    final parsed = DateTime.tryParse(event.eventDate);
+    if (parsed == null) return '';
+    final hasTime = parsed.hour != 0 || parsed.minute != 0;
+    if (!hasTime) return '';
+    final hour12 = parsed.hour == 0
+        ? 12
+        : (parsed.hour > 12 ? parsed.hour - 12 : parsed.hour);
+    final ampm = parsed.hour < 12 ? 'AM' : 'PM';
+    final minute = parsed.minute.toString().padLeft(2, '0');
+    return '$hour12:$minute $ampm';
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final person = event.person.target;
+    final time = _formatTime();
+    final relation = person == null
+        ? null
+        : composeNarrativeRelation(person.uid, graph);
+
+    final semanticParts = <String>[
+      'Event: ${event.title}',
+      if (time.isNotEmpty) 'at $time',
+      if (person != null) 'with ${person.name}',
+      if (relation != null && relation != 'unknown') relation,
+    ];
 
     return Card(
       child: Semantics(
-        label: 'Event: ${event.title}',
-        child: ListTile(
-          leading: Icon(Icons.calendar_today, size: 28, color: colors.tertiary),
-          title: Text(event.title, style: theme.textTheme.titleMedium),
-          subtitle: Text(
-            event.description ?? event.eventType,
-            style: theme.textTheme.bodyMedium,
+        label: semanticParts.join(', '),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (person != null)
+                CircleAvatar(
+                  radius: 28,
+                  backgroundColor: colors.tertiaryContainer,
+                  child: Text(
+                    person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
+                    style: theme.textTheme.headlineMedium
+                        ?.copyWith(color: colors.onTertiaryContainer),
+                  ),
+                )
+              else
+                Icon(Icons.calendar_today,
+                    size: 32, color: colors.tertiary),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (person != null)
+                      Text(person.name, style: theme.textTheme.titleLarge)
+                    else
+                      Text(event.title, style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 4),
+                    if (person != null) ...[
+                      if (relation != null &&
+                          relation != 'unknown' &&
+                          relation != 'you')
+                        Text(
+                          relation,
+                          style: theme.textTheme.bodyMedium
+                              ?.copyWith(color: colors.primary),
+                        ),
+                      Text(
+                        time.isEmpty
+                            ? event.title
+                            : '$time — ${event.title}',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ] else if (time.isNotEmpty)
+                      Text(time, style: theme.textTheme.bodyMedium)
+                    else
+                      Text(
+                        event.description ?? event.eventType,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),

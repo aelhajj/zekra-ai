@@ -16,6 +16,7 @@ class PatientProfileDraft {
   String emergencyContactPhone;
   String emergencyContactRelationship;
   String caregiverPhone;
+  String caregiverName;
 
   PatientProfileDraft({
     this.name = '',
@@ -27,6 +28,7 @@ class PatientProfileDraft {
     this.emergencyContactPhone = '',
     this.emergencyContactRelationship = '',
     this.caregiverPhone = '',
+    this.caregiverName = '',
   });
 
   PatientProfileDraft.fromEntity(PatientProfileEntity e)
@@ -38,7 +40,8 @@ class PatientProfileDraft {
         emergencyContactName = e.emergencyContactName,
         emergencyContactPhone = e.emergencyContactPhone,
         emergencyContactRelationship = e.emergencyContactRelationship,
-        caregiverPhone = e.caregiverPhone;
+        caregiverPhone = e.caregiverPhone,
+        caregiverName = e.caregiverName;
 
   PatientProfileEntity toEntity() => PatientProfileEntity(
         name: name.trim(),
@@ -50,6 +53,7 @@ class PatientProfileDraft {
         emergencyContactPhone: emergencyContactPhone.trim(),
         emergencyContactRelationship: emergencyContactRelationship.trim(),
         caregiverPhone: caregiverPhone.trim(),
+        caregiverName: caregiverName.trim(),
       );
 }
 
@@ -75,7 +79,6 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
   late final TextEditingController _preferredName;
   late final TextEditingController _description;
   late final TextEditingController _homeAddress;
-  late final TextEditingController _caregiverPhone;
 
   @override
   void initState() {
@@ -84,7 +87,6 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
     _preferredName = TextEditingController(text: widget.draft.preferredName);
     _description = TextEditingController(text: widget.draft.description);
     _homeAddress = TextEditingController(text: widget.draft.homeAddress);
-    _caregiverPhone = TextEditingController(text: widget.draft.caregiverPhone);
   }
 
   @override
@@ -93,7 +95,6 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
     _preferredName.dispose();
     _description.dispose();
     _homeAddress.dispose();
-    _caregiverPhone.dispose();
     super.dispose();
   }
 
@@ -194,20 +195,6 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
           textCapitalization: TextCapitalization.words,
           onChanged: (v) {
             widget.draft.homeAddress = v;
-            _notify();
-          },
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _caregiverPhone,
-          decoration: const InputDecoration(
-            labelText: 'Primary caregiver phone',
-            helperText: 'Surfaced when the patient asks for help in chat',
-          ),
-          textInputAction: TextInputAction.done,
-          keyboardType: TextInputType.phone,
-          onChanged: (v) {
-            widget.draft.caregiverPhone = v;
             _notify();
           },
         ),

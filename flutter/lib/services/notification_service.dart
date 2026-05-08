@@ -48,7 +48,12 @@ class NotificationService implements NotificationScheduler {
     _navigatorKey = navigatorKey;
 
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const initSettings = InitializationSettings(android: androidInit);
+    const darwinInit = DarwinInitializationSettings();
+    const initSettings = InitializationSettings(
+      android: androidInit,
+      macOS: darwinInit,
+      iOS: darwinInit,
+    );
 
     await _plugin.initialize(
       settings: initSettings,

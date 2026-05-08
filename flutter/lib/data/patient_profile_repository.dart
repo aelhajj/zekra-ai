@@ -1,6 +1,7 @@
 import 'package:uuid/uuid.dart';
 
 import '../models/entities.dart';
+import '../models/relation_types.dart';
 import '../objectbox.g.dart';
 import 'zekra_store.dart';
 
@@ -20,8 +21,11 @@ class PatientProfileRepository {
 
   /// Persists [profile] as the singleton row AND upserts the SELF Person
   /// (`isSelf == true`) mirroring `name` / `preferredName` / `dateOfBirth`.
-  /// First save creates the SELF row; subsequent saves update it in place.
-  /// Both writes happen in one transaction.
+  /// When `caregiverName` is set, also upserts a caregiver Person row and
+  /// writes a `caregiver(SELF, them)` relationship so the People graph
+  /// reflects the link without the caregiver having to add themselves.
+  /// First save creates the rows; subsequent saves update names in place.
+  /// All writes happen in one transaction.
   void save(PatientProfileEntity profile) {
     store.store.runInTransaction(TxMode.write, () {
       final existing = get();
@@ -30,24 +34,82 @@ class PatientProfileRepository {
       }
       store.patientProfileBox.put(profile);
 
-      final selfPerson = store.selfPerson();
       final displayName = profile.preferredName.isNotEmpty
           ? profile.preferredName
           : profile.name;
-      if (selfPerson == null) {
-        const uuid = Uuid();
-        store.putPerson(PersonEntity(
-          uid: 'p_self_${uuid.v4().substring(0, 8)}',
-          name: displayName,
-          isSelf: true,
-          dateOfBirth: profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null,
-        ));
-      } else {
-        selfPerson.name = displayName;
-        selfPerson.dateOfBirth =
-            profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null;
-        store.putPerson(selfPerson);
-      }
+      final selfUid = _upsertSelfPerson(profile, displayName);
+      _upsertCaregiverPerson(profile, selfUid, existing);
     });
+  }
+
+  /// Returns the SELF Person's uid (creating the row on first save).
+  String _upsertSelfPerson(PatientProfileEntity profile, String displayName) {
+    final selfPerson = store.selfPerson();
+    if (selfPerson != null) {
+      selfPerson.name = displayName;
+      selfPerson.dateOfBirth =
+          profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null;
+      store.putPerson(selfPerson);
+      return selfPerson.uid;
+    }
+    const uuid = Uuid();
+    final created = PersonEntity(
+      uid: 'p_self_${uuid.v4().substring(0, 8)}',
+      name: displayName,
+      isSelf: true,
+      dateOfBirth: profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null,
+    );
+    store.putPerson(created);
+    return created.uid;
+  }
+
+  /// Caregiver row + `caregiver(SELF, them)` edge. Skipped silently when
+  /// `caregiverName` is empty so onboarding can defer this. Tracks the
+  /// caregiver Person across saves via the prior `caregiverName` so a
+  /// rename updates the existing row instead of orphaning it.
+  void _upsertCaregiverPerson(
+    PatientProfileEntity profile,
+    String selfUid,
+    PatientProfileEntity? prior,
+  ) {
+    final newName = profile.caregiverName.trim();
+    if (newName.isEmpty) return;
+
+    // Reuse a prior caregiver Person when this looks like a rename — the
+    // previous save's name lookup gives us their uid, and we update in
+    // place rather than create a duplicate. The relationship edge
+    // outlives the rename via `writeRelationship`'s dedupe.
+    final priorName = prior?.caregiverName.trim() ?? '';
+    PersonEntity? caregiver;
+    if (priorName.isNotEmpty) {
+      final candidates = store.findPeopleByName(priorName);
+      caregiver = candidates.cast<PersonEntity?>().firstWhere(
+            (p) => p?.name.trim().toLowerCase() == priorName.toLowerCase(),
+            orElse: () => null,
+          );
+    }
+    caregiver ??= () {
+      final candidates = store.findPeopleByName(newName);
+      return candidates.cast<PersonEntity?>().firstWhere(
+            (p) => p?.name.trim().toLowerCase() == newName.toLowerCase(),
+            orElse: () => null,
+          );
+    }();
+
+    if (caregiver != null) {
+      if (caregiver.name != newName) {
+        caregiver.name = newName;
+        store.putPerson(caregiver);
+      }
+    } else {
+      const uuid = Uuid();
+      caregiver = PersonEntity(
+        uid: 'p_${uuid.v4().substring(0, 12)}',
+        name: newName,
+      );
+      store.putPerson(caregiver);
+    }
+
+    store.writeRelationship(selfUid, caregiver.uid, RelationType.caregiver);
   }
 }

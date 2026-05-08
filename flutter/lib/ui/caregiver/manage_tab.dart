@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
+import '../../models/relation_types.dart';
 import '../../vision/clustering.dart';
 import '../../vision/face_embedder.dart';
 import '../../vision/face_search.dart';
@@ -119,11 +120,18 @@ class _DisplayCluster {
 
 /// A new-person label the caregiver has tagged on another cluster in this
 /// session, surfaced in the "Existing person" picker so the same person can
-/// be reused across clusters before submit.
+/// be reused across clusters before submit. Carries the originating
+/// `relationRole` (if any) so picking the pending person preserves the
+/// kinship choice from the first cluster.
 class _PendingPerson {
   final String name;
+  final String? relationRole;
   final String sourceClusterId;
-  const _PendingPerson({required this.name, required this.sourceClusterId});
+  const _PendingPerson({
+    required this.name,
+    required this.relationRole,
+    required this.sourceClusterId,
+  });
 }
 
 // ─── Main tab ───────────────────────────────────────────────────────────────
@@ -256,9 +264,15 @@ class _ManageTabState extends State<ManageTab> {
       final root = resolveRoot(entry.key, redirect);
       if (root == currentDisplayClusterId) continue;
       // De-dup by name so two clusters tagged "Sarah" surface as one entry.
+      // The first occurrence wins for `relationRole` — matches the
+      // first-write-wins rule in `applyClusterLabels`'s dedupe pass.
       out.putIfAbsent(
         label.name.toLowerCase(),
-        () => _PendingPerson(name: label.name, sourceClusterId: entry.key),
+        () => _PendingPerson(
+          name: label.name,
+          relationRole: label.relationRole,
+          sourceClusterId: entry.key,
+        ),
       );
     }
     return out.values.toList();
@@ -1118,6 +1132,11 @@ class _ClusterCardState extends State<_ClusterCard> {
   String? _selectedPersonUid;
   final _newNameController = TextEditingController();
 
+  /// Optional relationship-to-SELF chosen for a "New person" label. One of
+  /// [RelationRole.all]. Stays null when the caregiver wants to label the
+  /// face but defer kinship setup.
+  String? _relationRole;
+
   @override
   void initState() {
     super.initState();
@@ -1137,9 +1156,10 @@ class _ClusterCardState extends State<_ClusterCard> {
       case ExistingPersonLabel(personUid: final uid):
         _mode = 'existing';
         _selectedPersonUid = uid;
-      case NewPersonLabel(name: final name):
+      case NewPersonLabel(name: final name, relationRole: final role):
         _mode = 'new';
         _newNameController.text = name;
+        _relationRole = role;
       case SkipLabel():
         _mode = 'skip';
     }
@@ -1154,7 +1174,9 @@ class _ClusterCardState extends State<_ClusterCard> {
       case 'new':
         final name = _newNameController.text.trim();
         if (name.isNotEmpty) {
-          widget.onLabelChanged(NewPersonLabel(name));
+          widget.onLabelChanged(
+            NewPersonLabel(name, relationRole: _relationRole),
+          );
         }
       default:
         widget.onLabelChanged(SkipLabel());
@@ -1371,7 +1393,9 @@ class _ClusterCardState extends State<_ClusterCard> {
                       (p) =>
                           'pending:${p.sourceClusterId}' == value,
                     );
-                    widget.onLabelChanged(NewPersonLabel(pp.name));
+                    widget.onLabelChanged(
+                      NewPersonLabel(pp.name, relationRole: pp.relationRole),
+                    );
                   } else {
                     widget.onLabelChanged(ExistingPersonLabel(value));
                   }
@@ -1388,6 +1412,35 @@ class _ClusterCardState extends State<_ClusterCard> {
                 ),
                 textCapitalization: TextCapitalization.words,
                 onChanged: (_) => _emitLabel(),
+              ),
+              gapSmall,
+              Text(
+                'Relationship (optional)',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 4),
+              // Role chips. Wraps so it stays inside the card on Pixel widths.
+              // Tapping a selected chip clears the role (matches the "skip
+              // relationship" affordance from the People graph add-relative
+              // sheet without needing a separate "none" button).
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final role in RelationRole.all)
+                    ChoiceChip(
+                      label: Text(RelationRole.label(role)),
+                      selected: _relationRole == role,
+                      onSelected: (selected) {
+                        setState(() {
+                          _relationRole = selected ? role : null;
+                        });
+                        _emitLabel();
+                      },
+                    ),
+                ],
               ),
             ],
           ],

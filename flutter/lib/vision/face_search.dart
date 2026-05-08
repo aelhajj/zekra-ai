@@ -94,8 +94,10 @@ class CandidateContext {
 }
 
 /// Fetch KG context (profile + memories) for each candidate. The
-/// `relationship` field on [CandidateContext] is now a derived label
-/// computed via [describeRelationToSelf], not a stored string.
+/// `relationship` field on [CandidateContext] is a bare label
+/// ("daughter", "doctor") via [describeRelationToSelf] — the agent prompt
+/// composes the narrative; the patient UI wraps it via
+/// [composeNarrativeRelation] at render time.
 List<CandidateContext> getCandidateContext(
   ZekraStore store,
   List<FaceCandidate> candidates,

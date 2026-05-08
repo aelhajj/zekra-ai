@@ -685,7 +685,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(11, 3859787099363582793),
     name: 'PatientProfileEntity',
-    lastPropertyId: const obx_int.IdUid(10, 3414204347778741906),
+    lastPropertyId: const obx_int.IdUid(11, 4517681800847500570),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -745,6 +745,12 @@ final _entities = <obx_int.ModelEntity>[
       obx_int.ModelProperty(
         id: const obx_int.IdUid(10, 3414204347778741906),
         name: 'caregiverPhone',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(11, 4517681800847500570),
+        name: 'caregiverName',
         type: 9,
         flags: 0,
       ),
@@ -1762,7 +1768,8 @@ obx_int.ModelDefinition getObjectBoxModel() {
           object.emergencyContactRelationship,
         );
         final caregiverPhoneOffset = fbb.writeString(object.caregiverPhone);
-        fbb.startTable(11);
+        final caregiverNameOffset = fbb.writeString(object.caregiverName);
+        fbb.startTable(12);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, nameOffset);
         fbb.addOffset(2, preferredNameOffset);
@@ -1773,6 +1780,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(7, emergencyContactPhoneOffset);
         fbb.addOffset(8, emergencyContactRelationshipOffset);
         fbb.addOffset(9, caregiverPhoneOffset);
+        fbb.addOffset(10, caregiverNameOffset);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1806,6 +1814,9 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final caregiverPhoneParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 22, '');
+        final caregiverNameParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 24, '');
         final object = PatientProfileEntity(
           name: nameParam,
           preferredName: preferredNameParam,
@@ -1816,6 +1827,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
           emergencyContactPhone: emergencyContactPhoneParam,
           emergencyContactRelationship: emergencyContactRelationshipParam,
           caregiverPhone: caregiverPhoneParam,
+          caregiverName: caregiverNameParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
 
         return object;
@@ -2492,6 +2504,11 @@ class PatientProfileEntity_ {
   /// See [PatientProfileEntity.caregiverPhone].
   static final caregiverPhone = obx.QueryStringProperty<PatientProfileEntity>(
     _entities[10].properties[9],
+  );
+
+  /// See [PatientProfileEntity.caregiverName].
+  static final caregiverName = obx.QueryStringProperty<PatientProfileEntity>(
+    _entities[10].properties[10],
   );
 }
 
