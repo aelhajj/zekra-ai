@@ -612,7 +612,7 @@
     },
     {
       "id": "12:1501282893923218788",
-      "lastPropertyId": "6:4940002572222217527",
+      "lastPropertyId": "7:7281944639205812847",
       "name": "SettingsEntity",
       "properties": [
         {
@@ -644,6 +644,11 @@
         {
           "id": "6:4940002572222217527",
           "name": "biometricEnabled",
+          "type": 1
+        },
+        {
+          "id": "7:7281944639205812847",
+          "name": "speakRepliesEnabled",
           "type": 1
         }
       ],

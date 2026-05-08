@@ -755,7 +755,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(12, 1501282893923218788),
     name: 'SettingsEntity',
-    lastPropertyId: const obx_int.IdUid(6, 4940002572222217527),
+    lastPropertyId: const obx_int.IdUid(7, 7281944639205812847),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -791,6 +791,12 @@ final _entities = <obx_int.ModelEntity>[
       obx_int.ModelProperty(
         id: const obx_int.IdUid(6, 4940002572222217527),
         name: 'biometricEnabled',
+        type: 1,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(7, 7281944639205812847),
+        name: 'speakRepliesEnabled',
         type: 1,
         flags: 0,
       ),
@@ -1826,13 +1832,14 @@ obx_int.ModelDefinition getObjectBoxModel() {
       objectToFB: (SettingsEntity object, fb.Builder fbb) {
         final pinHashOffset = fbb.writeString(object.pinHash);
         final pinSaltOffset = fbb.writeString(object.pinSalt);
-        fbb.startTable(7);
+        fbb.startTable(8);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, pinHashOffset);
         fbb.addOffset(2, pinSaltOffset);
         fbb.addInt64(3, object.failedAttempts);
         fbb.addInt64(4, object.lockoutUntilMs);
         fbb.addBool(5, object.biometricEnabled);
+        fbb.addBool(6, object.speakRepliesEnabled);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1862,12 +1869,19 @@ obx_int.ModelDefinition getObjectBoxModel() {
           14,
           false,
         );
+        final speakRepliesEnabledParam = const fb.BoolReader().vTableGet(
+          buffer,
+          rootOffset,
+          16,
+          false,
+        );
         final object = SettingsEntity(
           pinHash: pinHashParam,
           pinSalt: pinSaltParam,
           failedAttempts: failedAttemptsParam,
           lockoutUntilMs: lockoutUntilMsParam,
           biometricEnabled: biometricEnabledParam,
+          speakRepliesEnabled: speakRepliesEnabledParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
 
         return object;
@@ -2511,6 +2525,11 @@ class SettingsEntity_ {
   /// See [SettingsEntity.biometricEnabled].
   static final biometricEnabled = obx.QueryBooleanProperty<SettingsEntity>(
     _entities[11].properties[5],
+  );
+
+  /// See [SettingsEntity.speakRepliesEnabled].
+  static final speakRepliesEnabled = obx.QueryBooleanProperty<SettingsEntity>(
+    _entities[11].properties[6],
   );
 }
 

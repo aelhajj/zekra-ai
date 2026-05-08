@@ -20,7 +20,30 @@
 - ~~Embedding model upgrade — InsightFace `buffalo_sc` → `buffalo_l` (top-1 70% → 73%)~~
 
 ## Stabilization fixes (blocking — app feels half-done)
-> From a 2026-05-07 thorough Dart review across `flutter/lib/`. Concrete bugs and silent failures, not redesigns. Tackle in three small PRs so each is reviewable.
+> From a 2026-05-07 thorough Dart review across `flutter/lib/` plus 2026-05-08 live testing on Pixel. Concrete bugs and silent failures, not redesigns.
+
+### Live testing — Wave A (state reactivity + duplicate-save loop) — done 2026-05-08
+- [x] Reactive ObjectBox streams via Riverpod — new [flutter/lib/data/zekra_providers.dart](flutter/lib/data/zekra_providers.dart) with `allMedSchedulesProvider`, `activeMedSchedulesProvider`, `allRemindersProvider`, `pendingRemindersProvider`, `allMemoriesProvider`, `allEventsProvider`. Replaces the `setState({})`-after-pop pattern in meds / reminders / memories screens and the patient `today_tab` so writes propagate everywhere automatically
+- [x] Loading state on save buttons in [meds_screen.dart](flutter/lib/ui/caregiver/meds_screen.dart), [reminders_screen.dart](flutter/lib/ui/caregiver/reminders_screen.dart), [memories_screen.dart](flutter/lib/ui/caregiver/memories_screen.dart) — `_isSaving` flag disables the button + shows a spinner during the async write/notification-schedule chain. Kills the double-tap → duplicate-rows loop
+- [x] Save errors no longer silent — try/catch around the write chain surfaces a snackbar with the cause instead of swallowing
+- [x] Med-category reminders no longer pollute the patient home Reminders list ([today_tab.dart](flutter/lib/ui/patient/today_tab.dart)) — they were duplicating the dedicated Medications section and reading as imperative ("take this now") even hours before the dose. Notifications still fire at the trigger time
+
+### Live testing — Wave B (cluster review screen merge UX) — done 2026-05-08
+> Port of the React `frontend/src/components/ingest/ReviewPanel.tsx` patterns. Display clusters are derived from raw clusters + merges via `buildRedirectMap` + `resolveRoot` (extracted to [clustering.dart](flutter/lib/vision/clustering.dart) as pure helpers).
+- [x] Validate merge at click time, not submit — `_validateMergeNow` checks photo overlap inline; on conflict the caregiver gets a snackbar explaining "these groups share a photo, label them separately" and the merge is refused. No more all-labels-lost-to-error-screen
+- [x] Visual merge before submit — `_DisplayCluster` view collapses merged source clusters into one combined card with merged thumbnails, faceIds, and date range. Tap Merge → cards combine instantly
+- [x] "Merged" badge on hint cards — once both clusters resolve to the same root, the hint card recolors and shows "Merged" instead of the Merge button (mirrors React's `MergeHint.tsx`)
+- [x] Unmerge — combined cards expose a split icon in the header that strips merges pointing at that root, with transitive chain replay so the redirect map stays consistent
+- [x] Multi-select + bulk merge — every cluster card has a checkbox; sticky `Material` toolbar appears at ≥2 selected with "Merge selected"; per-pair validation runs at the seam so a single bad pair doesn't kill the whole bulk action
+- [x] Label carry-over — merging an unlabeled cluster A with labeled cluster B carries B's label to the surviving root (`_carryLabel`)
+- [x] Candidate aggregation — merged clusters surface the union of face-search suggestions from each source cluster, ranked by best score per person
+- [x] Friendly hint copy — merge hints render "**Sarah** and **Sarah** might be the same" using current labels, not raw `cluster_4f3a` ids
+- [x] Pending people in cluster dropdown — `_pendingPeople` lists `NewPersonLabel` names tagged on other clusters this session, surfaced in the "Existing person" picker as "Sarah (just added)" so a second cluster can re-use the same in-flight name and fold into one Person at submit
+
+### Live testing — Wave B remaining
+- [ ] Relationship picker on cluster-create — `NewPersonLabel` only carries `name`; user has no chance to set kinship until they navigate to the People graph after submit. Add the same 8-button role grid from [_AddRelativeSheet](flutter/lib/ui/caregiver/people_graph_screen.dart#L657) inline on the cluster card
+- [ ] Auto-link the primary caregiver as a `caregiver` relationship from SELF on profile save ([patient_profile_repository.dart](flutter/lib/data/patient_profile_repository.dart)). Today the SELF Person syncs but no edge is written
+- [ ] Relationship-name aliases — `husband`/`wife` → `spouse`, `brother`/`sister` → `sibling`, `mom`/`dad` → `parent`, `son`/`daughter` → `parent` (reverse direction). Add `RelationType.fromAlias(String)` in [relation_types.dart](flutter/lib/models/relation_types.dart) so any future free-text path normalizes
 
 ### PR 1 — Chat reliability
 - [ ] Tool loop: null-check `ModelResponse` from `sendToolResponse()` before exiting; on null/empty, return a graceful fallback string instead of `""` ([flutter/lib/agent/chat_flow.dart:104](flutter/lib/agent/chat_flow.dart#L104))
