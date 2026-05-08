@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../services/location_service.dart';
 import '../../services/speech_service.dart';
+import '../../services/tts_service.dart';
 import '../../vision/face_search.dart';
 import '../shared/theme.dart';
 
@@ -35,9 +37,11 @@ class _ChatTabState extends State<ChatTab> {
   final _scrollController = ScrollController();
   final _picker = ImagePicker();
   final _speech = SpeechService();
+  final _tts = TtsService();
   final _messages = <_DisplayMessage>[];
   bool _sending = false;
   bool _listening = false;
+  bool _speakReplies = false;
 
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
@@ -117,6 +121,14 @@ class _ChatTabState extends State<ChatTab> {
       setState(() {
         _messages.add(_DisplayMessage(role: 'assistant', text: reply));
       });
+      if (_speakReplies) {
+        unawaited(
+          _tts.speak(reply).catchError(
+            (Object e, StackTrace s) =>
+                debugPrint('chat_tab: tts.speak failed: $e\n$s'),
+          ),
+        );
+      }
     } catch (e) {
       setState(() {
         _messages.add(const _DisplayMessage(
@@ -138,13 +150,26 @@ class _ChatTabState extends State<ChatTab> {
     await _send();
   }
 
-  /// Mic button — push-to-talk dictation into the text field. The patient
-  /// still taps Send to commit, so a mis-recognition is correctable. Voice
-  /// output (TTS) is Phase 10 / Chirp 3 territory; this is input only.
+  /// Speaker toggle — flip between silent and read-aloud. When turning off
+  /// mid-utterance, cancel the in-flight speech so the patient isn't talked
+  /// over by stale audio.
+  Future<void> _onSpeakerTap() async {
+    setState(() => _speakReplies = !_speakReplies);
+    if (!_speakReplies) {
+      await _tts.stop();
+    }
+  }
+
+  /// Mic button — push-to-talk dictation that auto-sends on end-of-speech.
+  /// The recognizer fires `onFinal` after `pauseFor` of silence (2s by
+  /// default in `SpeechService`), and we send immediately so the patient
+  /// doesn't have to find the Send button after speaking. Tapping mic
+  /// again mid-listen cancels without sending.
   Future<void> _onMicTap() async {
     if (_sending) return;
     if (_listening) {
-      await _speech.stop();
+      await _speech.cancel();
+      if (mounted) setState(() => _listening = false);
       return;
     }
     setState(() => _listening = true);
@@ -161,6 +186,9 @@ class _ChatTabState extends State<ChatTab> {
           selection: TextSelection.collapsed(offset: finalText.length),
         );
         if (mounted) setState(() => _listening = false);
+        if (finalText.trim().isNotEmpty) {
+          unawaited(_send());
+        }
       },
       onError: (message) {
         if (!mounted) return;
@@ -224,6 +252,7 @@ class _ChatTabState extends State<ChatTab> {
   @override
   void dispose() {
     _speech.cancel();
+    _tts.stop();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -264,9 +293,11 @@ class _ChatTabState extends State<ChatTab> {
             controller: _controller,
             sending: _sending,
             listening: _listening,
+            speakReplies: _speakReplies,
             onSend: _send,
             onCameraTap: _onCameraTap,
             onMicTap: _onMicTap,
+            onSpeakerTap: _onSpeakerTap,
           ),
         ],
       ),
@@ -278,17 +309,21 @@ class _ChatInputBar extends StatelessWidget {
   final TextEditingController controller;
   final bool sending;
   final bool listening;
+  final bool speakReplies;
   final Future<void> Function() onSend;
   final Future<void> Function() onCameraTap;
   final Future<void> Function() onMicTap;
+  final Future<void> Function() onSpeakerTap;
 
   const _ChatInputBar({
     required this.controller,
     required this.sending,
     required this.listening,
+    required this.speakReplies,
     required this.onSend,
     required this.onCameraTap,
     required this.onMicTap,
+    required this.onSpeakerTap,
   });
 
   @override
@@ -326,6 +361,18 @@ class _ChatInputBar extends StatelessWidget {
                 listening ? Icons.mic : Icons.mic_none,
                 size: 28,
                 color: listening ? colors.error : colors.primary,
+              ),
+            ),
+          ),
+          Semantics(
+            label: speakReplies ? 'Mute Zekra' : 'Read replies aloud',
+            button: true,
+            child: IconButton(
+              onPressed: onSpeakerTap,
+              icon: Icon(
+                speakReplies ? Icons.volume_up : Icons.volume_off,
+                size: 28,
+                color: speakReplies ? colors.primary : colors.onSurfaceVariant,
               ),
             ),
           ),

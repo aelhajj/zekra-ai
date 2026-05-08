@@ -61,6 +61,12 @@ class SettingsRepository {
     store.settingsBox.put(settings);
   }
 
+  void setSpeakRepliesEnabled(bool enabled) {
+    final settings = getOrCreate();
+    settings.speakRepliesEnabled = enabled;
+    store.settingsBox.put(settings);
+  }
+
   PinAttemptOutcome verifyPin(String pin, {DateTime? now}) {
     final settings = get();
     if (settings == null || settings.pinHash.isEmpty) {
