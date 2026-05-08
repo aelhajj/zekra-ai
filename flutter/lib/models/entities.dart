@@ -295,6 +295,11 @@ class MedLogEntity {
   String confirmedBy;
   String? notes;
 
+  /// Caregiver-marked "patient skipped this dose". Distinct from "no log" —
+  /// means the dose is *resolved* (we asked, the answer was no), so it stops
+  /// surfacing in the unverified queue and isn't counted toward adherence.
+  bool skipped;
+
   final medSchedule = ToOne<MedScheduleEntity>();
 
   MedLogEntity({
@@ -302,6 +307,7 @@ class MedLogEntity {
     String? takenAt,
     required this.confirmedBy,
     this.notes,
+    this.skipped = false,
   }) : takenAt = takenAt ?? DateTime.now().toIso8601String();
 }
 

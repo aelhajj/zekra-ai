@@ -133,7 +133,7 @@
     },
     {
       "id": "3:7901773283753293395",
-      "lastPropertyId": "6:94221055522359541",
+      "lastPropertyId": "7:7700000000000000007",
       "name": "MedLogEntity",
       "properties": [
         {
@@ -171,6 +171,11 @@
           "type": 11,
           "flags": 520,
           "relationTarget": "MedScheduleEntity"
+        },
+        {
+          "id": "7:7700000000000000007",
+          "name": "skipped",
+          "type": 1
         }
       ],
       "relations": []
@@ -553,7 +558,7 @@
     },
     {
       "id": "11:3859787099363582793",
-      "lastPropertyId": "10:3414204347778741906",
+      "lastPropertyId": "11:4517681800847500570",
       "name": "PatientProfileEntity",
       "properties": [
         {
@@ -605,6 +610,11 @@
         {
           "id": "10:3414204347778741906",
           "name": "caregiverPhone",
+          "type": 9
+        },
+        {
+          "id": "11:4517681800847500570",
+          "name": "caregiverName",
           "type": 9
         }
       ],

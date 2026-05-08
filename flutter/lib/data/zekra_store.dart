@@ -244,7 +244,34 @@ class ZekraStore {
 
   // ─── MedLog ──────────────────────────────────────────────────────────────
 
-  int putMedLog(MedLogEntity log) => medLogBox.put(log);
+  /// Insert a dose log, deduping double-taps. If a log for the same
+  /// `medSchedule` was inserted within [_medLogDedupeWindow], the new write
+  /// is dropped and the existing row's id returned. Reason: AD patients
+  /// often re-tap the "Taken" button before the UI repaints, and the cost
+  /// of a duplicate log is silent overdose-risk in the adherence display.
+  /// The window only applies to *active* (non-skipped) confirmations — a
+  /// caregiver explicitly recording a skipped dose right after a taken one
+  /// should still go through.
+  int putMedLog(MedLogEntity log) {
+    if (!log.skipped) {
+      final scheduleId = log.medSchedule.targetId;
+      if (scheduleId != 0) {
+        final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
+        final recent = medLogBox
+            .query(
+              MedLogEntity_.medSchedule.equals(scheduleId) &
+                  MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()) &
+                  MedLogEntity_.skipped.equals(false),
+            )
+            .build()
+            .find();
+        if (recent.isNotEmpty) return recent.first.obxId;
+      }
+    }
+    return medLogBox.put(log);
+  }
+
+  static const Duration _medLogDedupeWindow = Duration(seconds: 60);
 
   /// Logs for a specific schedule, optionally filtered to today.
   List<MedLogEntity> logsForSchedule(String scheduleUid, {bool todayOnly = false}) {
@@ -255,6 +282,40 @@ class ZekraStore {
 
     final todayPrefix = DateTime.now().toIso8601String().substring(0, 10);
     return logs.where((l) => l.takenAt.startsWith(todayPrefix)).toList();
+  }
+
+  /// Today's dose times for [schedule] that are 6h+ past with no log
+  /// claiming them. Surfaces on the caregiver's "Unverified doses" panel —
+  /// the patient view stops showing these so AD patients aren't asked to
+  /// recall whether they took a pill hours ago. The same `[dose-30min,
+  /// dose+4h]` window used by the patient card defines "claimed" here.
+  List<DateTime> unverifiedDosesToday(MedScheduleEntity schedule) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final logs = logsForSchedule(schedule.uid, todayOnly: true);
+    final logTimes = logs
+        .map((l) => (DateTime.tryParse(l.takenAt), l))
+        .where((p) => p.$1 != null)
+        .toList();
+
+    final unverified = <DateTime>[];
+    for (final timeStr in schedule.times) {
+      final parts = timeStr.split(':');
+      if (parts.length != 2) continue;
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+      if (hour == null || minute == null) continue;
+      final dose = today.add(Duration(hours: hour, minutes: minute));
+      if (now.isBefore(dose.add(const Duration(hours: 6)))) continue;
+      final earliest = dose.subtract(const Duration(minutes: 30));
+      final latest = dose.add(const Duration(hours: 4));
+      final claimed = logTimes.any((p) {
+        final t = p.$1!;
+        return !t.isBefore(earliest) && !t.isAfter(latest);
+      });
+      if (!claimed) unverified.add(dose);
+    }
+    return unverified;
   }
 
   /// Med doses logged across all schedules. Lexicographic compare on

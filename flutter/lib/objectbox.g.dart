@@ -169,7 +169,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(3, 7901773283753293395),
     name: 'MedLogEntity',
-    lastPropertyId: const obx_int.IdUid(6, 94221055522359541),
+    lastPropertyId: const obx_int.IdUid(7, 7700000000000000007),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -211,6 +211,12 @@ final _entities = <obx_int.ModelEntity>[
         indexId: const obx_int.IdUid(8, 878731597607832413),
         relationField: 'medSchedule',
         relationTarget: 'MedScheduleEntity',
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(7, 7700000000000000007),
+        name: 'skipped',
+        type: 1,
+        flags: 0,
       ),
     ],
     relations: <obx_int.ModelRelation>[],
@@ -1118,13 +1124,14 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final notesOffset = object.notes == null
             ? null
             : fbb.writeString(object.notes!);
-        fbb.startTable(7);
+        fbb.startTable(8);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, takenAtOffset);
         fbb.addOffset(3, confirmedByOffset);
         fbb.addOffset(4, notesOffset);
         fbb.addInt64(5, object.medSchedule.targetId);
+        fbb.addBool(6, object.skipped);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1143,11 +1150,18 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final notesParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGetNullable(buffer, rootOffset, 12);
+        final skippedParam = const fb.BoolReader().vTableGet(
+          buffer,
+          rootOffset,
+          16,
+          false,
+        );
         final object = MedLogEntity(
           uid: uidParam,
           takenAt: takenAtParam,
           confirmedBy: confirmedByParam,
           notes: notesParam,
+          skipped: skippedParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
         object.medSchedule.targetId = const fb.Int64Reader().vTableGet(
           buffer,
@@ -2111,6 +2125,11 @@ class MedLogEntity_ {
       obx.QueryRelationToOne<MedLogEntity, MedScheduleEntity>(
         _entities[2].properties[5],
       );
+
+  /// See [MedLogEntity.skipped].
+  static final skipped = obx.QueryBooleanProperty<MedLogEntity>(
+    _entities[2].properties[6],
+  );
 }
 
 /// [MedScheduleEntity] entity fields to define ObjectBox queries.

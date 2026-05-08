@@ -9,6 +9,16 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/med_schedule_materializer.dart';
 
+/// One scheduled dose today that hasn't been confirmed yet — built from
+/// `ZekraStore.unverifiedDosesToday` and surfaced as the top banner on the
+/// caregiver Meds screen. Caregiver acts on each dose with "Mark taken" or
+/// "Skipped"; the patient is never asked because AD recall is unreliable.
+class _UnverifiedDose {
+  final MedScheduleEntity schedule;
+  final DateTime scheduledFor;
+  const _UnverifiedDose({required this.schedule, required this.scheduledFor});
+}
+
 /// Caregiver-only screen. Lists every [MedScheduleEntity] (active first,
 /// paused below) and lets the caregiver add, edit, deactivate, or delete
 /// schedules. Saving routes through [MedScheduleMaterializer] which spawns
@@ -70,11 +80,31 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
     _store.deleteMedSchedule(schedule.uid);
   }
 
+  void _resolveDose(_UnverifiedDose dose, {required bool taken}) {
+    final log = MedLogEntity(
+      uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
+      takenAt: dose.scheduledFor.toIso8601String(),
+      confirmedBy: taken ? 'caregiver' : 'caregiver_skipped',
+      skipped: !taken,
+    );
+    log.medSchedule.target = dose.schedule;
+    _store.putMedLog(log);
+    setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final all = ref.watch(allMedSchedulesProvider).value ?? const [];
     final active = all.where((s) => s.active).toList();
     final paused = all.where((s) => !s.active).toList();
+
+    final unverified = <_UnverifiedDose>[];
+    for (final schedule in active) {
+      for (final dose in _store.unverifiedDosesToday(schedule)) {
+        unverified.add(_UnverifiedDose(schedule: schedule, scheduledFor: dose));
+      }
+    }
+    unverified.sort((a, b) => a.scheduledFor.compareTo(b.scheduledFor));
 
     return Scaffold(
       body: SafeArea(
@@ -108,6 +138,12 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
                 child: ListView(
                   padding: const EdgeInsets.only(bottom: 24),
                   children: [
+                    if (unverified.isNotEmpty)
+                      _UnverifiedPanel(
+                        doses: unverified,
+                        onTaken: (d) => _resolveDose(d, taken: true),
+                        onSkipped: (d) => _resolveDose(d, taken: false),
+                      ),
                     if (active.isNotEmpty) ...[
                       _SectionHeader(label: 'Active', count: active.length),
                       for (final schedule in active)
@@ -136,6 +172,90 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
       ),
     );
   }
+}
+
+class _UnverifiedPanel extends StatelessWidget {
+  final List<_UnverifiedDose> doses;
+  final void Function(_UnverifiedDose) onTaken;
+  final void Function(_UnverifiedDose) onSkipped;
+
+  const _UnverifiedPanel({
+    required this.doses,
+    required this.onTaken,
+    required this.onSkipped,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      color: colors.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.health_and_safety, color: colors.onErrorContainer),
+                const SizedBox(width: 8),
+                Text(
+                  'Unverified doses today · ${doses.length}',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: colors.onErrorContainer,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Patient hasn\'t confirmed these. Check the pill organizer or '
+              'ask in person, then mark each one taken or skipped.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onErrorContainer,
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (final dose in doses)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${dose.schedule.medication} ${dose.schedule.dosage} · '
+                        '${_formatClock(dose.scheduledFor)}',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => onSkipped(dose),
+                      child: const Text('Skipped'),
+                    ),
+                    const SizedBox(width: 4),
+                    FilledButton(
+                      onPressed: () => onTaken(dose),
+                      child: const Text('Taken'),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _formatClock(DateTime t) {
+  final hour12 = t.hour == 0 ? 12 : (t.hour > 12 ? t.hour - 12 : t.hour);
+  final minute = t.minute.toString().padLeft(2, '0');
+  final ampm = t.hour < 12 ? 'AM' : 'PM';
+  return '$hour12:$minute $ampm';
 }
 
 class _SectionHeader extends StatelessWidget {
@@ -176,8 +296,11 @@ class _MedTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final times = schedule.times;
-    final todayLogs = store.logsForSchedule(schedule.uid, todayOnly: true);
-    final adherenceLabel = '${todayLogs.length}/${times.length} today';
+    final todayTaken = store
+        .logsForSchedule(schedule.uid, todayOnly: true)
+        .where((l) => !l.skipped)
+        .length;
+    final adherenceLabel = '$todayTaken/${times.length} today';
 
     return Card(
       child: ExpansionTile(
@@ -237,8 +360,9 @@ class _MedLogPanel extends StatelessWidget {
       ..sort((a, b) => b.takenAt.compareTo(a.takenAt));
 
     final expected = schedule.times.length * 7;
-    final logged = logs.length;
-    final missed = (expected - logged).clamp(0, expected);
+    final logged = logs.where((l) => !l.skipped).length;
+    final skipped = logs.where((l) => l.skipped).length;
+    final missed = (expected - logged - skipped).clamp(0, expected);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
@@ -250,6 +374,8 @@ class _MedLogPanel extends StatelessWidget {
             runSpacing: 4,
             children: [
               _stat(theme, 'Logged', '$logged', theme.colorScheme.primary),
+              if (skipped > 0)
+                _stat(theme, 'Skipped', '$skipped', theme.colorScheme.tertiary),
               _stat(theme, 'Missed', '$missed', theme.colorScheme.error),
               _stat(theme, 'Expected', '$expected', theme.colorScheme.outline),
             ],
@@ -268,11 +394,16 @@ class _MedLogPanel extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(
                   children: [
-                    const Icon(Icons.check_circle, size: 18),
+                    Icon(
+                      log.skipped ? Icons.cancel : Icons.check_circle,
+                      size: 18,
+                      color: log.skipped ? theme.colorScheme.tertiary : null,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '${_formatLogTime(log.takenAt)} · ${log.confirmedBy}',
+                        '${_formatLogTime(log.takenAt)} · '
+                        '${log.skipped ? "skipped" : log.confirmedBy}',
                         style: theme.textTheme.bodyMedium,
                       ),
                     ),

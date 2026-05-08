@@ -4,14 +4,19 @@ import 'package:uuid/uuid.dart';
 
 import '../models/entities.dart';
 import '../models/relation_types.dart';
+import '../vision/face_embedder.dart';
+import 'seed_photos.dart';
 import 'zekra_store.dart';
 
 /// Loads a small example family into the local ObjectBox so a freshly
 /// installed device has demo-ready content (people graph, today's events,
 /// memories, a med schedule, a couple of reminders).
 ///
-/// Photos are not seeded — face-recognition demos still need real reference
-/// photos via the caregiver's normal ingest flow. This seeds everything else.
+/// Reference photos are read from `assets/seed_family/{omar,sarah,mike,
+/// layla,dr_khoury}/` — anything bundled there gets embedded by ArcFace and
+/// linked to the corresponding [PersonEntity], so face recognition works
+/// against the seed family right after a fresh install. Folders may be
+/// empty; the seed tolerates zero photos for any given person.
 ///
 /// Idempotent guard: refuses to run if any non-SELF Person already exists,
 /// so a caregiver who has already started building a real family graph can't
@@ -24,6 +29,8 @@ class DemoSeedSummary {
   final int events;
   final int reminders;
   final int medSchedules;
+  final int photos;
+  final int faces;
 
   const DemoSeedSummary({
     required this.people,
@@ -32,6 +39,8 @@ class DemoSeedSummary {
     required this.events,
     required this.reminders,
     required this.medSchedules,
+    required this.photos,
+    required this.faces,
   });
 }
 
@@ -42,7 +51,11 @@ class DemoSeedRefused implements Exception {
   String toString() => 'DemoSeedRefused: $reason';
 }
 
-DemoSeedSummary seedDemoFamily(ZekraStore store) {
+Future<DemoSeedSummary> seedDemoFamily(
+  ZekraStore store, {
+  required FaceEmbedder embedder,
+  void Function(String stage)? onProgress,
+}) async {
   final self = store.selfPerson();
   if (self == null) {
     throw const DemoSeedRefused(
@@ -89,6 +102,7 @@ DemoSeedSummary seedDemoFamily(ZekraStore store) {
     description: 'Your family doctor for the past twelve years.',
   );
 
+  onProgress?.call('Writing people, memories, events…');
   for (final p in [omar, sarah, mike, layla, drKhoury]) {
     store.putPerson(p);
   }
@@ -186,6 +200,23 @@ DemoSeedSummary seedDemoFamily(ZekraStore store) {
     store.putReminder(r);
   }
 
+  // ─── Reference photos (optional — folders may be empty) ─────────────────
+  // We embed face vectors here so the patient "Who's with me?" flow can
+  // recognise the seeded family on a fresh install without going through the
+  // caregiver ingest workflow first.
+  var totalPhotos = 0;
+  var totalFaces = 0;
+  for (final p in [omar, sarah, mike, layla, drKhoury]) {
+    onProgress?.call('Adding photos for ${p.name}…');
+    final result = await seedPhotosForPerson(
+      person: p,
+      store: store,
+      embedder: embedder,
+    );
+    totalPhotos += result.photoCount;
+    totalFaces += result.faceCount;
+  }
+
   return DemoSeedSummary(
     people: 5,
     relationships: 5,
@@ -193,5 +224,7 @@ DemoSeedSummary seedDemoFamily(ZekraStore store) {
     events: 2,
     reminders: 2,
     medSchedules: 1,
+    photos: totalPhotos,
+    faces: totalFaces,
   );
 }
