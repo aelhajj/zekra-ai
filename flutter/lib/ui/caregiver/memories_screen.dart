@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 
@@ -26,17 +27,15 @@ class _MemoriesScreenState extends ConsumerState<MemoriesScreen> {
   }
 
   Future<void> _addMemory() async {
-    final saved = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => const _MemoryFormPage()),
     );
-    if (saved == true && mounted) setState(() {});
   }
 
   Future<void> _editMemory(MemoryEntity memory) async {
-    final saved = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => _MemoryFormPage(existing: memory)),
     );
-    if (saved == true && mounted) setState(() {});
   }
 
   Future<void> _deleteMemory(MemoryEntity memory) async {
@@ -65,12 +64,11 @@ class _MemoriesScreenState extends ConsumerState<MemoriesScreen> {
       _store.putPerson(person);
     }
     _store.deleteMemory(memory.uid);
-    if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    final memories = _store.listMemories()
+    final memories = [...?ref.watch(allMemoriesProvider).value]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
     return Scaffold(
@@ -194,6 +192,7 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
   final _dateController = TextEditingController();
 
   final Set<String> _selectedPersonUids = {};
+  bool _isSaving = false;
 
   @override
   void initState() {
@@ -217,7 +216,10 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
   }
 
   Future<void> _save() async {
+    if (_isSaving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    setState(() => _isSaving = true);
 
     final existing = widget.existing;
     final uid = existing?.uid ?? 'mem_${_uuid.v4()}';
@@ -232,26 +234,38 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     );
-    _store.putMemory(memory);
 
-    // Diff against the prior linked-people set so removals actually take
-    // effect on edit. ToMany.add is idempotent; .removeWhere handles the
-    // backlink un-link.
-    final priorPersonUids = existing?.people.map((p) => p.uid).toSet() ?? {};
-    final addedUids = _selectedPersonUids.difference(priorPersonUids);
-    final removedUids = priorPersonUids.difference(_selectedPersonUids);
+    try {
+      _store.putMemory(memory);
 
-    for (final personUid in addedUids) {
-      final person = _store.getPersonByUid(personUid);
-      if (person == null) continue;
-      person.memories.add(memory);
-      _store.putPerson(person);
-    }
-    for (final personUid in removedUids) {
-      final person = _store.getPersonByUid(personUid);
-      if (person == null) continue;
-      person.memories.removeWhere((m) => m.uid == memory.uid);
-      _store.putPerson(person);
+      // Diff against the prior linked-people set so removals actually take
+      // effect on edit. ToMany.add is idempotent; .removeWhere handles the
+      // backlink un-link.
+      final priorPersonUids =
+          existing?.people.map((p) => p.uid).toSet() ?? {};
+      final addedUids = _selectedPersonUids.difference(priorPersonUids);
+      final removedUids = priorPersonUids.difference(_selectedPersonUids);
+
+      for (final personUid in addedUids) {
+        final person = _store.getPersonByUid(personUid);
+        if (person == null) continue;
+        person.memories.add(memory);
+        _store.putPerson(person);
+      }
+      for (final personUid in removedUids) {
+        final person = _store.getPersonByUid(personUid);
+        if (person == null) continue;
+        person.memories.removeWhere((m) => m.uid == memory.uid);
+        _store.putPerson(person);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isSaving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Couldn\'t save: $e')),
+        );
+      }
+      return;
     }
 
     if (!mounted) return;
@@ -336,13 +350,23 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
                 ),
               const SizedBox(height: 24),
               FilledButton.icon(
-                onPressed: _save,
-                icon: const Icon(Icons.save),
-                label: Text(isEdit ? 'Save changes' : 'Create memory'),
+                onPressed: _isSaving ? null : _save,
+                icon: _isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.save),
+                label: Text(
+                  _isSaving
+                      ? 'Saving…'
+                      : (isEdit ? 'Save changes' : 'Create memory'),
+                ),
               ),
               const SizedBox(height: 8),
               TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
+                onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
                 child: const Text('Cancel'),
               ),
             ],

@@ -12,7 +12,13 @@ class PersonEntity {
   String uid;
 
   String name;
-  String relationship;
+
+  /// True for the singleton SELF row (the patient themselves). One per install,
+  /// created at onboarding and kept in sync with [PatientProfileEntity]. Face
+  /// search and `get_memories` filter `isSelf == true` out so the patient
+  /// never matches herself and the agent never narrates her back to herself.
+  bool isSelf;
+
   String? dateOfBirth;
   String? description;
   String? notes;
@@ -29,7 +35,7 @@ class PersonEntity {
   PersonEntity({
     required this.uid,
     required this.name,
-    required this.relationship,
+    this.isSelf = false,
     this.dateOfBirth,
     this.description,
     this.notes,
@@ -325,12 +331,18 @@ class SettingsEntity {
   /// Caregiver opted into biometric shortcut during onboarding.
   bool biometricEnabled;
 
+  /// Patient turned the speaker on in chat — replies are read aloud via
+  /// platform TTS. Defaults to off so first-launch is silent and the
+  /// patient discovers the toggle.
+  bool speakRepliesEnabled;
+
   SettingsEntity({
     this.pinHash = '',
     this.pinSalt = '',
     this.failedAttempts = 0,
     this.lockoutUntilMs,
     this.biometricEnabled = false,
+    this.speakRepliesEnabled = false,
   });
 }
 

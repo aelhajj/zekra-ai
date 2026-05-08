@@ -19,6 +19,33 @@
 - ~~Mapbox upgrade — switched from Geocoding v6 to Search Box API (`/suggest` → `/retrieve`) so POI / business / landmark queries resolve ("Centre Bell" works)~~
 - ~~Embedding model upgrade — InsightFace `buffalo_sc` → `buffalo_l` (top-1 70% → 73%)~~
 
+## Stabilization fixes (blocking — app feels half-done)
+> From a 2026-05-07 thorough Dart review across `flutter/lib/`. Concrete bugs and silent failures, not redesigns. Tackle in three small PRs so each is reviewable.
+
+### PR 1 — Chat reliability
+- [ ] Tool loop: null-check `ModelResponse` from `sendToolResponse()` before exiting; on null/empty, return a graceful fallback string instead of `""` ([flutter/lib/agent/chat_flow.dart:104](flutter/lib/agent/chat_flow.dart#L104))
+- [ ] Per-tool timeout — wrap each dispatcher call in `.timeout(const Duration(seconds: 10))` with a typed fallback so a stuck camera / embedder doesn't freeze the whole turn ([flutter/lib/agent/chat_flow.dart:92-102](flutter/lib/agent/chat_flow.dart#L92))
+- [ ] TTS errors no longer silent — `_tts.speak(reply)` gets a `.catchError` that logs; consider surfacing as a one-time toast ([flutter/lib/ui/patient/chat_tab.dart:125](flutter/lib/ui/patient/chat_tab.dart#L125))
+- [ ] Face embed nulls surface to the user — try/catch around `faceEmbedder.embed(imagePath)`; show "Couldn't read this photo, try another" snackbar instead of a vanished image ([flutter/lib/ui/patient/chat_tab.dart:216](flutter/lib/ui/patient/chat_tab.dart#L216))
+- [ ] Stop collapsing all chat errors into "Something went wrong" — log the cause and include a short reason in the snackbar ([flutter/lib/ui/patient/chat_tab.dart:129-132](flutter/lib/ui/patient/chat_tab.dart#L129))
+- [ ] Add adversarial tests for `_parseGemma4ToolCalls` / `_gemma4ArgsToMap` (nested quotes, newlines, unicode in args) ([flutter/lib/agent/chat_flow.dart:122-193](flutter/lib/agent/chat_flow.dart#L122))
+
+### PR 2 — Reminders + meds reliability
+- [ ] Reminder scheduling can't silently no-op — `notification_service.dart:95` early-returns when `DateTime.tryParse` fails; log + return a typed error so the caregiver UI can show "Couldn't schedule, check the time" ([flutter/lib/services/notification_service.dart:95](flutter/lib/services/notification_service.dart#L95))
+- [ ] `MedLogEntity` constructed in dose-due flow is missing `takenAt = DateTime.now().toIso8601String()` ([flutter/lib/ui/patient/dose_due_screen.dart:106](flutter/lib/ui/patient/dose_due_screen.dart#L106))
+- [ ] `MedScheduleMaterializer` loop must break on OS notification-cap rejection and report "X of N reminders scheduled" instead of ploughing through silently ([flutter/lib/services/med_schedule_materializer.dart:59-60](flutter/lib/services/med_schedule_materializer.dart#L59))
+- [ ] Ingest pipeline rollback — wrap photo/face writes in a transaction (or stage to a temp dir and commit on success) so a mid-run crash doesn't leave orphaned faces; replace the generic "Something went wrong" toast with the underlying error ([flutter/lib/ui/caregiver/manage_tab.dart:86-131](flutter/lib/ui/caregiver/manage_tab.dart#L86))
+
+### PR 3 — Lifecycle + races
+- [ ] Voice-input mounted-check race — capture state ref before registering `onPartial` callback, check `mounted` inside the callback before each `setState`, cancel on dispose ([flutter/lib/ui/shell/patient_shell.dart:229](flutter/lib/ui/shell/patient_shell.dart#L229))
+- [ ] Move `_picker` / `_speech` / `_tts` from field initializers into `initState` and dispose in `dispose` so they don't outlive navigations with no reset ([flutter/lib/ui/patient/chat_tab.dart:38-40](flutter/lib/ui/patient/chat_tab.dart#L38))
+- [ ] `_locationFuture` regenerates on every `_refresh()` — cache with TTL (e.g. 60s) so the GPS isn't re-hit when nothing has changed ([flutter/lib/ui/patient/today_tab.dart:49](flutter/lib/ui/patient/today_tab.dart#L49))
+- [ ] Replace nested-ternary profile name fallback with `profile?.preferredName ?? profile?.name ?? ''` ([flutter/lib/main.dart:126-128](flutter/lib/main.dart#L126))
+
+### Cleanup (after the three PRs land)
+- [ ] Extract `_BuiltGraph` / `_Unit` / rendering pipeline out of `people_graph_screen.dart` (928 lines) into `flutter/lib/ui/caregiver/people_graph_layout.dart` so it's testable in isolation
+- [ ] Extract `_ReviewState` / `_SubmitState` handlers from `manage_tab.dart` (1459 lines) — current monolithic `_ManageTabState` is where new bugs hide
+
 ## Phase 4: Fine-tuning Gemma 4
 > Two LoRA adapters on Gemma 4 E2B via Unsloth (qualifies for Unsloth $10K track). Trains on Colab T4.
 
@@ -111,20 +138,20 @@
 
 ### People graph (in `CaregiverShell` People tab)
 > See [decisions.md 2026-04-27](docs/decisions.md#2026-04-27-people-graph--atomic-kinship-edges-self-as-person-graphview-ux). Atomic kinship edges (parent/spouse/sibling) + non-kin tags. Patient is a `PersonEntity(isSelf=true)`; `RelationshipEntity` is the only edge store. All composite relations (son-in-law, granddaughter, niece) are derived at narrative time via Dart graph traversal — no LLM in the relationship layer.
-- [ ] Add `bool isSelf` field to `PersonEntity`; regenerate ObjectBox bindings; backfill: `completeOnboarding` creates one Person mirroring `PatientProfileEntity` (name, preferredName, dateOfBirth) with `isSelf = true`
-- [ ] Sync hook — when `PatientProfileScreen` saves edits to name/preferredName/dateOfBirth, update the SELF Person in the same transaction
-- [ ] Constrain `RelationshipEntity.relationType` to a closed set: `parent | spouse | sibling | doctor | friend | neighbor | caregiver` (string with validation, not enum, to keep ObjectBox migrations cheap)
-- [ ] `writeRelationship(from, to, type)` helper — writes the edge plus its inverse atomically (`parent` ⇄ `child`-derived; `spouse` symmetric self-write; `sibling` symmetric self-write; non-kin self-write). Single source of truth for the inverse-pair table
-- [ ] Backfill migration — at first launch of the graph-aware build, walk all existing `PersonEntity` rows; parse `relationship` string ("daughter" → `child(SELF, person)`, "doctor" → `non-kin/doctor`); write atomic edges; clear the string. Tracked by a `Settings.graphMigrationDone` flag so it runs once per install
-- [ ] Drop `PersonEntity.relationship` from the schema after the migration window (one release later)
-- [ ] Add `graphview` to [pubspec.yaml](flutter/pubspec.yaml); regenerate lockfile
-- [ ] `flutter/lib/vision/relations.dart` (rename or split from existing logic) — pure-Dart traversal: `describeRelationToSelf(Person)` returns derived label ("son-in-law", "granddaughter") via BFS up to depth 2 from the SELF node. No LLM
-- [ ] `PeopleGraphScreen` — `graphview` tree layout centered on SELF on first open; pan/zoom; tap node → `PersonSheet`; the Person tab in `CaregiverShell` opens this
-- [ ] `PersonSheet` (bottom sheet) — Person card (photo, name, derived relation label, atomic relations list) + "Add relative" + "Edit" + "Delete person"
-- [ ] `AddRelativeSheet` — step 1: 4 large buttons (Parent / Spouse / Child / Sibling) plus 4 non-kin buttons; step 2: search-and-pick existing Person *or* "Add new person" inline form. On confirm: `writeRelationship` + close + re-center graph on the new person
-- [ ] Spouse-pair pre-pass + composite-node rendering — graph-builder walks `spouse` edges, groups Persons into couple units, collapses both parents' edges into one render-time edge anchored at the unit midpoint. `CoupleNode` widget = `Row(PersonCard, SpouseConnector, PersonCard)` with per-card `GestureDetector`. Standalone Persons (single parents, unmarried adults, doctors) degenerate to a lone `PersonCard`. See [decisions.md 2026-04-27 § Rendering](docs/decisions.md#2026-04-27-people-graph--atomic-kinship-edges-self-as-person-graphview-ux) for algorithm + edge cases
-- [ ] Tests — atomic edge inverse-pair correctness, traversal returns correct derived label for grandchild / niece / son-in-law / great-grandparent, backfill migration is idempotent and converts the seven canonical relationship strings ("daughter", "son", "spouse", "father", "mother", "brother", "sister") correctly
+- [x] Add `bool isSelf` field to `PersonEntity`; drop `relationship` string in the same change (no backfill — pre-production project, ObjectBox is wiped on dev devices)
+- [x] Sync hook — `PatientProfileRepository.save` upserts the SELF Person in the same `runInTransaction` as the profile write; reused by both onboarding and the caregiver-mode profile editor
+- [x] Constrain `RelationshipEntity.relationType` to a closed set ([flutter/lib/models/relation_types.dart](flutter/lib/models/relation_types.dart)): `parent | spouse | sibling | doctor | friend | neighbor | caregiver`, exposed as `RelationType.kinship` / `RelationType.symmetric` / `RelationType.nonKin` / `RelationType.all`
+- [x] `writeRelationship(from, to, type)` helper — transactional, validates type, dedups identical edges, writes the inverse row for symmetric types (spouse / sibling), debug-asserts the MVP "≤1 spouse per person" invariant. `deleteRelationship` removes the inverse for symmetric types in the same transaction
+- [x] Drop `PersonEntity.relationship` from the schema (folded into the same change as the `isSelf` add)
+- [x] Add `graphview` to [pubspec.yaml](flutter/pubspec.yaml) — already present from prototype work
+- [x] [flutter/lib/vision/relations.dart](flutter/lib/vision/relations.dart) — pure-Dart traversal: `describeRelationToSelf` covers spouse / parent / child / sibling / grandparent / grandchild / parent-in-law / child-in-law / sibling-in-law / aunt-uncle / niece-nephew + non-kin tags via BFS depth 2 from SELF. Plus `composeNarrativeRelation` for the Phase 6 "your son-in-law" prefix
+- [x] `PeopleGraphScreen` — real screen reading from `ZekraStore` snapshots; replaces the prototype with the same composite-unit algorithm. CaregiverShell People tab + AppBar entry both open it
+- [x] `PersonSheet` — `AlertDialog` (per [feedback_dialogs_over_bottom_sheets.md](memory)) showing name + derived label + atomic edges list + Add relative / Delete (Delete refuses on SELF, cascades all incident relationship rows in one transaction)
+- [x] `AddRelativeSheet` — 8-button role grid (4 kin + 4 non-kin) → existing-Person typeahead OR inline-create form. The `_canonicalize` helper handles direction so the UI's `Child` button writes `parent(anchor, new)`
+- [x] Spouse-pair composite-node rendering — pre-pass collapses each `spouse` edge into one `_Unit`; transferred from the prototype with edge cases (single parents, unmarried adults, doctors → standalone Social cluster). MVP happy-path: ≤1 spouse per person
+- [x] Tests — `relations_test.dart` covers 11 traversal cases incl. grandchild / niece-nephew / son-in-law; `zekra_store_relationship_test.dart` covers symmetric writes, dedup, type validation, self-loop rejection, cascade delete, refuses-to-delete-SELF; `patient_profile_repository_test.dart` extended with SELF Person sync (create / update-in-place / preferredName fallback). All ObjectBox-backed tests are gated behind `objectBoxSkipReason`
 - [ ] Patient-mode hook (Phase 6 dependency) — when the "Who's with me?" flow surfaces a recognized face, render the narrative using `describeRelationToSelf` so it always says "your son-in-law, Sarah's husband" not just "Mike"
+- [ ] **Followup — full ObjectBox regen.** The schema change is currently hand-patched in [flutter/lib/objectbox.g.dart](flutter/lib/objectbox.g.dart) and [flutter/lib/objectbox-model.json](flutter/lib/objectbox-model.json) because flutter_gemma's prebuilt macOS dylibs (`libGemmaModelConstraintProvider.dylib`, `libLiteRtMetalAccelerator.dylib`) lack `-headerpad_max_install_names` headerpad space, blocking Dart's `install_name_tool` rewrite during `dart run build_runner build` and `flutter test`. Re-run `dart run build_runner build --delete-conflicting-outputs` after the upstream fix (or after relinking the dylibs locally) to confirm bindings stabilise
 
 ## Phase 8: Reminders & notifications (Flutter)
 > See [decisions.md 2026-04-26](docs/decisions.md#2026-04-26-reminders-via-flutter_local_notifications--upfront-scheduling). No background jobs, no `workmanager` — schedule upfront on create/edit, top up on app open.
@@ -188,21 +215,39 @@
 - Real-time push via Google's `watch` endpoint — polling is fine
 - Multiple caregivers syncing into one patient profile
 
-## Phase 9.5: Voice input (patient chat)
-> Push-to-talk dictation into the existing chat. Platform STT (`speech_to_text`), not Gemma — `flutter_gemma` doesn't expose audio tokens, and on-device `SpeechRecognizer` / iOS `Speech` is faster and locale-aware. English-only to start; Send tap still required so mis-recognitions are correctable.
-- [x] `flutter/lib/services/speech_service.dart` — push-to-talk wrapper with partial + final callbacks, lazy init, `pauseFor` auto-stop
-- [x] Wire mic button in `chat_tab.dart` — swap snackbar for `_onMicTap`, red mic icon while listening, disabled while `_sending`
+## Phase 9.5: Voice input (patient chat + home tile)
+> Two entry points, one stack. Platform STT (`speech_to_text`), not Gemma — `flutter_gemma` doesn't expose audio tokens, and on-device `SpeechRecognizer` / iOS `Speech` is faster and locale-aware. English-only to start.
+- [x] `flutter/lib/services/speech_service.dart` — partial + final callbacks, lazy init, configurable `pauseFor` / `listenFor`
+- [x] Mic button in `chat_tab.dart` — push-to-toggle dictation into the text field, Send tap still required so mis-recognitions are correctable, red mic + disabled while `_sending`
+- [x] "Hold to talk" tile on patient home (`patient_shell.dart`) — primary CTA, press-and-hold via `Listener`, haptic on press, live partial transcript on the tile, release routes the final transcript through `ChatTab.initialMessage` for auto-send. Owns its own `SpeechService`
 - [x] iOS `Info.plist` — `NSMicrophoneUsageDescription` + `NSSpeechRecognitionUsageDescription`
-- [ ] On-device test on Pixel — verify mic perm prompt fires, partials stream, `pauseFor` auto-stops
+- [ ] On-device test on Pixel — verify mic perm prompt fires on first tile press, partials stream, release sends, drag-off cancels, empty transcript shows toast
 - [ ] Arabic locale — add a locale picker (caregiver setting) once English flow is validated
-- [ ] Stretch: hands-free / wake-word — keeps mic open across turns. Battery + privacy review needed; defer alongside Phase 10
+- [ ] Decision: drop wake-word / hands-free entirely — battery cost (2-8% per day for third-party always-on, no Pixel DSP path), privacy disclosure burden, Picovoice doesn't unlock Phase 10 voice cloning. Talk tile gets us 90% of the win. Capture rationale in `docs/decisions.md` next commit
 
-## Phase 10: Voice output — Chirp 3 TTS (stretch)
-> Narratives in a caregiver's cloned voice. Familiar voices work even in advanced dementia.
+## Phase 10: Voice output
+> Patient hears Zekra's replies, not just reads them. Two layers — platform TTS as the shipping baseline (free, on-device, no allow-list), Chirp 3 cloned voices as the hackathon-story stretch.
+
+### Phase 10.0: Platform TTS (shipping baseline)
+- [x] `flutter/lib/services/tts_service.dart` — `flutter_tts` wrapper, lazy `_ensureConfigured`, English/0.45 rate, `awaitSpeakCompletion(true)` so successive replies don't stomp each other
+- [x] Speaker toggle in `chat_tab.dart` input bar — default off, auto-speaks assistant replies when on, cancels in-flight audio on toggle-off + dispose
+- [ ] On-device test on Pixel — toggle on, send a turn, verify reply is read aloud and that toggling off mid-utterance cuts the audio
+- [ ] Persist toggle state in `SettingsEntity` so the patient doesn't have to re-enable per launch (single bool, default false)
+
+### Phase 10.1: Chirp 3 cloned voice (stretch)
+> Narratives in a caregiver's cloned voice. Familiar voices work even in advanced dementia. Slots in behind the same `TtsService.speak` interface.
 - [ ] Request Chirp 3 Instant Custom Voice allow-list access (Google Cloud)
 - [ ] Caregiver voice recording flow — 10-sec clip + consent
 - [ ] Chirp 3 integration — voice cloning, store voice ID locally
-- [ ] Patient app — narrative → TTS → audio playback in cloned voice
+- [ ] `TtsService` engine swap — route `speak()` to Chirp 3 audio bytes when a cloned voice is selected, fall back to platform TTS otherwise
+
+## Phase 10.5: Android home-screen widget (post-hackathon)
+> Kiosk shortcut: a "Talk to Zekra" widget the patient sees on their phone's launcher home, not just inside the app. Saves one tap. Demo-video friendly.
+> The widget itself can't run Flutter — Android home-screen widgets are `RemoteViews` in the launcher's process, no engine, no Skia. So the widget is hand-written native (XML layout + Kotlin `AppWidgetProvider`); tap fires a `PendingIntent` with action `zekra.VOICE` that the Flutter side intercepts and jumps straight into the talk-tile listening state.
+- [ ] Android: `widget_voice.xml` layout (`RemoteViews`), `VoiceWidgetProvider.kt`, register in `AndroidManifest.xml`, app widget metadata XML
+- [ ] Deep-link intent handling — Flutter side reads launch intent, if action is `zekra.VOICE` skip to patient home with talk-tile pre-armed (or auto-start listening)
+- [ ] Optional widget data sync — show patient's name + greeting on the widget face. [`home_widget`](https://pub.dev/packages/home_widget) bridges Flutter ↔ SharedPreferences ↔ widget
+- [ ] iOS parity (separate WidgetKit target, App Group for shared data) — only if iOS becomes a real demo target
 
 ## Phase 11: Wearable (stretch)
 - [ ] Flutter wearable target — Android smart glasses or BLE companion

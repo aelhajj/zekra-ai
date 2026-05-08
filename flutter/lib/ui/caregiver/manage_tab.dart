@@ -11,6 +11,7 @@ import '../../vision/clustering.dart';
 import '../../vision/face_embedder.dart';
 import '../../vision/face_search.dart';
 import '../../vision/ingest_pipeline.dart';
+import '../../vision/relations.dart';
 import '../shared/theme.dart';
 
 // ─── FSM states ─────────────────────────────────────────────────────────────
@@ -613,7 +614,6 @@ class _ClusterCardState extends State<_ClusterCard> {
   String _mode = 'skip';
   String? _selectedPersonUid;
   final _newNameController = TextEditingController();
-  final _newRelationshipController = TextEditingController();
 
   @override
   void initState() {
@@ -634,10 +634,9 @@ class _ClusterCardState extends State<_ClusterCard> {
       case ExistingPersonLabel(personUid: final uid):
         _mode = 'existing';
         _selectedPersonUid = uid;
-      case NewPersonLabel(name: final name, relationship: final rel):
+      case NewPersonLabel(name: final name):
         _mode = 'new';
         _newNameController.text = name;
-        _newRelationshipController.text = rel;
       case SkipLabel():
         _mode = 'skip';
     }
@@ -652,10 +651,7 @@ class _ClusterCardState extends State<_ClusterCard> {
       case 'new':
         final name = _newNameController.text.trim();
         if (name.isNotEmpty) {
-          widget.onLabelChanged(NewPersonLabel(
-            name,
-            relationship: _newRelationshipController.text.trim(),
-          ));
+          widget.onLabelChanged(NewPersonLabel(name));
         }
       default:
         widget.onLabelChanged(SkipLabel());
@@ -665,7 +661,6 @@ class _ClusterCardState extends State<_ClusterCard> {
   @override
   void dispose() {
     _newNameController.dispose();
-    _newRelationshipController.dispose();
     super.dispose();
   }
 
@@ -798,7 +793,7 @@ class _ClusterCardState extends State<_ClusterCard> {
                   for (final person in people)
                     DropdownMenuItem(
                       value: person.uid,
-                      child: Text('${person.name} (${person.relationship})'),
+                      child: Text(person.name),
                     ),
                 ],
                 onChanged: (uid) {
@@ -816,16 +811,6 @@ class _ClusterCardState extends State<_ClusterCard> {
                 decoration: const InputDecoration(
                   labelText: 'Name',
                   hintText: 'e.g. Sarah',
-                ),
-                textCapitalization: TextCapitalization.words,
-                onChanged: (_) => _emitLabel(),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _newRelationshipController,
-                decoration: const InputDecoration(
-                  labelText: 'Relationship',
-                  hintText: 'e.g. Daughter',
                 ),
                 textCapitalization: TextCapitalization.words,
                 onChanged: (_) => _emitLabel(),
@@ -1036,10 +1021,14 @@ class _PersonCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final memoryCount = store.memoriesForPerson(person.uid).length;
+    final relation = describeRelationToSelf(person.uid, store.relationGraphSnapshot());
+    final subtitle = relation == 'family' || relation == 'unknown'
+        ? (memoryCount > 0 ? '$memoryCount memories' : '')
+        : '$relation${memoryCount > 0 ? " · $memoryCount memories" : ""}';
 
     return Card(
       child: Semantics(
-        label: '${person.name}, ${person.relationship}',
+        label: '${person.name}, $relation',
         child: ListTile(
           leading: CircleAvatar(
             radius: 28,
@@ -1050,10 +1039,12 @@ class _PersonCard extends StatelessWidget {
             ),
           ),
           title: Text(person.name, style: theme.textTheme.titleMedium),
-          subtitle: Text(
-            '${person.relationship}${memoryCount > 0 ? " · $memoryCount memories" : ""}',
-            style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
-          ),
+          subtitle: subtitle.isEmpty
+              ? null
+              : Text(
+                  subtitle,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+                ),
           trailing: IconButton(
             onPressed: () => _showActions(context),
             icon: const Icon(Icons.more_vert, size: 24),
@@ -1185,11 +1176,20 @@ class _PersonDetailPage extends StatelessWidget {
           ),
           gapMedium,
           Text(person.name, style: theme.textTheme.headlineLarge, textAlign: TextAlign.center),
-          Text(
-            person.relationship,
-            style: theme.textTheme.bodyLarge?.copyWith(color: colors.primary),
-            textAlign: TextAlign.center,
-          ),
+          Builder(builder: (_) {
+            final relation = describeRelationToSelf(
+              person.uid,
+              store.relationGraphSnapshot(),
+            );
+            if (relation == 'family' || relation == 'unknown') {
+              return const SizedBox.shrink();
+            }
+            return Text(
+              relation,
+              style: theme.textTheme.bodyLarge?.copyWith(color: colors.primary),
+              textAlign: TextAlign.center,
+            );
+          }),
 
           if (person.description != null && person.description!.isNotEmpty) ...[
             gapMedium,
@@ -1266,7 +1266,6 @@ class _PersonFormPage extends StatefulWidget {
 class _PersonFormPageState extends State<_PersonFormPage> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
-  late final TextEditingController _relationshipController;
   late final TextEditingController _descriptionController;
   late final TextEditingController _dobController;
 
@@ -1274,7 +1273,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.existing?.name ?? '');
-    _relationshipController = TextEditingController(text: widget.existing?.relationship ?? '');
     _descriptionController = TextEditingController(text: widget.existing?.description ?? '');
     _dobController = TextEditingController(text: widget.existing?.dateOfBirth ?? '');
   }
@@ -1282,7 +1280,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
   @override
   void dispose() {
     _nameController.dispose();
-    _relationshipController.dispose();
     _descriptionController.dispose();
     _dobController.dispose();
     super.dispose();
@@ -1293,7 +1290,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
 
     if (widget.existing != null) {
       widget.existing!.name = _nameController.text.trim();
-      widget.existing!.relationship = _relationshipController.text.trim();
       widget.existing!.description = _descriptionController.text.trim();
       widget.existing!.dateOfBirth = _dobController.text.trim().isNotEmpty
           ? _dobController.text.trim() : null;
@@ -1303,7 +1299,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
       final person = PersonEntity(
         uid: 'p_${uuid.v4().substring(0, 12)}',
         name: _nameController.text.trim(),
-        relationship: _relationshipController.text.trim(),
         description: _descriptionController.text.trim().isNotEmpty
             ? _descriptionController.text.trim() : null,
         dateOfBirth: _dobController.text.trim().isNotEmpty
@@ -1337,16 +1332,8 @@ class _PersonFormPageState extends State<_PersonFormPage> {
               validator: (v) => (v == null || v.trim().isEmpty) ? 'Name is required' : null,
             ),
             gapMedium,
-            TextFormField(
-              controller: _relationshipController,
-              decoration: const InputDecoration(
-                labelText: 'Relationship',
-                hintText: 'e.g. Daughter, Friend, Doctor',
-              ),
-              textCapitalization: TextCapitalization.words,
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Relationship is required' : null,
-            ),
-            gapMedium,
+            // Relationships are added in the People graph (caregiver shell →
+            // People tab → tap the new person → "Add relative"), not here.
             TextFormField(
               controller: _descriptionController,
               decoration: const InputDecoration(

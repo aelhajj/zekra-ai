@@ -1,9 +1,11 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/patient_profile_repository.dart';
+import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
@@ -15,21 +17,18 @@ import '../shared/theme.dart';
 DateTime endOfDay(DateTime day) =>
     DateTime(day.year, day.month, day.day, 23, 59, 59, 999, 999);
 
-class TodayTab extends StatefulWidget {
+class TodayTab extends ConsumerStatefulWidget {
   const TodayTab({super.key});
 
   @override
-  State<TodayTab> createState() => _TodayTabState();
+  ConsumerState<TodayTab> createState() => _TodayTabState();
 }
 
-class _TodayTabState extends State<TodayTab> {
+class _TodayTabState extends ConsumerState<TodayTab> {
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
   late final LocationService _locationService;
   late Future<String> _locationFuture;
-  List<ReminderEntity> _reminders = [];
-  List<MedScheduleEntity> _meds = [];
-  List<EventEntity> _events = [];
 
   @override
   void initState() {
@@ -38,27 +37,24 @@ class _TodayTabState extends State<TodayTab> {
     _profileRepo = PatientProfileRepository(_store);
     _locationService = LocationService(_store);
     _locationFuture = _locationService.inferLocation();
-    _refresh();
   }
 
   void _refresh() {
     setState(() {
-      _reminders = _todayReminders();
-      _meds = _store.listActiveSchedules();
-      _events = _todayEvents();
       _locationFuture = _locationService.inferLocation();
     });
   }
 
-  /// Pending reminders the patient should act on now: freeform todos (no
-  /// trigger time) plus anything triggering on or before end-of-today. Future
-  /// med doses stay in the DB but aren't surfaced until their day rolls
-  /// around — without this filter, a 14-day MedSchedule top-up floods the
-  /// home screen with 28 cards.
-  List<ReminderEntity> _todayReminders() {
+  /// Reminders the patient should see on the home screen: freeform todos (no
+  /// trigger time) plus anything triggering on or before end-of-today, with
+  /// medication-category entries excluded. Med doses already appear in the
+  /// dedicated Medications section; surfacing them again as imperative
+  /// reminder cards reads as "take this now" even when the dose time is
+  /// hours away. The notification still fires at the trigger time.
+  List<ReminderEntity> _filterTodayReminders(List<ReminderEntity> pending) {
     final cutoff = endOfDay(DateTime.now());
-    final pending = _store.listReminders(pendingOnly: true);
     return pending.where((r) {
+      if (r.category == 'medication') return false;
       final triggerAt = r.triggerAt;
       if (triggerAt == null) return true;
       final dt = DateTime.tryParse(triggerAt);
@@ -77,16 +73,25 @@ class _TodayTabState extends State<TodayTab> {
     return at.compareTo(bt);
   }
 
-  List<EventEntity> _todayEvents() {
+  List<EventEntity> _filterTodayEvents(List<EventEntity> events) {
     final todayPrefix = DateTime.now().toIso8601String().substring(0, 10);
-    return _store.listEvents().where((e) => e.eventDate.startsWith(todayPrefix)).toList();
+    return events.where((e) => e.eventDate.startsWith(todayPrefix)).toList();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final isEmpty = _reminders.isEmpty && _meds.isEmpty && _events.isEmpty;
+
+    final pendingReminders =
+        ref.watch(pendingRemindersProvider).value ?? const [];
+    final activeMeds =
+        ref.watch(activeMedSchedulesProvider).value ?? const [];
+    final allEvents = ref.watch(allEventsProvider).value ?? const [];
+
+    final reminders = _filterTodayReminders(pendingReminders);
+    final events = _filterTodayEvents(allEvents);
+    final isEmpty = reminders.isEmpty && activeMeds.isEmpty && events.isEmpty;
 
     return SafeArea(
       child: RefreshIndicator(
@@ -121,27 +126,28 @@ class _TodayTabState extends State<TodayTab> {
             ],
 
             // Medications
-            if (_meds.isNotEmpty) ...[
+            if (activeMeds.isNotEmpty) ...[
               _SectionHeader(icon: Icons.medication, title: 'Medications'),
               gapSmall,
-              for (final med in _meds) _MedCard(med: med, store: _store, onChanged: _refresh),
+              for (final med in activeMeds)
+                _MedCard(med: med, store: _store, onChanged: _refresh),
               gapMedium,
             ],
 
             // Reminders
-            if (_reminders.isNotEmpty) ...[
+            if (reminders.isNotEmpty) ...[
               _SectionHeader(icon: Icons.notifications_active, title: 'Reminders'),
               gapSmall,
-              for (final reminder in _reminders)
+              for (final reminder in reminders)
                 _ReminderCard(reminder: reminder, store: _store, onChanged: _refresh),
               gapMedium,
             ],
 
             // Events
-            if (_events.isNotEmpty) ...[
+            if (events.isNotEmpty) ...[
               _SectionHeader(icon: Icons.event, title: 'Events Today'),
               gapSmall,
-              for (final event in _events) _EventCard(event: event),
+              for (final event in events) _EventCard(event: event),
               gapMedium,
             ],
           ],

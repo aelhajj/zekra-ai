@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/notification_service.dart';
@@ -31,17 +32,15 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
   }
 
   Future<void> _addReminder() async {
-    final saved = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => const _ReminderFormPage()),
     );
-    if (saved == true && mounted) setState(() {});
   }
 
   Future<void> _editReminder(ReminderEntity reminder) async {
-    final saved = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => _ReminderFormPage(existing: reminder)),
     );
-    if (saved == true && mounted) setState(() {});
   }
 
   Future<void> _toggleDone(ReminderEntity reminder) async {
@@ -54,7 +53,6 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
       _store.markReminderDone(reminder.uid);
       await _scheduler.cancelReminder(reminder.uid);
     }
-    if (mounted) setState(() {});
   }
 
   Future<void> _deleteReminder(ReminderEntity reminder) async {
@@ -78,7 +76,6 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
     if (confirmed != true) return;
     await _scheduler.cancelReminder(reminder.uid);
     _store.deleteReminder(reminder.uid);
-    if (mounted) setState(() {});
   }
 
   List<ReminderEntity> _sortByTrigger(List<ReminderEntity> reminders) {
@@ -97,7 +94,7 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final all = _store.listReminders();
+    final all = ref.watch(allRemindersProvider).value ?? const [];
     final pending = _sortByTrigger(all.where((r) => !r.done).toList());
     final done = all.where((r) => r.done).toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -281,6 +278,7 @@ class _ReminderFormPageState extends ConsumerState<_ReminderFormPage> {
   DateTime? _triggerDateTime;
   String? _selectedPersonUid;
   String? _selectedMedScheduleUid;
+  bool _isSaving = false;
 
   @override
   void initState() {
@@ -332,7 +330,10 @@ class _ReminderFormPageState extends ConsumerState<_ReminderFormPage> {
   }
 
   Future<void> _save() async {
+    if (_isSaving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    setState(() => _isSaving = true);
 
     final existing = widget.existing;
     final uid = existing?.uid ?? 'rem_${_uuid.v4()}';
@@ -360,11 +361,21 @@ class _ReminderFormPageState extends ConsumerState<_ReminderFormPage> {
       if (med != null) reminder.medSchedule.target = med;
     }
 
-    // Cancel any prior schedule before re-scheduling — the uid is stable
-    // across edits, so a stale notification would fire alongside the new one.
-    await _scheduler.cancelReminder(uid);
-    _store.putReminder(reminder);
-    if (!reminder.done) await _scheduler.scheduleReminder(reminder);
+    try {
+      // Cancel any prior schedule before re-scheduling — the uid is stable
+      // across edits, so a stale notification would fire alongside the new one.
+      await _scheduler.cancelReminder(uid);
+      _store.putReminder(reminder);
+      if (!reminder.done) await _scheduler.scheduleReminder(reminder);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isSaving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Couldn\'t save: $e')),
+        );
+      }
+      return;
+    }
 
     if (!mounted) return;
     Navigator.of(context).pop(true);
@@ -486,13 +497,23 @@ class _ReminderFormPageState extends ConsumerState<_ReminderFormPage> {
               ],
               const SizedBox(height: 24),
               FilledButton.icon(
-                onPressed: _save,
-                icon: const Icon(Icons.save),
-                label: Text(isEdit ? 'Save changes' : 'Create reminder'),
+                onPressed: _isSaving ? null : _save,
+                icon: _isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.save),
+                label: Text(
+                  _isSaving
+                      ? 'Saving…'
+                      : (isEdit ? 'Save changes' : 'Create reminder'),
+                ),
               ),
               const SizedBox(height: 8),
               TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
+                onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
                 child: const Text('Cancel'),
               ),
               const SizedBox(height: 24),
