@@ -7,10 +7,12 @@ import 'package:uuid/uuid.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
+import '../../models/relation_types.dart';
 import '../../vision/clustering.dart';
 import '../../vision/face_embedder.dart';
 import '../../vision/face_search.dart';
 import '../../vision/ingest_pipeline.dart';
+import '../../vision/relations.dart';
 import '../shared/theme.dart';
 
 // ─── FSM states ─────────────────────────────────────────────────────────────
@@ -45,6 +47,93 @@ class IngestError extends IngestState {
   IngestError(this.message);
 }
 
+// ─── Display cluster (post-merge, UI-only) ──────────────────────────────────
+//
+// Mirror of the React frontend's `DisplayCluster`. A view over one or more
+// raw [Cluster]s after the caregiver's merges have been applied. The store
+// never sees this — at submit time we expand each display cluster's
+// [sourceClusterIds] back into per-source labels and pass `_merges` through
+// to [applyClusterLabels] which does the real merge in `applyMerges`.
+
+class _DisplayCluster {
+  final String clusterId;
+  final List<String> faceIds;
+  final List<String> representativeThumbnails;
+  final (String, String)? dateRange;
+
+  /// The original cluster ids that fold into this view. A singleton has one
+  /// entry equal to [clusterId]; a merged cluster has two or more.
+  final List<String> sourceClusterIds;
+
+  const _DisplayCluster({
+    required this.clusterId,
+    required this.faceIds,
+    required this.representativeThumbnails,
+    required this.dateRange,
+    required this.sourceClusterIds,
+  });
+
+  bool get isMerged => sourceClusterIds.length > 1;
+
+  factory _DisplayCluster.singleton(Cluster c) => _DisplayCluster(
+        clusterId: c.clusterId,
+        faceIds: c.faceIds,
+        representativeThumbnails: c.representativeThumbnails,
+        dateRange: c.dateRange,
+        sourceClusterIds: [c.clusterId],
+      );
+
+  factory _DisplayCluster.combined(String rootId, List<Cluster> members) {
+    final faces = [for (final m in members) ...m.faceIds];
+    final thumbs = [for (final m in members) ...m.representativeThumbnails]
+        .take(6)
+        .toList();
+    final ranges = members
+        .map((m) => m.dateRange)
+        .whereType<(String, String)>()
+        .toList();
+    (String, String)? combinedRange;
+    if (ranges.isNotEmpty) {
+      final starts = [for (final r in ranges) r.$1]..sort();
+      final ends = [for (final r in ranges) r.$2]..sort();
+      combinedRange = (starts.first, ends.last);
+    }
+    return _DisplayCluster(
+      clusterId: rootId,
+      faceIds: faces,
+      representativeThumbnails: thumbs,
+      dateRange: combinedRange,
+      sourceClusterIds: [for (final m in members) m.clusterId],
+    );
+  }
+
+  /// Stub used only when validation can't find the root cluster (shouldn't
+  /// happen in practice, but lets `_validateMergeNow` stay non-throwing).
+  factory _DisplayCluster.empty(String id) => _DisplayCluster(
+        clusterId: id,
+        faceIds: const [],
+        representativeThumbnails: const [],
+        dateRange: null,
+        sourceClusterIds: [id],
+      );
+}
+
+/// A new-person label the caregiver has tagged on another cluster in this
+/// session, surfaced in the "Existing person" picker so the same person can
+/// be reused across clusters before submit. Carries the originating
+/// `relationRole` (if any) so picking the pending person preserves the
+/// kinship choice from the first cluster.
+class _PendingPerson {
+  final String name;
+  final String? relationRole;
+  final String sourceClusterId;
+  const _PendingPerson({
+    required this.name,
+    required this.relationRole,
+    required this.sourceClusterId,
+  });
+}
+
 // ─── Main tab ───────────────────────────────────────────────────────────────
 
 class ManageTab extends StatefulWidget {
@@ -58,9 +147,16 @@ class _ManageTabState extends State<ManageTab> {
   late final ZekraStore _store;
   IngestState _state = IngestIdle();
 
-  // Review state — labels and merges
+  // Review state — labels keyed by *original* clusterId (post-merge UI maps
+  // them through the redirect map to whichever display cluster is active).
+  // Merges are kept as (surviving, absorbed) pairs in caregiver-tap order;
+  // applyMerges + buildRedirectMap chase transitive chains at the seams.
   final Map<String, ClusterLabel> _labels = {};
   final List<List<String>> _merges = [];
+
+  // Multi-select for bulk merge — display cluster ids the caregiver has
+  // checkbox-selected. Cleared on reset and after a bulk-merge action.
+  final Set<String> _selectedClusterIds = {};
 
   @override
   void initState() {
@@ -73,6 +169,223 @@ class _ManageTabState extends State<ManageTab> {
       _state = IngestIdle();
       _labels.clear();
       _merges.clear();
+      _selectedClusterIds.clear();
+    });
+  }
+
+  /// face_id → photo_id, derived from the current review state. Used for
+  /// click-time merge validation (refuse merging two clusters that share a
+  /// photo) without re-walking detections at every callback.
+  Map<String, String> _facePhotos(IngestReview review) {
+    return {
+      for (final d in review.detections) d.faceId: d.photoId,
+    };
+  }
+
+  /// Validate a candidate merge against the current display state. Returns
+  /// null if safe, or a human-readable reason otherwise. Runs at click time
+  /// so the caregiver gets an inline message instead of losing all label
+  /// work to a thrown exception at submit.
+  String? _validateMergeNow(String aId, String bId) {
+    final review = _state;
+    if (review is! IngestReview) return 'Not in review state';
+    final redirect = buildRedirectMap(_merges);
+    final rootA = resolveRoot(aId, redirect);
+    final rootB = resolveRoot(bId, redirect);
+    if (rootA == rootB) return null; // already merged — no-op, not an error
+
+    final displayClusters = _buildDisplayClusters(review.result.clusters);
+    final dcA = displayClusters.firstWhere(
+      (dc) => dc.clusterId == rootA,
+      orElse: () => _DisplayCluster.empty(rootA),
+    );
+    final dcB = displayClusters.firstWhere(
+      (dc) => dc.clusterId == rootB,
+      orElse: () => _DisplayCluster.empty(rootB),
+    );
+
+    final facePhotos = _facePhotos(review);
+    final photosA =
+        dcA.faceIds.map((fid) => facePhotos[fid]).whereType<String>().toSet();
+    final photosB =
+        dcB.faceIds.map((fid) => facePhotos[fid]).whereType<String>().toSet();
+    final overlap = photosA.intersection(photosB);
+    if (overlap.isNotEmpty) {
+      return 'These two groups share a photo, so they must be different '
+          'people detected in the same image. Skip the merge — label them '
+          'separately.';
+    }
+    return null;
+  }
+
+  /// Compute the visible cluster set after applying [_merges]. Pure over the
+  /// raw clusters + the merges list; runs each build (lists are small enough
+  /// that memoization isn't worth the bookkeeping).
+  List<_DisplayCluster> _buildDisplayClusters(List<Cluster> clusters) {
+    final redirect = buildRedirectMap(_merges);
+    final groups = <String, List<Cluster>>{};
+    for (final c in clusters) {
+      final root = resolveRoot(c.clusterId, redirect);
+      (groups[root] ??= []).add(c);
+    }
+    return [
+      for (final entry in groups.entries)
+        if (entry.value.length == 1)
+          _DisplayCluster.singleton(entry.value.first)
+        else
+          _DisplayCluster.combined(entry.key, entry.value),
+    ];
+  }
+
+  /// Resolve a label keyed on a display-cluster root id by checking each
+  /// source cluster — when a cluster is merged, the label may live under
+  /// any of its source ids. First non-skip label wins; otherwise [SkipLabel].
+  ClusterLabel _labelFor(_DisplayCluster dc) {
+    for (final sourceId in dc.sourceClusterIds) {
+      final label = _labels[sourceId];
+      if (label != null && label is! SkipLabel) return label;
+    }
+    return _labels[dc.clusterId] ?? SkipLabel();
+  }
+
+  /// Pending people the caregiver has tagged on *other* clusters in this
+  /// review session. Surfaced in each cluster's "Existing person" picker
+  /// alongside the stored people, so labeling a second cluster as the
+  /// already-tagged "Sarah" doesn't require finishing submit first.
+  List<_PendingPerson> _pendingPeople(String currentDisplayClusterId) {
+    final out = <String, _PendingPerson>{};
+    for (final entry in _labels.entries) {
+      final label = entry.value;
+      if (label is! NewPersonLabel) continue;
+      if (label.name.trim().isEmpty) continue;
+      // The tag's source cluster id is `entry.key`. Find which display
+      // cluster it now belongs to so we can skip self.
+      final redirect = buildRedirectMap(_merges);
+      final root = resolveRoot(entry.key, redirect);
+      if (root == currentDisplayClusterId) continue;
+      // De-dup by name so two clusters tagged "Sarah" surface as one entry.
+      // The first occurrence wins for `relationRole` — matches the
+      // first-write-wins rule in `applyClusterLabels`'s dedupe pass.
+      out.putIfAbsent(
+        label.name.toLowerCase(),
+        () => _PendingPerson(
+          name: label.name,
+          relationRole: label.relationRole,
+          sourceClusterId: entry.key,
+        ),
+      );
+    }
+    return out.values.toList();
+  }
+
+  void _onLabelChanged(String displayClusterId, ClusterLabel label) {
+    setState(() {
+      // Write the label against the display cluster's root id. Source-cluster
+      // entries are cleared so resolution via [_labelFor] stays unambiguous
+      // after edits to a previously-merged group.
+      final review = _state;
+      if (review is IngestReview) {
+        final redirect = buildRedirectMap(_merges);
+        for (final c in review.result.clusters) {
+          if (resolveRoot(c.clusterId, redirect) == displayClusterId) {
+            _labels[c.clusterId] = label;
+          }
+        }
+      } else {
+        _labels[displayClusterId] = label;
+      }
+    });
+  }
+
+  void _onMerge(String aId, String bId) {
+    final reason = _validateMergeNow(aId, bId);
+    if (reason != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(reason)),
+      );
+      return;
+    }
+    setState(() {
+      final redirect = buildRedirectMap(_merges);
+      final rootA = resolveRoot(aId, redirect);
+      final rootB = resolveRoot(bId, redirect);
+      if (rootA == rootB) return;
+      _merges.add([rootA, rootB]);
+      _carryLabel(rootA, rootB);
+      _selectedClusterIds.remove(rootB);
+    });
+  }
+
+  /// Bulk merge: take the lowest-id cluster as surviving and absorb the rest
+  /// in click order. Per-pair validation runs at the seam; failures abort
+  /// the bulk action with a snackbar so the caregiver can adjust.
+  void _onMergeSelected() {
+    final ids = _selectedClusterIds.toList();
+    if (ids.length < 2) return;
+    final surviving = ids.first;
+    final absorbed = ids.sublist(1);
+    for (final other in absorbed) {
+      final reason = _validateMergeNow(surviving, other);
+      if (reason != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(reason)),
+        );
+        return;
+      }
+    }
+    setState(() {
+      for (final other in absorbed) {
+        final redirect = buildRedirectMap(_merges);
+        final rootA = resolveRoot(surviving, redirect);
+        final rootB = resolveRoot(other, redirect);
+        if (rootA == rootB) continue;
+        _merges.add([rootA, rootB]);
+        _carryLabel(rootA, rootB);
+      }
+      _selectedClusterIds.clear();
+    });
+  }
+
+  /// On merge, if the surviving root has no label but the absorbed one does,
+  /// adopt it. Saves the caregiver from re-labeling after a merge.
+  void _carryLabel(String survivingRoot, String absorbedRoot) {
+    final survivingLabel = _labels[survivingRoot];
+    final absorbedLabel = _labels[absorbedRoot];
+    if ((survivingLabel == null || survivingLabel is SkipLabel) &&
+        absorbedLabel != null &&
+        absorbedLabel is! SkipLabel) {
+      _labels[survivingRoot] = absorbedLabel;
+    }
+  }
+
+  void _onUnmerge(String displayClusterId) {
+    setState(() {
+      // Drop every merge whose resolved root is this display cluster, then
+      // rebuild merges from the survivors so transitive chains stay sane.
+      final keep = <List<String>>[];
+      for (final pair in _merges) {
+        // Replay merges before this point to know what root *this* pair
+        // would have resolved to under the rebuilt list.
+        final replayRedirect = buildRedirectMap(keep);
+        final rootA = resolveRoot(pair[0], replayRedirect);
+        final rootB = resolveRoot(pair[1], replayRedirect);
+        if (rootA == displayClusterId || rootB == displayClusterId) continue;
+        keep.add(pair);
+      }
+      _merges
+        ..clear()
+        ..addAll(keep);
+      _selectedClusterIds.remove(displayClusterId);
+    });
+  }
+
+  void _onToggleSelect(String displayClusterId) {
+    setState(() {
+      if (_selectedClusterIds.contains(displayClusterId)) {
+        _selectedClusterIds.remove(displayClusterId);
+      } else {
+        _selectedClusterIds.add(displayClusterId);
+      }
     });
   }
 
@@ -134,27 +447,43 @@ class _ManageTabState extends State<ManageTab> {
   Future<void> _handleSubmit(IngestReview review) async {
     setState(() => _state = IngestSubmitting());
 
+    // Each display cluster's resolved label flows back to every one of its
+    // source clusters so [applyClusterLabels] (which iterates the
+    // post-applyMerges cluster list) sees a label keyed on the surviving root.
+    // Two source clusters of the same merged display cluster end up tagged
+    // with the same NewPersonLabel/ExistingPersonLabel — applyMerges discards
+    // the absorbed one before labeling, so only the surviving root is read.
+    final displayClusters = _buildDisplayClusters(review.result.clusters);
+    final resolvedLabels = <String, ClusterLabel>{};
+    for (final dc in displayClusters) {
+      final label = _labelFor(dc);
+      for (final sourceId in dc.sourceClusterIds) {
+        resolvedLabels[sourceId] = label;
+      }
+    }
+
     try {
       await applyClusterLabels(
         _store,
         review.result.clusters,
-        _labels,
+        resolvedLabels,
         _merges,
         review.detections,
       );
 
-      final assignedCount = _labels.values
-          .where((l) => l is! SkipLabel)
+      final assignedCount = displayClusters
+          .where((dc) => _labelFor(dc) is! SkipLabel)
           .length;
 
       setState(() {
         _state = IngestDone(
           photoCount: review.result.photoCount,
-          clusterCount: review.result.clusters.length,
+          clusterCount: displayClusters.length,
           assignedCount: assignedCount,
         );
         _labels.clear();
         _merges.clear();
+        _selectedClusterIds.clear();
       });
     } catch (e) {
       setState(() {
@@ -176,13 +505,22 @@ class _ManageTabState extends State<ManageTab> {
         IngestReview() => _ReviewPanel(
             review: _state as IngestReview,
             store: _store,
-            labels: _labels,
-            merges: _merges,
-            onLabelChanged: (clusterId, label) {
-              setState(() => _labels[clusterId] = label);
-            },
-            onMerge: (clusterA, clusterB) {
-              setState(() => _merges.add([clusterA, clusterB]));
+            displayClusters:
+                _buildDisplayClusters((_state as IngestReview).result.clusters),
+            labelFor: _labelFor,
+            pendingPeopleFor: _pendingPeople,
+            mergeCount: _merges.length,
+            selectedIds: _selectedClusterIds,
+            onLabelChanged: _onLabelChanged,
+            onMerge: _onMerge,
+            onUnmerge: _onUnmerge,
+            onToggleSelect: _onToggleSelect,
+            onMergeSelected: _onMergeSelected,
+            onClearSelection: () =>
+                setState(() => _selectedClusterIds.clear()),
+            isMerged: (a, b) {
+              final redirect = buildRedirectMap(_merges);
+              return resolveRoot(a, redirect) == resolveRoot(b, redirect);
             },
             onSubmit: () => _handleSubmit(_state as IngestReview),
             onCancel: _reset,
@@ -423,98 +761,234 @@ class _UploadAreaState extends State<_UploadArea> {
 class _ReviewPanel extends StatelessWidget {
   final IngestReview review;
   final ZekraStore store;
-  final Map<String, ClusterLabel> labels;
-  final List<List<String>> merges;
-  final void Function(String clusterId, ClusterLabel label) onLabelChanged;
-  final void Function(String clusterA, String clusterB) onMerge;
+  final List<_DisplayCluster> displayClusters;
+  final ClusterLabel Function(_DisplayCluster) labelFor;
+  final List<_PendingPerson> Function(String displayClusterId) pendingPeopleFor;
+  final int mergeCount;
+  final Set<String> selectedIds;
+  final void Function(String displayClusterId, ClusterLabel label)
+      onLabelChanged;
+  final void Function(String aId, String bId) onMerge;
+  final void Function(String displayClusterId) onUnmerge;
+  final void Function(String displayClusterId) onToggleSelect;
+  final VoidCallback onMergeSelected;
+  final VoidCallback onClearSelection;
+  final bool Function(String aId, String bId) isMerged;
   final VoidCallback onSubmit;
   final VoidCallback onCancel;
 
   const _ReviewPanel({
     required this.review,
     required this.store,
-    required this.labels,
-    required this.merges,
+    required this.displayClusters,
+    required this.labelFor,
+    required this.pendingPeopleFor,
+    required this.mergeCount,
+    required this.selectedIds,
     required this.onLabelChanged,
     required this.onMerge,
+    required this.onUnmerge,
+    required this.onToggleSelect,
+    required this.onMergeSelected,
+    required this.onClearSelection,
+    required this.isMerged,
     required this.onSubmit,
     required this.onCancel,
   });
+
+  /// Friendly per-display-cluster name from current labels — used in the
+  /// merge-hint copy ("**Sarah** and **Sarah**…") instead of raw cluster ids.
+  /// Falls back to a short prefix of the cluster id when unlabeled.
+  Map<String, String> _buildDisplayNames() {
+    final out = <String, String>{};
+    for (final dc in displayClusters) {
+      final label = labelFor(dc);
+      switch (label) {
+        case ExistingPersonLabel(personUid: final uid):
+          final person = store.getPersonByUid(uid);
+          out[dc.clusterId] =
+              person?.name ?? 'Group ${dc.clusterId.substring(0, 4)}';
+        case NewPersonLabel(name: final name) when name.trim().isNotEmpty:
+          out[dc.clusterId] = name;
+        default:
+          out[dc.clusterId] = 'Group ${dc.clusterId.substring(0, 4)}';
+      }
+    }
+    return out;
+  }
+
+  /// Raw cluster id → display root id, so merge hints (which reference
+  /// original ids) can resolve into the right display cluster's friendly name.
+  Map<String, String> _sourceToRoot() {
+    final out = <String, String>{};
+    for (final dc in displayClusters) {
+      for (final sourceId in dc.sourceClusterIds) {
+        out[sourceId] = dc.clusterId;
+      }
+    }
+    return out;
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final result = review.result;
-    final clusters = result.clusters;
     final mergeHints = result.mergeHints;
 
-    final labeledCount = labels.values.where((l) => l is! SkipLabel).length;
+    final displayNames = _buildDisplayNames();
+    final sourceToRoot = _sourceToRoot();
 
-    return Column(
+    final labeledCount =
+        displayClusters.where((dc) => labelFor(dc) is! SkipLabel).length;
+    final totalCount = displayClusters.length;
+
+    // Aggregate face-search candidates from all source clusters of each
+    // display cluster, so merging two clusters surfaces the union of their
+    // suggestions ranked by best score per person.
+    final aggregated = <String, List<FaceCandidate>>{};
+    for (final dc in displayClusters) {
+      final best = <String, FaceCandidate>{};
+      for (final sourceId in dc.sourceClusterIds) {
+        for (final cand in result.clusterCandidates[sourceId] ?? const []) {
+          final prior = best[cand.personId];
+          if (prior == null || cand.score > prior.score) {
+            best[cand.personId] = cand;
+          }
+        }
+      }
+      aggregated[dc.clusterId] = best.values.toList()
+        ..sort((a, b) => b.score.compareTo(a.score));
+    }
+
+    return Stack(
       children: [
-        // Header bar
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        Column(
+          children: [
+            // Header
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Review Clusters',
+                            style: theme.textTheme.headlineMedium),
+                        const SizedBox(height: 4),
+                        Text(
+                          '$labeledCount of $totalCount labeled'
+                          '${mergeCount > 0 ? " · $mergeCount merge${mergeCount > 1 ? "s" : ""} applied" : ""}',
+                          style: theme.textTheme.bodyMedium
+                              ?.copyWith(color: colors.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: onCancel,
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: onSubmit,
+                    child: const Text('Submit'),
+                  ),
+                ],
+              ),
+            ),
+
+            // Content
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  16, 0, 16, selectedIds.length >= 2 ? 88 : 16,
+                ),
+                children: [
+                  if (mergeHints.isNotEmpty) ...[
+                    Text('Suggested Merges',
+                        style: theme.textTheme.titleMedium),
+                    gapSmall,
+                    for (final hint in mergeHints)
+                      _MergeHintCard(
+                        hint: hint,
+                        nameA: displayNames[sourceToRoot[hint.clusterAId]] ??
+                            'Group',
+                        nameB: displayNames[sourceToRoot[hint.clusterBId]] ??
+                            'Group',
+                        merged: isMerged(hint.clusterAId, hint.clusterBId),
+                        onMerge: onMerge,
+                      ),
+                    gapMedium,
+                    const Divider(),
+                    gapSmall,
+                  ],
+
+                  for (final dc in displayClusters)
+                    _ClusterCard(
+                      displayCluster: dc,
+                      candidates: aggregated[dc.clusterId],
+                      pendingPeople: pendingPeopleFor(dc.clusterId),
+                      store: store,
+                      currentLabel: labelFor(dc),
+                      selected: selectedIds.contains(dc.clusterId),
+                      onLabelChanged: (label) =>
+                          onLabelChanged(dc.clusterId, label),
+                      onToggleSelect: () => onToggleSelect(dc.clusterId),
+                      onUnmerge: dc.isMerged
+                          ? () => onUnmerge(dc.clusterId)
+                          : null,
+                    ),
+
+                  gapLarge,
+                ],
+              ),
+            ),
+          ],
+        ),
+
+        // Sticky bulk-merge toolbar — appears when 2+ clusters are selected,
+        // anchored to the bottom so it doesn't push content around.
+        if (selectedIds.length >= 2)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: Material(
+              elevation: 6,
+              borderRadius: BorderRadius.circular(12),
+              color: colors.primaryContainer,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 16, vertical: 12),
+                child: Row(
                   children: [
-                    Text('Review Clusters', style: theme.textTheme.headlineMedium),
-                    const SizedBox(height: 4),
-                    Text(
-                      '$labeledCount of ${clusters.length} labeled',
-                      style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+                    Icon(Icons.merge, color: colors.onPrimaryContainer),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        '${selectedIds.length} groups selected',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: colors.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: onClearSelection,
+                      child: const Text('Cancel'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      onPressed: onMergeSelected,
+                      icon: const Icon(Icons.merge, size: 18),
+                      label: const Text('Merge selected'),
                     ),
                   ],
                 ),
               ),
-              TextButton(onPressed: onCancel, child: const Text('Cancel')),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: onSubmit,
-                child: const Text('Submit'),
-              ),
-            ],
+            ),
           ),
-        ),
-
-        // Content
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              // Merge hints
-              if (mergeHints.isNotEmpty) ...[
-                Text('Suggested Merges', style: theme.textTheme.titleMedium),
-                gapSmall,
-                for (final hint in mergeHints)
-                  _MergeHintCard(
-                    hint: hint,
-                    clusters: clusters,
-                    onMerge: onMerge,
-                  ),
-                gapMedium,
-                const Divider(),
-                gapSmall,
-              ],
-
-              // Cluster cards
-              for (final cluster in clusters)
-                _ClusterCard(
-                  cluster: cluster,
-                  candidates: result.clusterCandidates[cluster.clusterId],
-                  store: store,
-                  currentLabel: labels[cluster.clusterId] ?? SkipLabel(),
-                  onLabelChanged: (label) => onLabelChanged(cluster.clusterId, label),
-                ),
-
-              gapLarge,
-            ],
-          ),
-        ),
       ],
     );
   }
@@ -524,12 +998,16 @@ class _ReviewPanel extends StatelessWidget {
 
 class _MergeHintCard extends StatelessWidget {
   final MergeHint hint;
-  final List<Cluster> clusters;
+  final String nameA;
+  final String nameB;
+  final bool merged;
   final void Function(String, String) onMerge;
 
   const _MergeHintCard({
     required this.hint,
-    required this.clusters,
+    required this.nameA,
+    required this.nameB,
+    required this.merged,
     required this.onMerge,
   });
 
@@ -537,49 +1015,78 @@ class _MergeHintCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final clusterA = clusters.where((c) => c.clusterId == hint.clusterAId).firstOrNull;
-    final clusterB = clusters.where((c) => c.clusterId == hint.clusterBId).firstOrNull;
+    final percent = (hint.score * 100).toStringAsFixed(0);
 
     return Card(
-      color: colors.tertiaryContainer,
+      color: merged ? colors.secondaryContainer : colors.tertiaryContainer,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Row(
           children: [
-            Icon(Icons.merge, color: colors.onTertiaryContainer),
+            Icon(
+              merged ? Icons.check_circle : Icons.merge,
+              color: merged
+                  ? colors.onSecondaryContainer
+                  : colors.onTertiaryContainer,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Clusters might be the same person',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: colors.onTertiaryContainer,
-                    ),
-                  ),
-                  Text(
-                    '${clusterA?.faceIds.length ?? '?'} faces + ${clusterB?.faceIds.length ?? '?'} faces '
-                    '(${(hint.score * 100).toStringAsFixed(0)}% match)',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onTertiaryContainer,
-                    ),
-                  ),
-                  if (hint.reason.isNotEmpty)
-                    Text(
-                      hint.reason,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.onTertiaryContainer,
-                        fontStyle: FontStyle.italic,
+                  RichText(
+                    text: TextSpan(
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: merged
+                            ? colors.onSecondaryContainer
+                            : colors.onTertiaryContainer,
                       ),
+                      children: [
+                        TextSpan(
+                          text: nameA,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const TextSpan(text: ' and '),
+                        TextSpan(
+                          text: nameB,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        TextSpan(
+                          text: merged
+                              ? ' — merged'
+                              : ' might be the same person',
+                        ),
+                      ],
                     ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$percent% match · ${hint.reason}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: merged
+                          ? colors.onSecondaryContainer
+                          : colors.onTertiaryContainer,
+                    ),
+                  ),
                 ],
               ),
             ),
-            FilledButton.tonal(
-              onPressed: () => onMerge(hint.clusterAId, hint.clusterBId),
-              child: const Text('Merge'),
-            ),
+            if (merged)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  'Merged',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: colors.onSecondaryContainer,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              )
+            else
+              FilledButton.tonal(
+                onPressed: () => onMerge(hint.clusterAId, hint.clusterBId),
+                child: const Text('Merge'),
+              ),
           ],
         ),
       ),
@@ -590,18 +1097,29 @@ class _MergeHintCard extends StatelessWidget {
 // ─── Cluster card ───────────────────────────────────────────────────────────
 
 class _ClusterCard extends StatefulWidget {
-  final Cluster cluster;
+  final _DisplayCluster displayCluster;
   final List<FaceCandidate>? candidates;
+  final List<_PendingPerson> pendingPeople;
   final ZekraStore store;
   final ClusterLabel currentLabel;
+  final bool selected;
   final ValueChanged<ClusterLabel> onLabelChanged;
+  final VoidCallback onToggleSelect;
+
+  /// Provided only when the cluster is the result of a merge — null on
+  /// singletons. Triggers the small unmerge button in the header.
+  final VoidCallback? onUnmerge;
 
   const _ClusterCard({
-    required this.cluster,
+    required this.displayCluster,
     required this.candidates,
+    required this.pendingPeople,
     required this.store,
     required this.currentLabel,
+    required this.selected,
     required this.onLabelChanged,
+    required this.onToggleSelect,
+    required this.onUnmerge,
   });
 
   @override
@@ -613,7 +1131,11 @@ class _ClusterCardState extends State<_ClusterCard> {
   String _mode = 'skip';
   String? _selectedPersonUid;
   final _newNameController = TextEditingController();
-  final _newRelationshipController = TextEditingController();
+
+  /// Optional relationship-to-SELF chosen for a "New person" label. One of
+  /// [RelationRole.all]. Stays null when the caregiver wants to label the
+  /// face but defer kinship setup.
+  String? _relationRole;
 
   @override
   void initState() {
@@ -634,10 +1156,10 @@ class _ClusterCardState extends State<_ClusterCard> {
       case ExistingPersonLabel(personUid: final uid):
         _mode = 'existing';
         _selectedPersonUid = uid;
-      case NewPersonLabel(name: final name, relationship: final rel):
+      case NewPersonLabel(name: final name, relationRole: final role):
         _mode = 'new';
         _newNameController.text = name;
-        _newRelationshipController.text = rel;
+        _relationRole = role;
       case SkipLabel():
         _mode = 'skip';
     }
@@ -652,10 +1174,9 @@ class _ClusterCardState extends State<_ClusterCard> {
       case 'new':
         final name = _newNameController.text.trim();
         if (name.isNotEmpty) {
-          widget.onLabelChanged(NewPersonLabel(
-            name,
-            relationship: _newRelationshipController.text.trim(),
-          ));
+          widget.onLabelChanged(
+            NewPersonLabel(name, relationRole: _relationRole),
+          );
         }
       default:
         widget.onLabelChanged(SkipLabel());
@@ -665,7 +1186,6 @@ class _ClusterCardState extends State<_ClusterCard> {
   @override
   void dispose() {
     _newNameController.dispose();
-    _newRelationshipController.dispose();
     super.dispose();
   }
 
@@ -673,33 +1193,79 @@ class _ClusterCardState extends State<_ClusterCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final cluster = widget.cluster;
+    final cluster = widget.displayCluster;
     final candidates = widget.candidates;
     final people = widget.store.listPeople();
+    final pendingPeople = widget.pendingPeople;
+
+    // The "Existing person" picker uses string values: real Person.uid for
+    // stored people, "pending:<sourceClusterId>" for caregiver-tagged-in-this-
+    // session new people. The submit step folds both into the same merge so
+    // tagging cluster B as cluster A's pending "Sarah" produces one Person.
+    final pendingPrefix = 'pending:';
 
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
+      // A subtle outline highlights the card when checkbox-selected for
+      // bulk merge — the source-of-truth on selection state lives in the
+      // _ManageTabState set, not on the card itself.
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: widget.selected
+            ? BorderSide(color: colors.primary, width: 2)
+            : BorderSide.none,
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Header
+            // Header — selection checkbox, face count, optional merge badge
+            // and unmerge button, optional date range. Shrinkwraps so it
+            // stays one line on a Pixel.
             Row(
               children: [
+                Checkbox(
+                  value: widget.selected,
+                  onChanged: (_) => widget.onToggleSelect(),
+                  visualDensity: VisualDensity.compact,
+                ),
                 Icon(Icons.face, size: 24, color: colors.primary),
                 const SizedBox(width: 8),
                 Text(
                   '${cluster.faceIds.length} faces',
                   style: theme.textTheme.titleMedium,
                 ),
-                if (cluster.dateRange != null) ...[
-                  const Spacer(),
-                  Text(
-                    '${cluster.dateRange!.$1} - ${cluster.dateRange!.$2}',
-                    style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+                if (cluster.isMerged) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: colors.secondaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      'merged from ${cluster.sourceClusterIds.length}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.onSecondaryContainer,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.call_split, size: 20),
+                    tooltip: 'Unmerge',
+                    onPressed: widget.onUnmerge,
+                    visualDensity: VisualDensity.compact,
                   ),
                 ],
+                const Spacer(),
+                if (cluster.dateRange != null)
+                  Text(
+                    '${cluster.dateRange!.$1} - ${cluster.dateRange!.$2}',
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: colors.onSurfaceVariant),
+                  ),
               ],
             ),
 
@@ -795,16 +1361,43 @@ class _ClusterCardState extends State<_ClusterCard> {
                 initialValue: _selectedPersonUid,
                 decoration: const InputDecoration(labelText: 'Select person'),
                 items: [
+                  // Pending = caregiver tagged this name on another cluster
+                  // in this session but hasn't submitted yet. Picking one
+                  // re-uses the same NewPersonLabel so both clusters fold
+                  // into one Person at submit time.
+                  if (pendingPeople.isNotEmpty) ...[
+                    for (final pp in pendingPeople)
+                      DropdownMenuItem(
+                        value: '$pendingPrefix${pp.sourceClusterId}',
+                        child: Row(
+                          children: [
+                            Icon(Icons.person_add_alt_1,
+                                size: 16, color: colors.primary),
+                            const SizedBox(width: 6),
+                            Text('${pp.name} (just added)'),
+                          ],
+                        ),
+                      ),
+                  ],
                   for (final person in people)
                     DropdownMenuItem(
                       value: person.uid,
-                      child: Text('${person.name} (${person.relationship})'),
+                      child: Text(person.name),
                     ),
                 ],
-                onChanged: (uid) {
-                  setState(() => _selectedPersonUid = uid);
-                  if (uid != null) {
-                    widget.onLabelChanged(ExistingPersonLabel(uid));
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => _selectedPersonUid = value);
+                  if (value.startsWith(pendingPrefix)) {
+                    final pp = pendingPeople.firstWhere(
+                      (p) =>
+                          'pending:${p.sourceClusterId}' == value,
+                    );
+                    widget.onLabelChanged(
+                      NewPersonLabel(pp.name, relationRole: pp.relationRole),
+                    );
+                  } else {
+                    widget.onLabelChanged(ExistingPersonLabel(value));
                   }
                 },
               ),
@@ -820,15 +1413,34 @@ class _ClusterCardState extends State<_ClusterCard> {
                 textCapitalization: TextCapitalization.words,
                 onChanged: (_) => _emitLabel(),
               ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _newRelationshipController,
-                decoration: const InputDecoration(
-                  labelText: 'Relationship',
-                  hintText: 'e.g. Daughter',
+              gapSmall,
+              Text(
+                'Relationship (optional)',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
                 ),
-                textCapitalization: TextCapitalization.words,
-                onChanged: (_) => _emitLabel(),
+              ),
+              const SizedBox(height: 4),
+              // Role chips. Wraps so it stays inside the card on Pixel widths.
+              // Tapping a selected chip clears the role (matches the "skip
+              // relationship" affordance from the People graph add-relative
+              // sheet without needing a separate "none" button).
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final role in RelationRole.all)
+                    ChoiceChip(
+                      label: Text(RelationRole.label(role)),
+                      selected: _relationRole == role,
+                      onSelected: (selected) {
+                        setState(() {
+                          _relationRole = selected ? role : null;
+                        });
+                        _emitLabel();
+                      },
+                    ),
+                ],
               ),
             ],
           ],
@@ -1036,10 +1648,14 @@ class _PersonCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final memoryCount = store.memoriesForPerson(person.uid).length;
+    final relation = describeRelationToSelf(person.uid, store.relationGraphSnapshot());
+    final subtitle = relation == 'family' || relation == 'unknown'
+        ? (memoryCount > 0 ? '$memoryCount memories' : '')
+        : '$relation${memoryCount > 0 ? " · $memoryCount memories" : ""}';
 
     return Card(
       child: Semantics(
-        label: '${person.name}, ${person.relationship}',
+        label: '${person.name}, $relation',
         child: ListTile(
           leading: CircleAvatar(
             radius: 28,
@@ -1050,10 +1666,12 @@ class _PersonCard extends StatelessWidget {
             ),
           ),
           title: Text(person.name, style: theme.textTheme.titleMedium),
-          subtitle: Text(
-            '${person.relationship}${memoryCount > 0 ? " · $memoryCount memories" : ""}',
-            style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
-          ),
+          subtitle: subtitle.isEmpty
+              ? null
+              : Text(
+                  subtitle,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+                ),
           trailing: IconButton(
             onPressed: () => _showActions(context),
             icon: const Icon(Icons.more_vert, size: 24),
@@ -1185,11 +1803,20 @@ class _PersonDetailPage extends StatelessWidget {
           ),
           gapMedium,
           Text(person.name, style: theme.textTheme.headlineLarge, textAlign: TextAlign.center),
-          Text(
-            person.relationship,
-            style: theme.textTheme.bodyLarge?.copyWith(color: colors.primary),
-            textAlign: TextAlign.center,
-          ),
+          Builder(builder: (_) {
+            final relation = describeRelationToSelf(
+              person.uid,
+              store.relationGraphSnapshot(),
+            );
+            if (relation == 'family' || relation == 'unknown') {
+              return const SizedBox.shrink();
+            }
+            return Text(
+              relation,
+              style: theme.textTheme.bodyLarge?.copyWith(color: colors.primary),
+              textAlign: TextAlign.center,
+            );
+          }),
 
           if (person.description != null && person.description!.isNotEmpty) ...[
             gapMedium,
@@ -1266,7 +1893,6 @@ class _PersonFormPage extends StatefulWidget {
 class _PersonFormPageState extends State<_PersonFormPage> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
-  late final TextEditingController _relationshipController;
   late final TextEditingController _descriptionController;
   late final TextEditingController _dobController;
 
@@ -1274,7 +1900,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.existing?.name ?? '');
-    _relationshipController = TextEditingController(text: widget.existing?.relationship ?? '');
     _descriptionController = TextEditingController(text: widget.existing?.description ?? '');
     _dobController = TextEditingController(text: widget.existing?.dateOfBirth ?? '');
   }
@@ -1282,7 +1907,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
   @override
   void dispose() {
     _nameController.dispose();
-    _relationshipController.dispose();
     _descriptionController.dispose();
     _dobController.dispose();
     super.dispose();
@@ -1293,7 +1917,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
 
     if (widget.existing != null) {
       widget.existing!.name = _nameController.text.trim();
-      widget.existing!.relationship = _relationshipController.text.trim();
       widget.existing!.description = _descriptionController.text.trim();
       widget.existing!.dateOfBirth = _dobController.text.trim().isNotEmpty
           ? _dobController.text.trim() : null;
@@ -1303,7 +1926,6 @@ class _PersonFormPageState extends State<_PersonFormPage> {
       final person = PersonEntity(
         uid: 'p_${uuid.v4().substring(0, 12)}',
         name: _nameController.text.trim(),
-        relationship: _relationshipController.text.trim(),
         description: _descriptionController.text.trim().isNotEmpty
             ? _descriptionController.text.trim() : null,
         dateOfBirth: _dobController.text.trim().isNotEmpty
@@ -1337,16 +1959,8 @@ class _PersonFormPageState extends State<_PersonFormPage> {
               validator: (v) => (v == null || v.trim().isEmpty) ? 'Name is required' : null,
             ),
             gapMedium,
-            TextFormField(
-              controller: _relationshipController,
-              decoration: const InputDecoration(
-                labelText: 'Relationship',
-                hintText: 'e.g. Daughter, Friend, Doctor',
-              ),
-              textCapitalization: TextCapitalization.words,
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Relationship is required' : null,
-            ),
-            gapMedium,
+            // Relationships are added in the People graph (caregiver shell →
+            // People tab → tap the new person → "Add relative"), not here.
             TextFormField(
               controller: _descriptionController,
               decoration: const InputDecoration(

@@ -236,16 +236,18 @@ class _EmergencyStep extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        Text('Emergency contact',
+        Text('About you, the caregiver',
             style: Theme.of(context).textTheme.headlineMedium),
         gapSmall,
         Text(
-          "Add someone the patient can reach with one tap. You can skip this "
-          "and add it later from caregiver mode.",
+          "Your name appears in the patient's People graph as their "
+          "caregiver, and your phone is what the chat shares when they ask "
+          "for help. If a separate emergency contact lives elsewhere, you "
+          "can add them later from caregiver mode.",
           style: Theme.of(context).textTheme.bodyMedium,
         ),
         gapMedium,
-        EmergencyContactForm(draft: draft, onChanged: onChanged),
+        CaregiverContactForm(draft: draft, onChanged: onChanged),
         gapLarge,
         FilledButton(onPressed: onNext, child: const Text('Continue')),
       ],

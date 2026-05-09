@@ -37,7 +37,8 @@ class _IdentifyTabState extends State<IdentifyTab> {
     try {
       await _identifyFace(picked.path);
     } catch (e) {
-      setState(() => _errorMessage = 'Could not identify the face. Please try again.');
+      setState(() => _errorMessage = "Zekra couldn't see this photo clearly. "
+          'Try another one with the face well-lit.');
     } finally {
       setState(() => _loading = false);
     }
@@ -54,8 +55,8 @@ class _IdentifyTabState extends State<IdentifyTab> {
       // Fall back to showing first person (useful for demo/testing)
       final people = store.listPeople();
       if (people.isEmpty) {
-        setState(() => _errorMessage = 'No people in the database yet. '
-            'Ask your caregiver to add family members.');
+        setState(() => _errorMessage = 'No family added yet. '
+            'Your caregiver can add photos of the people you love.');
         return;
       }
 
@@ -89,8 +90,8 @@ class _IdentifyTabState extends State<IdentifyTab> {
     final candidates = searchByVector(store, embedding, topK: 3);
 
     if (candidates.isEmpty) {
-      setState(() => _errorMessage = 'I don\'t recognize this person yet. '
-          'Ask your caregiver to add their photos.');
+      setState(() => _errorMessage = "Zekra doesn't know this person yet. "
+          'Your caregiver can add their photos so you can remember them together.');
       return;
     }
 
@@ -115,13 +116,13 @@ class _IdentifyTabState extends State<IdentifyTab> {
           children: [
             gapMedium,
             Text(
-              'Who is this?',
+              "Let's see who's with you",
               style: theme.textTheme.headlineLarge,
               textAlign: TextAlign.center,
             ),
             gapSmall,
             Text(
-              'Take a photo or choose one to find out',
+              'Take a photo and Zekra will help',
               style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
               textAlign: TextAlign.center,
             ),
@@ -178,7 +179,7 @@ class _IdentifyTabState extends State<IdentifyTab> {
                     children: [
                       CircularProgressIndicator(),
                       gapMedium,
-                      Text('Identifying face...'),
+                      Text('Looking…'),
                     ],
                   ),
                 ),
@@ -219,8 +220,9 @@ class _IdentifyTabState extends State<IdentifyTab> {
                     Icon(Icons.face, size: 80, color: colors.outlineVariant),
                     gapMedium,
                     Text(
-                      'Point the camera at someone\nyou want to recognize',
-                      style: theme.textTheme.bodyLarge?.copyWith(color: colors.outlineVariant),
+                      'Point the camera at the person\nand Zekra will tell you about them',
+                      style: theme.textTheme.bodyLarge
+                          ?.copyWith(color: colors.onSurfaceVariant),
                       textAlign: TextAlign.center,
                     ),
                   ],
@@ -231,6 +233,15 @@ class _IdentifyTabState extends State<IdentifyTab> {
       ),
     );
   }
+}
+
+/// Wraps a bare [describeRelationToSelf] label into the patient-facing
+/// "your X" form. Hides the meaningless `'unknown'` / `'family'` placeholders
+/// so they don't render as awkward labels.
+String _narrativeRelation(String label) {
+  if (label.isEmpty || label == 'unknown' || label == 'you') return '';
+  if (label == 'family') return 'family';
+  return 'your $label';
 }
 
 class _PersonResultCard extends StatelessWidget {
@@ -270,7 +281,7 @@ class _PersonResultCard extends StatelessWidget {
                         child: Text(candidate.personName, style: theme.textTheme.headlineMedium),
                       ),
                       Text(
-                        context.relationship,
+                        _narrativeRelation(context.relationship),
                         style: theme.textTheme.bodyLarge?.copyWith(color: colors.primary),
                       ),
                     ],

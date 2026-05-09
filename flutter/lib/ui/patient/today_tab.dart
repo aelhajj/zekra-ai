@@ -1,13 +1,17 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/patient_profile_repository.dart';
+import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
 import '../../services/location_service.dart';
+import '../../vision/relations.dart';
 import '../shared/theme.dart';
 
 /// Last microsecond of [day] in local time. Used to clamp "due today" filters
@@ -15,21 +19,134 @@ import '../shared/theme.dart';
 DateTime endOfDay(DateTime day) =>
     DateTime(day.year, day.month, day.day, 23, 59, 59, 999, 999);
 
-class TodayTab extends StatefulWidget {
+/// State of one scheduled dose right now, from the patient's perspective.
+/// Deliberately omits a "did you take it?" interrogation state: AD patients
+/// can't reliably answer that, and a false "yes" risks a real overdose.
+/// Doses that age past `late` disappear from the patient view and surface
+/// on the caregiver's "Unverified doses" list instead.
+enum MedDoseState { upcoming, due, late, taken }
+
+class MedDose {
+  final MedDoseState state;
+  final DateTime scheduledFor;
+  final DateTime? takenAt;
+  const MedDose({required this.state, required this.scheduledFor, this.takenAt});
+}
+
+int _doseStatePriority(MedDoseState s) {
+  switch (s) {
+    case MedDoseState.due: return 4;
+    case MedDoseState.late: return 3;
+    case MedDoseState.upcoming: return 2;
+    case MedDoseState.taken: return 1;
+  }
+}
+
+/// Single dose to surface for [med] right now, or null when nothing is
+/// timely. A log "claims" a dose when it falls in [dose-30min, dose+4h];
+/// thresholds match the home-screen contract above _MedCard.
+MedDose? currentMedDose(MedScheduleEntity med, List<MedLogEntity> todayLogs, [DateTime? clock]) {
+  final now = clock ?? DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+
+  final doses = <DateTime>[];
+  for (final timeStr in med.times) {
+    final parts = timeStr.split(':');
+    if (parts.length != 2) continue;
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    if (hour == null || minute == null) continue;
+    doses.add(today.add(Duration(hours: hour, minutes: minute)));
+  }
+  if (doses.isEmpty) return null;
+  doses.sort();
+
+  final logTimes = todayLogs
+      .map((l) => DateTime.tryParse(l.takenAt))
+      .whereType<DateTime>()
+      .toList()
+    ..sort();
+
+  final usedLogs = <int>{};
+  final takenAt = <int, DateTime>{};
+  for (var i = 0; i < doses.length; i++) {
+    final earliest = doses[i].subtract(const Duration(minutes: 30));
+    final latest = doses[i].add(const Duration(hours: 4));
+    for (var j = 0; j < logTimes.length; j++) {
+      if (usedLogs.contains(j)) continue;
+      final t = logTimes[j];
+      if (!t.isBefore(earliest) && !t.isAfter(latest)) {
+        takenAt[i] = t;
+        usedLogs.add(j);
+        break;
+      }
+    }
+  }
+
+  MedDose? best;
+  int bestPriority = -1;
+  for (var i = 0; i < doses.length; i++) {
+    final dose = doses[i];
+    MedDose? candidate;
+    if (takenAt.containsKey(i)) {
+      if (now.difference(takenAt[i]!) <= const Duration(hours: 2)) {
+        candidate = MedDose(
+          state: MedDoseState.taken,
+          scheduledFor: dose,
+          takenAt: takenAt[i],
+        );
+      }
+    } else {
+      final delta = now.difference(dose);
+      if (delta.isNegative) {
+        if (delta.abs() <= const Duration(hours: 2)) {
+          candidate = MedDose(state: MedDoseState.upcoming, scheduledFor: dose);
+        }
+      } else if (delta <= const Duration(minutes: 30)) {
+        candidate = MedDose(state: MedDoseState.due, scheduledFor: dose);
+      } else if (delta <= const Duration(hours: 6)) {
+        candidate = MedDose(state: MedDoseState.late, scheduledFor: dose);
+      }
+    }
+    if (candidate == null) continue;
+    final p = _doseStatePriority(candidate.state);
+    if (p > bestPriority) {
+      bestPriority = p;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+String _formatClock(DateTime t) {
+  final hour12 = t.hour == 0 ? 12 : (t.hour > 12 ? t.hour - 12 : t.hour);
+  final minute = t.minute.toString().padLeft(2, '0');
+  final ampm = t.hour < 12 ? 'AM' : 'PM';
+  return '$hour12:$minute $ampm';
+}
+
+String _formatRelative(Duration d) {
+  final m = d.inMinutes;
+  if (m < 1) return 'now';
+  if (m < 60) return 'in $m min';
+  final h = d.inHours;
+  final remM = m - h * 60;
+  if (remM == 0) return h == 1 ? 'in 1 hour' : 'in $h hours';
+  return 'in ${h}h ${remM}m';
+}
+
+class TodayTab extends ConsumerStatefulWidget {
   const TodayTab({super.key});
 
   @override
-  State<TodayTab> createState() => _TodayTabState();
+  ConsumerState<TodayTab> createState() => _TodayTabState();
 }
 
-class _TodayTabState extends State<TodayTab> {
+class _TodayTabState extends ConsumerState<TodayTab> {
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
   late final LocationService _locationService;
   late Future<String> _locationFuture;
-  List<ReminderEntity> _reminders = [];
-  List<MedScheduleEntity> _meds = [];
-  List<EventEntity> _events = [];
 
   @override
   void initState() {
@@ -38,27 +155,24 @@ class _TodayTabState extends State<TodayTab> {
     _profileRepo = PatientProfileRepository(_store);
     _locationService = LocationService(_store);
     _locationFuture = _locationService.inferLocation();
-    _refresh();
   }
 
   void _refresh() {
     setState(() {
-      _reminders = _todayReminders();
-      _meds = _store.listActiveSchedules();
-      _events = _todayEvents();
       _locationFuture = _locationService.inferLocation();
     });
   }
 
-  /// Pending reminders the patient should act on now: freeform todos (no
-  /// trigger time) plus anything triggering on or before end-of-today. Future
-  /// med doses stay in the DB but aren't surfaced until their day rolls
-  /// around — without this filter, a 14-day MedSchedule top-up floods the
-  /// home screen with 28 cards.
-  List<ReminderEntity> _todayReminders() {
+  /// Reminders the patient should see on the home screen: freeform todos (no
+  /// trigger time) plus anything triggering on or before end-of-today, with
+  /// medication-category entries excluded. Med doses already appear in the
+  /// dedicated Medications section; surfacing them again as imperative
+  /// reminder cards reads as "take this now" even when the dose time is
+  /// hours away. The notification still fires at the trigger time.
+  List<ReminderEntity> _filterTodayReminders(List<ReminderEntity> pending) {
     final cutoff = endOfDay(DateTime.now());
-    final pending = _store.listReminders(pendingOnly: true);
     return pending.where((r) {
+      if (r.category == 'medication') return false;
       final triggerAt = r.triggerAt;
       if (triggerAt == null) return true;
       final dt = DateTime.tryParse(triggerAt);
@@ -77,16 +191,39 @@ class _TodayTabState extends State<TodayTab> {
     return at.compareTo(bt);
   }
 
-  List<EventEntity> _todayEvents() {
+  List<EventEntity> _filterTodayEvents(List<EventEntity> events) {
     final todayPrefix = DateTime.now().toIso8601String().substring(0, 10);
-    return _store.listEvents().where((e) => e.eventDate.startsWith(todayPrefix)).toList();
+    return events.where((e) => e.eventDate.startsWith(todayPrefix)).toList()
+      ..sort((a, b) => a.eventDate.compareTo(b.eventDate));
+  }
+
+  /// "Who's with you today" when at least one event has a linked person —
+  /// keeps "Events Today" otherwise. Surfacing people first matches the
+  /// orientation-home framing in the Phase 6 brief.
+  String _eventsHeader(List<EventEntity> events) {
+    final anyPerson = events.any((e) => e.person.target != null);
+    return anyPerson ? "Who's with you today" : 'Events today';
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final isEmpty = _reminders.isEmpty && _meds.isEmpty && _events.isEmpty;
+
+    final pendingReminders =
+        ref.watch(pendingRemindersProvider).value ?? const [];
+    final activeMeds =
+        ref.watch(activeMedSchedulesProvider).value ?? const [];
+    final allEvents = ref.watch(allEventsProvider).value ?? const [];
+
+    final reminders = _filterTodayReminders(pendingReminders);
+    final events = _filterTodayEvents(allEvents);
+    final dueMeds = <(MedScheduleEntity, MedDose)>[];
+    for (final med in activeMeds) {
+      final dose = currentMedDose(med, _store.logsForSchedule(med.uid, todayOnly: true));
+      if (dose != null) dueMeds.add((med, dose));
+    }
+    final isEmpty = reminders.isEmpty && dueMeds.isEmpty && events.isEmpty;
 
     return SafeArea(
       child: RefreshIndicator(
@@ -115,33 +252,51 @@ class _TodayTabState extends State<TodayTab> {
               gapMedium,
               Text(
                 'Nothing scheduled for today',
-                style: theme.textTheme.bodyLarge?.copyWith(color: colors.outlineVariant),
+                style: theme.textTheme.bodyLarge
+                    ?.copyWith(color: colors.onSurfaceVariant),
                 textAlign: TextAlign.center,
               ),
             ],
 
             // Medications
-            if (_meds.isNotEmpty) ...[
+            if (dueMeds.isNotEmpty) ...[
               _SectionHeader(icon: Icons.medication, title: 'Medications'),
               gapSmall,
-              for (final med in _meds) _MedCard(med: med, store: _store, onChanged: _refresh),
+              for (final pair in dueMeds)
+                _MedCard(
+                  med: pair.$1,
+                  dose: pair.$2,
+                  store: _store,
+                  onChanged: _refresh,
+                ),
               gapMedium,
             ],
 
             // Reminders
-            if (_reminders.isNotEmpty) ...[
+            if (reminders.isNotEmpty) ...[
               _SectionHeader(icon: Icons.notifications_active, title: 'Reminders'),
               gapSmall,
-              for (final reminder in _reminders)
+              for (final reminder in reminders)
                 _ReminderCard(reminder: reminder, store: _store, onChanged: _refresh),
               gapMedium,
             ],
 
             // Events
-            if (_events.isNotEmpty) ...[
-              _SectionHeader(icon: Icons.event, title: 'Events Today'),
+            if (events.isNotEmpty) ...[
+              _SectionHeader(
+                icon: Icons.event,
+                title: _eventsHeader(events),
+              ),
               gapSmall,
-              for (final event in _events) _EventCard(event: event),
+              Builder(builder: (_) {
+                final graph = _store.relationGraphSnapshot();
+                return Column(
+                  children: [
+                    for (final event in events)
+                      _EventCard(event: event, graph: graph),
+                  ],
+                );
+              }),
               gapMedium,
             ],
           ],
@@ -179,49 +334,98 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
+/// Patient-facing dose card. Visual state and CTA are driven by [dose.state]
+/// — see [MedDoseState] for the contract. Tap "Taken" / "Yes" creates a
+/// MedLogEntity stamped at the scheduled dose time so adherence stats line
+/// up with the dose the patient meant to confirm, not the moment they
+/// happened to look at the phone.
 class _MedCard extends StatelessWidget {
   final MedScheduleEntity med;
+  final MedDose dose;
   final ZekraStore store;
   final VoidCallback onChanged;
-  const _MedCard({required this.med, required this.store, required this.onChanged});
+  const _MedCard({
+    required this.med,
+    required this.dose,
+    required this.store,
+    required this.onChanged,
+  });
+
+  void _confirmTaken(BuildContext context) {
+    HapticFeedback.lightImpact();
+    final log = MedLogEntity(
+      uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
+      takenAt: dose.scheduledFor.toIso8601String(),
+      confirmedBy: 'patient',
+    );
+    log.medSchedule.target = med;
+    store.putMedLog(log);
+    onChanged();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final clock = _formatClock(dose.scheduledFor);
 
-    // Check if already taken today
-    final todayLogs = store.logsForSchedule(med.uid, todayOnly: true);
-    final takenToday = todayLogs.isNotEmpty;
+    final IconData icon;
+    final Color iconColor;
+    final Color? cardColor;
+    final String message;
+    final String? buttonLabel;
+
+    switch (dose.state) {
+      case MedDoseState.upcoming:
+        icon = Icons.schedule;
+        iconColor = colors.outline;
+        cardColor = null;
+        final relative = _formatRelative(dose.scheduledFor.difference(DateTime.now()));
+        message = 'Coming up at $clock ($relative)';
+        buttonLabel = null;
+        break;
+      case MedDoseState.due:
+        icon = Icons.notifications_active;
+        iconColor = colors.primary;
+        cardColor = colors.primaryContainer;
+        message = 'Time to take it — $clock';
+        buttonLabel = 'Taken';
+        break;
+      case MedDoseState.late:
+        icon = Icons.warning_amber_rounded;
+        iconColor = colors.tertiary;
+        cardColor = colors.tertiaryContainer;
+        message = 'Running late — was due at $clock';
+        buttonLabel = 'Taken';
+        break;
+      case MedDoseState.taken:
+        icon = Icons.check_circle;
+        iconColor = colors.primary;
+        cardColor = colors.secondaryContainer;
+        final loggedAt = dose.takenAt == null ? clock : _formatClock(dose.takenAt!);
+        message = 'Taken at $loggedAt';
+        buttonLabel = null;
+        break;
+    }
 
     return Card(
-      color: takenToday ? colors.secondaryContainer : null,
+      color: cardColor,
       child: Semantics(
-        label: '${med.medication} ${med.dosage}, ${takenToday ? "taken" : "not yet taken"}',
+        label: '${med.medication} ${med.dosage}, $message',
         child: ListTile(
-          leading: Icon(
-            takenToday ? Icons.check_circle : Icons.circle_outlined,
-            size: 32,
-            color: takenToday ? colors.primary : colors.outline,
+          leading: Icon(icon, size: 32, color: iconColor),
+          title: Text(
+            '${med.medication} — ${med.dosage}',
+            style: theme.textTheme.titleMedium,
           ),
-          title: Text(med.medication, style: theme.textTheme.titleMedium),
-          subtitle: Text(
-            '${med.dosage} — ${med.times.join(", ")}',
-            style: theme.textTheme.bodyMedium,
-          ),
-          trailing: takenToday
+          subtitle: Text(message, style: theme.textTheme.bodyMedium),
+          trailing: buttonLabel == null
               ? null
               : Semantics(
-                  label: 'Mark ${med.medication} as taken',
+                  label: '$buttonLabel ${med.medication}',
                   child: FilledButton(
-                    onPressed: () {
-                      store.putMedLog(MedLogEntity(
-                        uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
-                        confirmedBy: 'patient',
-                      )..medSchedule.targetId = med.obxId);
-                      onChanged();
-                    },
-                    child: const Text('Taken'),
+                    onPressed: () => _confirmTaken(context),
+                    child: Text(buttonLabel),
                   ),
                 ),
         ),
@@ -268,22 +472,99 @@ class _ReminderCard extends StatelessWidget {
 
 class _EventCard extends StatelessWidget {
   final EventEntity event;
-  const _EventCard({required this.event});
+  final RelationGraphSnapshot graph;
+  const _EventCard({required this.event, required this.graph});
+
+  /// "3:00 PM" if the eventDate carries a time, empty otherwise. We accept
+  /// either a date-only ("2026-05-08") or full ISO ("2026-05-08T15:00:00")
+  /// since EventEntity stores it as a string.
+  String _formatTime() {
+    final parsed = DateTime.tryParse(event.eventDate);
+    if (parsed == null) return '';
+    final hasTime = parsed.hour != 0 || parsed.minute != 0;
+    if (!hasTime) return '';
+    final hour12 = parsed.hour == 0
+        ? 12
+        : (parsed.hour > 12 ? parsed.hour - 12 : parsed.hour);
+    final ampm = parsed.hour < 12 ? 'AM' : 'PM';
+    final minute = parsed.minute.toString().padLeft(2, '0');
+    return '$hour12:$minute $ampm';
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final person = event.person.target;
+    final time = _formatTime();
+    final relation = person == null
+        ? null
+        : composeNarrativeRelation(person.uid, graph);
+
+    final semanticParts = <String>[
+      'Event: ${event.title}',
+      if (time.isNotEmpty) 'at $time',
+      if (person != null) 'with ${person.name}',
+      if (relation != null && relation != 'unknown') relation,
+    ];
 
     return Card(
       child: Semantics(
-        label: 'Event: ${event.title}',
-        child: ListTile(
-          leading: Icon(Icons.calendar_today, size: 28, color: colors.tertiary),
-          title: Text(event.title, style: theme.textTheme.titleMedium),
-          subtitle: Text(
-            event.description ?? event.eventType,
-            style: theme.textTheme.bodyMedium,
+        label: semanticParts.join(', '),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (person != null)
+                CircleAvatar(
+                  radius: 28,
+                  backgroundColor: colors.tertiaryContainer,
+                  child: Text(
+                    person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
+                    style: theme.textTheme.headlineMedium
+                        ?.copyWith(color: colors.onTertiaryContainer),
+                  ),
+                )
+              else
+                Icon(Icons.calendar_today,
+                    size: 32, color: colors.tertiary),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (person != null)
+                      Text(person.name, style: theme.textTheme.titleLarge)
+                    else
+                      Text(event.title, style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 4),
+                    if (person != null) ...[
+                      if (relation != null &&
+                          relation != 'unknown' &&
+                          relation != 'you')
+                        Text(
+                          relation,
+                          style: theme.textTheme.bodyMedium
+                              ?.copyWith(color: colors.primary),
+                        ),
+                      Text(
+                        time.isEmpty
+                            ? event.title
+                            : '$time — ${event.title}',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ] else if (time.isNotEmpty)
+                      Text(time, style: theme.textTheme.bodyMedium)
+                    else
+                      Text(
+                        event.description ?? event.eventType,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),

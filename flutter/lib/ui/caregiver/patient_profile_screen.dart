@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../auth/app_mode.dart';
 import '../../auth/settings_repository.dart';
+import '../../data/demo_seed.dart';
 import '../../data/zekra_store.dart';
+import '../../main.dart' show faceEmbedder;
 import '../shared/theme.dart';
 import '../shell/emergency_contact_form.dart';
 import '../shell/patient_profile_form.dart';
@@ -49,6 +51,92 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
     );
   }
 
+  Future<void> _loadDemoFamily() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Load sample family?'),
+        content: const Text(
+          'This adds a small demo family (Omar, Sarah, Mike, Layla, '
+          'Dr. Khoury) plus example memories, two events for today, a med '
+          'schedule, and a couple of reminders. Any reference photos you '
+          'placed in flutter/assets/seed_family/ are embedded so face '
+          'recognition works against the seeded family.\n\n'
+          'Use this to preview the patient experience or to record a demo. '
+          'You can clear sample data by deleting the people from the People graph.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Load'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final store = ref.read(zekraStoreProvider);
+    final progressNotifier = ValueNotifier<String>('Starting…');
+    final progressDialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Loading sample family'),
+        content: ValueListenableBuilder<String>(
+          valueListenable: progressNotifier,
+          builder: (_, message, _) => Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 16),
+              Expanded(child: Text(message)),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    try {
+      final summary = await seedDemoFamily(
+        store,
+        embedder: faceEmbedder,
+        onProgress: (stage) => progressNotifier.value = stage,
+      );
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      await progressDialog;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Sample family loaded — ${summary.people} people, '
+            '${summary.memories} memories, ${summary.events} events, '
+            '${summary.faces} face${summary.faces == 1 ? '' : 's'} embedded.',
+          ),
+        ),
+      );
+      setState(() {});
+    } on DemoSeedRefused catch (e) {
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      await progressDialog;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.reason)),
+      );
+    } finally {
+      progressNotifier.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -74,10 +162,10 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
             onChanged: () => setState(() {}),
           ),
           gapLarge,
-          Text('Emergency contact',
+          Text('Caregiver',
               style: Theme.of(context).textTheme.titleLarge),
           gapMedium,
-          EmergencyContactForm(
+          CaregiverContactForm(
             draft: _draft,
             onChanged: () => setState(() {}),
           ),
@@ -92,10 +180,34 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
             trailing: const Icon(Icons.chevron_right),
             onTap: _changePin,
           ),
+          if (_familyIsEmpty()) ...[
+            gapLarge,
+            const Divider(),
+            gapMedium,
+            Text('Demo data', style: Theme.of(context).textTheme.titleLarge),
+            gapSmall,
+            ListTile(
+              leading: const Icon(Icons.auto_awesome),
+              title: const Text('Load sample family'),
+              subtitle: const Text(
+                'Adds a small example family + memories + events for previewing the patient experience.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _loadDemoFamily,
+            ),
+          ],
         ],
         ),
       ),
     );
+  }
+
+  /// True when the only Person in the box is SELF (or the box is empty).
+  /// Hides the demo-seed CTA once a real family is being built so a
+  /// caregiver can't clobber their own data with a stray tap.
+  bool _familyIsEmpty() {
+    final store = ref.read(zekraStoreProvider);
+    return !store.listPeople().any((p) => !p.isSelf);
   }
 }
 
