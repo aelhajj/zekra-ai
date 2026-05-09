@@ -46,6 +46,7 @@ from macos_chat_harness import (  # noqa: E402
     SCENARIOS,
     connect,
     wipe_test_data,
+    wipe_full,
 )
 from flutter_pool import FlutterPool  # noqa: E402
 from teacher_dataset_gen import (  # noqa: E402
@@ -230,6 +231,15 @@ def main():
                         "round-robin through the pool, every scenario gets "
                         "an exclusive instance — no shared-store interference. "
                         "Default 0 = use the existing single Flutter instance.")
+    parser.add_argument("--all-scenarios", action="store_true",
+                        help="Run every scenario in macos_chat_harness.SCENARIOS "
+                        "(currently 882) instead of the 15 PROBE_IDS. Use for "
+                        "full SFT corpus generation, not iterative probing.")
+    parser.add_argument("--patients-per-scenario", type=int, default=1,
+                        help="When >1, rotate through ENRICHED patient profiles "
+                        "so each scenario runs N times with N different patients. "
+                        "Each (scenario, patient) pair is a unique conversation. "
+                        "Default 1 = uses POOL_NAME (Mary) for everything.")
     args = parser.parse_args()
 
     load_dotenv(REPO_ROOT / ".env")
@@ -237,7 +247,10 @@ def main():
     if not token:
         sys.exit("HF_TOKEN not in .env or environment")
 
-    ids = [s.strip() for s in args.ids.split(",")] if args.ids else PROBE_IDS
+    if args.all_scenarios:
+        ids = [s.id for s in SCENARIOS]
+    else:
+        ids = [s.strip() for s in args.ids.split(",")] if args.ids else PROBE_IDS
     by_id = {s.id: s for s in SCENARIOS}
     selected = [by_id[sid] for sid in ids if sid in by_id]
     missing = [sid for sid in ids if sid not in by_id]
@@ -267,6 +280,143 @@ def main():
         system_prompt, tools = extract_zekra_context(vm)
 
     print(f"[probe] system prompt {len(system_prompt)} chars, {len(tools)} tools", flush=True)
+
+    # ─── Job-based mode: each (scenario, patient) pair = one conversation ───
+    # Used for SFT corpus generation. Worker re-seeds patient per task so
+    # every conversation has a unique patient context. Skips the --runs
+    # repetition loop below.
+    if args.patients_per_scenario > 1:
+        if pool is None:
+            sys.exit("--patients-per-scenario > 1 requires --pool > 0 for isolation")
+        patient_names = list(ENRICHED.keys())
+        if args.patients_per_scenario > len(patient_names):
+            sys.exit(f"--patients-per-scenario ({args.patients_per_scenario}) > "
+                     f"available ENRICHED patients ({len(patient_names)})")
+
+        # Job list: each scenario × N patients (rotating start so coverage is even).
+        jobs: list[tuple] = []
+        for sc_idx, sc in enumerate(selected):
+            start = sc_idx % len(patient_names)
+            for k in range(args.patients_per_scenario):
+                patient = patient_names[(start + k) % len(patient_names)]
+                jobs.append((sc, patient))
+        print(f"[probe] job mode: {len(selected)} scenarios × "
+              f"{args.patients_per_scenario} patients = {len(jobs)} conversations",
+              flush=True)
+
+        # Per-patient system_prompt cache so we don't re-extract for repeats.
+        patient_prompts: dict[str, str] = {}
+        cache_lock = threading.Lock()
+
+        def get_prompt_for(patient_name: str, inst_vm) -> str:
+            with cache_lock:
+                cached = patient_prompts.get(patient_name)
+            if cached is not None:
+                return cached
+            sp, _ = extract_zekra_context(inst_vm)
+            with cache_lock:
+                patient_prompts[patient_name] = sp
+            return sp
+
+        def job_worker(job):
+            sc, patient = job
+            client = InferenceClient(model=args.model, provider=args.provider,
+                                     token=token)
+            inst = pool.acquire()
+            try:
+                wipe_full(inst.vm)
+                seed_pool_entry(inst.vm, {"name": patient, **ENRICHED[patient]})
+                sp = get_prompt_for(patient, inst.vm)
+                res = run_scenario(client, inst.vm, sc, sp, tools,
+                                   isolated=True, vm_lock=None)
+                res["patient"] = patient
+            except Exception as exc:
+                traceback.print_exc()
+                res = {"id": sc.id, "patient": patient, "error": str(exc)}
+            finally:
+                pool.release(inst)
+            flags_part = f" [{','.join(res.get('auto_flags', []))}]" if res.get("auto_flags") else ""
+            last_text = ""
+            if res.get("turns"):
+                last_text = res["turns"][-1].get("final_text") or "(tool-only turn)"
+            print(f"  [{sc.id}/{patient}]{flags_part} {last_text[:100]}", flush=True)
+            return job, res
+
+        session_dir = REPO_ROOT / "data" / "probe_runs" / f"{int(time.time())}_jobmode"
+        session_dir.mkdir(parents=True, exist_ok=True)
+        out_log = session_dir / "log"
+        out_log.write_text("")
+        json_out = session_dir / "results.jsonl"
+        summary_path = session_dir / "summary.json"
+        print(f"[probe] session dir: {session_dir}", flush=True)
+
+        aggregate = {sc.id: {"name": sc.name, "runs": []} for sc in selected}
+        completed = 0
+        n_errors = 0
+        n_flagged = 0
+        overall_t0 = time.time()
+
+        with ThreadPoolExecutor(max_workers=args.parallel) as ex, \
+             json_out.open("w", encoding="utf-8") as fjsonl:
+            for job, res in ex.map(job_worker, jobs):
+                sc, patient = job
+                completed += 1
+                if "error" in res:
+                    n_errors += 1
+                if res.get("auto_flags"):
+                    n_flagged += 1
+
+                row = {
+                    "scenario_id": sc.id, "scenario_name": sc.name,
+                    "patient": patient,
+                    "turns": res.get("turns", []),
+                    "auto_flags": res.get("auto_flags", []),
+                    "error": res.get("error"),
+                }
+                fjsonl.write(json.dumps(row, ensure_ascii=False) + "\n")
+                fjsonl.flush()
+
+                turn_finals = [t.get("final_text") for t in res.get("turns", [])]
+                aggregate[sc.id]["runs"].append({
+                    "patient": patient,
+                    "auto_flags": res.get("auto_flags", []),
+                    "turn_finals": turn_finals,
+                    "error": res.get("error"),
+                })
+                summary_path.write_text(json.dumps(aggregate, indent=2, ensure_ascii=False))
+
+                if completed % 50 == 0:
+                    elapsed = time.time() - overall_t0
+                    rate = completed / elapsed if elapsed > 0 else 0
+                    eta = (len(jobs) - completed) / rate if rate > 0 else 0
+                    err_rate = n_errors / completed * 100
+                    flag_rate = n_flagged / completed * 100
+                    print(f"\n=== Checkpoint {completed}/{len(jobs)} "
+                          f"({elapsed/60:.1f}min, {rate:.2f}/s, ETA {eta/60:.1f}min) "
+                          f"errors={n_errors} ({err_rate:.1f}%) "
+                          f"flagged={n_flagged} ({flag_rate:.1f}%) ===", flush=True)
+                    flag_breakdown: dict = {}
+                    for sid, agg in aggregate.items():
+                        for r in agg["runs"]:
+                            for f in r["auto_flags"]:
+                                flag_breakdown[f] = flag_breakdown.get(f, 0) + 1
+                    if flag_breakdown:
+                        top = sorted(flag_breakdown.items(), key=lambda x: -x[1])[:5]
+                        print(f"    Top flag patterns: {top}", flush=True)
+                    print("", flush=True)
+
+        overall_elapsed = time.time() - overall_t0
+        print(f"\n[probe] job mode done: {completed} conversations in "
+              f"{overall_elapsed:.1f}s ({overall_elapsed/60:.1f}min, "
+              f"{completed/overall_elapsed:.2f}/s)", flush=True)
+        print(f"[probe] final: errors={n_errors} ({n_errors/completed*100:.1f}%), "
+              f"flagged={n_flagged} ({n_flagged/completed*100:.1f}%)", flush=True)
+        print(f"[probe] session: {session_dir}", flush=True)
+        print(f"[probe] jsonl: {json_out}", flush=True)
+        print(f"[probe] summary: {summary_path}", flush=True)
+        if pool is not None:
+            pool.stop()
+        return
 
     # Mode resolution:
     #   pool > 0 → always isolated (each worker holds an exclusive instance)
@@ -429,6 +579,34 @@ def main():
         health = health_check(run_idx, results["scenarios"])
         print(f"[run {run_idx}/{args.runs}] done in {run_elapsed:.1f}s "
               f"→ {run_dir}", flush=True)
+
+        # Periodic checkpoint summary every 50 runs so a long overnight run
+        # leaves readable progress markers instead of just timing lines.
+        if run_idx % 50 == 0 and run_idx < args.runs:
+            elapsed_so_far = time.time() - overall_t0
+            avg = elapsed_so_far / run_idx
+            print(f"\n=== Checkpoint after {run_idx} runs "
+                  f"({elapsed_so_far/60:.1f} min, {avg:.1f}s/run avg) ===", flush=True)
+            for sid, agg in aggregate.items():
+                runs = agg["runs"]
+                if not runs:
+                    continue
+                n = len(runs)
+                flag_counter: dict = {}
+                for r in runs:
+                    for f in r["auto_flags"]:
+                        flag_counter[f] = flag_counter.get(f, 0) + 1
+                errors = sum(1 for r in runs if r.get("error"))
+                turn_count = max(len(r["turn_finals"]) for r in runs) if runs else 0
+                diversity = []
+                for ti in range(turn_count):
+                    uniq = {r["turn_finals"][ti] for r in runs
+                            if ti < len(r["turn_finals"]) and r["turn_finals"][ti]}
+                    diversity.append(len(uniq))
+                flag_part = " ".join(f"{f}={c}/{n}" for f, c in flag_counter.items()) or "clean"
+                print(f"  {sid}: {flag_part}, errors={errors}/{n}, "
+                      f"turn-diversity={diversity}", flush=True)
+            print("", flush=True)
 
     # Final cross-run summary: per-scenario flag rate + reply diversity.
     overall_elapsed = time.time() - overall_t0

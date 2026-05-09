@@ -468,6 +468,28 @@ def wipe_test_data(vm: Vm) -> None:
         print(f"[harness] wiped notes + reminders ({v})", flush=True)
 
 
+def wipe_full(vm: Vm) -> None:
+    """Nuke EVERY box: people, memories, relationships, profile, notes,
+    reminders, photos, faces, places, events, meds, settings. Used when
+    swapping the seeded patient pool entry between tasks (e.g. multi-
+    patient SFT data generation). Differs from `wipe_test_data` which
+    only clears notes + reminders.
+
+    Use sparingly — clears the patient identity along with everything
+    else, so caller MUST re-seed before driving any scenario."""
+    boxes = [
+        "personBox", "photoBox", "faceBox", "memoryBox", "eventBox",
+        "reminderBox", "noteBox", "medScheduleBox", "medLogBox",
+        "relationshipBox", "settingsBox", "patientProfileBox", "placeBox",
+    ]
+    expr = "[" + ",".join(
+        f"ZekraStore(objectboxStore).{b}.removeAll()" for b in boxes
+    ) + "].toString()"
+    res = vm.evaluate(expr)
+    if "error" in res:
+        raise RuntimeError(f"wipe_full failed: {res['error'].get('message', '?')[:200]}")
+
+
 def ensure_demo_seeded(vm: Vm) -> None:
     """Run `seedDemoFamily` if the store doesn't already have non-SELF people.
     Gives the harness a known fixture (Omar/Sarah/Mike/Layla/Dr. Khoury, three

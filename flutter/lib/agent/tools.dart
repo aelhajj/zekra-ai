@@ -59,7 +59,7 @@ List<Tool> buildZekraTools() => const [
     description:
         "Save an observation the patient just stated. Call whenever the "
         "patient mentions an object location, daily routine, preference, "
-        "or standing fact. Tool returns a hint for the post-call reply.",
+        "or standing fact. ",
     parameters: {
       'type': 'object',
       'properties': {
@@ -120,9 +120,9 @@ List<Tool> buildZekraTools() => const [
         "phrase verbatim — the dispatcher resolves it as a name ('Sarah'), "
         "a relation ('my daughter', 'my doctor'), a kinship term ('Mom'), "
         "or a memory keyword ('Christmas', 'wedding'). Returns "
-        "STEP=person|memory|none plus single/multiple variants with handling "
-        "hints. Use for any 'who is X', 'tell me about X', 'when did I X' "
-        "query. Photo-driven recognition uses a separate flow.",
+        "STEP=person|memory|none plus single/multiple variants. Use for any "
+        "'who is X', 'tell me about X', 'when did I X' query. "
+        "Photo-driven recognition uses a separate flow.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -142,7 +142,7 @@ List<Tool> buildZekraTools() => const [
         "Resolve the patient's current location. Call when patient asks "
         "'where am I', 'where are we', or 'is this home'. Don't call for "
         "object location ('where are my keys') — use lookup. Returns "
-        "STEP=at_known_place|unknown with handling hints.",
+        "STEP=at_known_place|unknown.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
@@ -152,7 +152,7 @@ List<Tool> buildZekraTools() => const [
         "patient asks 'who is this', 'who's with me', or wants to know "
         "about a face in front of them. Opens camera, captures, matches "
         "against the people graph. Returns STEP=identified|low_confidence|"
-        "no_match|no_face|cancelled|unavailable with handling hints.",
+        "no_match|no_face|cancelled|unavailable.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
@@ -161,8 +161,7 @@ List<Tool> buildZekraTools() => const [
         "Surface caregiver contact and emotional support when the patient "
         "expresses distress, fear, disorientation, or explicitly asks for "
         "help. Skip for vague or calm uncertainty — reply in prose. "
-        "Returns STEP=presence|reflect|caregiver|map_home with handling "
-        "hints.",
+        "Returns STEP=presence|reflect|caregiver|map_home.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
@@ -172,7 +171,7 @@ List<Tool> buildZekraTools() => const [
         "patient asks to be reminded of a task at a trigger time (e.g. "
         "'remind me to water the plant at 5pm'). For facts without a "
         "trigger time, use make_note. Runs a duplicate check first; "
-        "returns STEP=duplicate_check|created with handling hints.",
+        "returns STEP=duplicate_check|created.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -273,14 +272,7 @@ String _makeNote(ZekraStore store, String topic, String content) {
     category: DecayCategory.volatile_.value,
   );
   store.putNote(note);
-  return 'saved: $topic = $content\n'
-      '[Reply:\n'
-      ' Don\'t say: "I\'ve noted", "got it", "got that down", "saved", "noted", "stored"\n'
-      ' Say: just the fact, restated using <content> verbatim from above.\n'
-      ' Examples (the location MUST come from <content>, not these):\n'
-      '   topic=wallet, content="in the dresser drawer" → "Your wallet is in the dresser drawer."\n'
-      '   topic=morning_routine, content="walk at 8am" → "You walk at 8am."\n'
-      '   topic=glasses, content="on the bedside table" → "Your glasses are on the bedside table."]';
+  return 'saved: $topic = $content';
 }
 
 String _lookup(ZekraStore store, String topic) {
@@ -293,30 +285,9 @@ String _lookup(ZekraStore store, String topic) {
       final fuzzyLines = fuzzy.take(5).map((n) =>
           '- ${n.topic}: ${n.content}');
       return "No exact match for '$topic'. Related saved notes:\n"
-          '${fuzzyLines.join('\n')}\n'
-          '[Reply: surface ONLY the related note(s) listed above, in 1-2 '
-          'sentences. Use the location from each line verbatim — do not '
-          'invent or substitute a different location.\n'
-          ' Shape (replace bracketed parts with the actual lines):\n'
-          '   "I have your <topic1> <content1>, and your <topic2> <content2>. '
-          'Were you thinking of one of those?"]';
+          '${fuzzyLines.join('\n')}';
     }
-    return "No observations saved for '$topic'.\n"
-        '[Reply:\n'
-        ' The tool returned NO saved location for this $topic. Your reply '
-        'must NOT contain any specific location at all on the first turn. '
-        'Reassure only.\n'
-        '  Example: "Don\'t worry, they\'ll turn up."\n'
-        '  Example: "It\'s okay — they\'re around somewhere."\n'
-        ' If the patient pushes back ("but I really need them"), suggest they '
-        'LOOK in a common spot — phrase as a suggestion to CHECK, never as a '
-        'claim. Pick ONE spot from this rotating list: coat pocket, the spot '
-        'near the door, the bedside drawer, the counter near the entryway, '
-        'a coat hung up earlier. Vary which one you pick across calls.\n'
-        '  Example: "Try your coat pocket first — they often end up there."\n'
-        '  Example: "Have a look near the door — that\'s a common spot."\n'
-        '  Example: "Maybe check the bedside drawer."\n'
-        ' If they sound anxious or distressed, call get_help.]';
+    return "No observations saved for '$topic'.";
   }
 
   final counts = <String, int>{};
@@ -340,21 +311,7 @@ String _lookup(ZekraStore store, String topic) {
     return '- ${entry.key} [$tag, last: ${lastObserved.toIso8601String().substring(0, 16)}]';
   });
 
-  return "Observations for '$topic':\n${lines.join('\n')}\n"
-      '[Reply:\n'
-      ' Patient asking and you have a CURRENT record: restate the CURRENT '
-      'observation\'s content verbatim. Do NOT substitute a different '
-      'location — use only what the line above says.\n'
-      ' Shape: "Your <topic> <verbatim content from the CURRENT line>."\n'
-      ' Examples (the location MUST come from the CURRENT line, not these):\n'
-      '   topic=wallet, CURRENT="in the dresser drawer" → "Your wallet is in the dresser drawer."\n'
-      '   topic=glasses, CURRENT="on the nightstand" → "Your glasses are on the nightstand."\n'
-      ' Patient just said the saved location is wrong: acknowledge the saved '
-      'location is stale and ask where they see them now. Use the saved '
-      'content verbatim, do not invent a different prior location.\n'
-      '  Example: "They were <verbatim CURRENT content> last — where do you '
-      'see them now?"\n'
-      '  Example: "They\'ve moved then. Where are they?"]';
+  return "Observations for '$topic':\n${lines.join('\n')}";
 }
 
 /// Cap on memories included alongside a single-person card. We only need
@@ -378,8 +335,7 @@ const int _maxMemoryKeywordHits = 5;
 /// simple for the small fine-tuned LM and makes the resolution unit-testable.
 String _tellMeAbout(ZekraStore store, String query) {
   if (query.isEmpty) {
-    return 'I need a name or topic to look up. Tell me who or what you mean.\n'
-        '[Reply: one short question to anchor on a name or topic. Example: "Who do you have in mind?"]';
+    return 'I need a name or topic to look up. Tell me who or what you mean.';
   }
 
   // 1. Exact name match — highest precision; the patient said a real name.
@@ -391,10 +347,7 @@ String _tellMeAbout(ZekraStore store, String query) {
   if (role != null) {
     final byRelation = store.findPeopleByRelationToSelf(role);
     if (byRelation.isNotEmpty) return _renderPeopleStep(store, query, byRelation);
-    return _renderNoneStep(query, hint:
-        "no one matches '$query'. Say so plainly, then ask one open question. "
-        "Example: \"I don't have anyone called '$query' on my side. Was there "
-        "someone specific you were thinking of?\". Don't say \"I don't have a record\".");
+    return _renderNoneStep(query);
   }
 
   // 3. Memory keyword search — title first (high precision), then description.
@@ -404,9 +357,7 @@ String _tellMeAbout(ZekraStore store, String query) {
   if (byDescription.isNotEmpty) return _renderMemoriesStep(query, byDescription);
 
   // 4. Nothing matched.
-  return _renderNoneStep(query, hint:
-      "no person, relation, or memory matches '$query'. Say so plainly, then "
-      "ask one open question to anchor on. Don't say \"I don't have a record\".");
+  return _renderNoneStep(query);
 }
 
 String _renderPeopleStep(
@@ -436,10 +387,6 @@ String _renderPeopleStep(
         lines.add('  ${i + 1}. ${m.title}$dateBit — ${m.description}');
       }
     }
-    lines.add('[Reply: state the relationship + one specific detail in 1-2 sentences. '
-        'For "who is X": relation + one anchor fact. For "tell me about X": '
-        'one vivid memory moment with a year. Never ask "do you remember" or '
-        '"do you recognize". Don\'t list — pick one moment.]');
     return lines.join('\n');
   }
 
@@ -454,9 +401,6 @@ String _renderPeopleStep(
     final desc = descRaw.isNotEmpty ? ' — $descRaw' : '';
     lines.add('  ${i + 1}. ${person.name} ($relation)$desc');
   }
-  lines.add('[Reply: list each by name + relation in one sentence. Then ask which one. '
-      'Example: "There\'s Sarah your daughter and Sarah from the book club. '
-      'Which one were you thinking of?"]');
   return lines.join('\n');
 }
 
@@ -475,8 +419,6 @@ String _renderMemoriesStep(String query, List<MemoryEntity> memories) {
       final names = people.map((p) => p.name).join(', ');
       lines.add('With: $names');
     }
-    lines.add('[Reply: tell the memory as one moment in 1-2 sentences. Include '
-        'the year and who was there. No list. Never ask "do you remember".]');
     return lines.join('\n');
   }
 
@@ -491,13 +433,11 @@ String _renderMemoriesStep(String query, List<MemoryEntity> memories) {
     final withBit = names.isEmpty ? '' : ' [with ${names.join(', ')}]';
     lines.add('  ${i + 1}. ${m.title}$dateBit$withBit');
   }
-  lines.add('[Reply: list each memory by title + year + who was there, '
-      'one short line each. Then ask which to dive into.]');
   return lines.join('\n');
 }
 
-String _renderNoneStep(String query, {required String hint}) {
-  return 'STEP=none\n[Reply: $hint]';
+String _renderNoneStep(String query) {
+  return 'STEP=none';
 }
 
 /// Window during which an overdue dose, once surfaced to the patient, is
@@ -515,14 +455,7 @@ final Map<String, DateTime> _overdueLastMentioned = {};
 String _checkMeds(ZekraStore store) {
   final schedules = store.listActiveSchedules();
   if (schedules.isEmpty) {
-    return 'No medication schedules found. A caregiver can set these up for you.\n'
-        '[Reply: echo the tool result in one short sentence and stop. The '
-        'reply must be ONLY about the schedule setup status — no claims '
-        'about doses, taking, or medication names.\n'
-        ' Examples (vary the wording, all say the same fact):\n'
-        '   "No medication schedule is set up yet — a caregiver can add one."\n'
-        '   "There\'s nothing on file for medications. A caregiver can set that up."\n'
-        '   "No schedule yet. A caregiver can add one for you."]';
+    return 'No medication schedules found. A caregiver can set these up for you.';
   }
 
   final now = DateTime.now();
@@ -558,17 +491,7 @@ String _checkMeds(ZekraStore store) {
     lines.add('- $med at $times — $status');
   }
 
-  return "Today's medications:\n${lines.join('\n')}\n"
-      '[Reply: state ONLY what the lines above say. Use medication names and '
-      'times verbatim. Do not invent doses or claim something is TAKEN unless '
-      'the line says TAKEN. Do not claim something is OVERDUE unless the line '
-      'says OVERDUE.\n'
-      ' Shape: "<medication> <dosage> at <time> — <status restated naturally>."\n'
-      ' Examples (the medication, time, and status MUST come from the lines, not these):\n'
-      '   line="- Donepezil 5mg at 09:00 — TAKEN" → "Your Donepezil 5mg at 9 is taken."\n'
-      '   line="- Aricept 10mg at 09:00 — OVERDUE since 09:00 — NOT YET TAKEN" → '
-      '"Your Aricept 10mg was due at 9 — still pending."\n'
-      '   line="- Donepezil 5mg at 21:00 — PENDING (not yet due)" → "Your Donepezil 5mg is coming up at 9 tonight."]';
+  return "Today's medications:\n${lines.join('\n')}";
 }
 
 String _todaySummary(ZekraStore store, DateTime now) {
@@ -642,23 +565,17 @@ const mapHomeMaxKm = 1.5;
 /// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
 /// if the agent hasn't refreshed location yet).
 ///
-/// Per-STEP handling hints are appended to the result so the model gets
-/// reply guidance at the moment it needs it (post-dispatch). This keeps
-/// the tool description short — its only job is to tell the model WHEN
-/// to call. ~60 tokens saved permanently from the KV cache.
+/// Returns just the STEP code + bare data. The fine-tuned model has the
+/// reply doctrine internalized — no per-STEP hints appended (kept the older
+/// teacher-mode hint scaffolding out of training data and out of runtime).
 String whereAmIStep(String? currentLocation) {
   if (currentLocation == null ||
       currentLocation.isEmpty ||
       currentLocation == 'unknown') {
-    return 'STEP=unknown\n'
-        '[Reply: state you\'re not sure where they are right now, then ask '
-        '"what do you see around you?". Never guess. Only call get_help if '
-        'they sound distressed.]';
+    return 'STEP=unknown';
   }
   return 'STEP=at_known_place\n'
-      'place: $currentLocation\n'
-      '[Reply: state where they are in one sentence. If it is "Home", say '
-      '"you\'re at home" plainly.]';
+      'place: $currentLocation';
 }
 
 /// Outcome of a `whos_with_me` camera capture + face search round-trip.
@@ -692,30 +609,19 @@ class IdentificationOutcome {
 String whosWithMeStep(IdentificationOutcome outcome) {
   switch (outcome.status) {
     case IdentifyStatus.unavailable:
-      return "STEP=unavailable\n"
-          "[Reply: don't pretend to see — say you can't see right now.]";
+      return "STEP=unavailable";
     case IdentifyStatus.cancelled:
-      return "STEP=cancelled\n"
-          "[Reply: one short acknowledgement. Don't pry.]";
+      return "STEP=cancelled";
     case IdentifyStatus.noFace:
-      return "STEP=no_face\n"
-          "[Reply: ask the patient to try the photo again with a clearer view.]";
+      return "STEP=no_face";
     case IdentifyStatus.noMatch:
-      return "STEP=no_match\n"
-          "[Reply: say \"I don't recognize them — could you tell me who "
-          "they are?\". Never invent identity.]";
+      return "STEP=no_match";
     case IdentifyStatus.matched:
       final match = outcome.match!;
       final candidate = match.candidate;
       final tier = candidate.score >= confidenceHigh
           ? 'identified'
           : 'low_confidence';
-      final hint = tier == 'identified'
-          ? "[Reply: state name + relationship + one specific memory in "
-              "1-2 sentences. Never ask \"do you remember\" or "
-              "\"do you recognize\".]"
-          : "[Reply: open with \"I think this might be ...\" + name + one "
-              "memory cue. Don't claim certainty.]";
       final lines = <String>[
         'STEP=$tier',
         'name: ${candidate.personName}',
@@ -733,7 +639,6 @@ String whosWithMeStep(IdentificationOutcome outcome) {
           lines.add('- $title$tail');
         }
       }
-      lines.add(hint);
       return lines.join('\n');
   }
 }
@@ -754,31 +659,21 @@ String getHelpStep(
       distanceFromHomeKm > mapHomeMinKm &&
       distanceFromHomeKm < mapHomeMaxKm) {
     state.advance();
-    return 'STEP=map_home\n'
-        '[Reply: one sentence: "you\'re close to home, the way is on your '
-        'screen". No further questions.]';
+    return 'STEP=map_home';
   }
 
   final step = state.advance();
   switch (step) {
     case 0:
-      return 'STEP=presence\n'
-          '[Reply: one sentence acknowledging the feeling. No solution. '
-          'No caregiver. No breathing or grounding instructions.]';
+      return 'STEP=presence';
     case 1:
-      return 'STEP=reflect\n'
-          '[Reply: name what you sense ("you sound worried") + one open '
-          'question. No caregiver yet.]';
+      return 'STEP=reflect';
     default:
       final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
           ? 'no caregiver phone saved yet'
           : caregiverPhone;
       return 'STEP=caregiver\n'
-          'phone: $phone\n'
-          '[Reply: read the phone number digit by digit, suggest making '
-          'the call together. Never say "I\'ll call them" — the patient '
-          'or someone with them dials. If no phone is saved, say so '
-          'plainly and stay present.]';
+          'phone: $phone';
   }
 }
 
@@ -838,14 +733,7 @@ String _createReminder(
   // a UTC ISO that looks 4-hours-shifted from what the patient said.
   return 'STEP=created\n'
       'title: $title\n'
-      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
-      '[Reply: confirm the reminder is set, using the title and time verbatim '
-      'from above. The reminder fires from the system; the assistant only '
-      'acknowledges that it is scheduled.\n'
-      ' Shape: "That\'s set: <title> at <time>." OR "<title> — set for <time>."\n'
-      ' Examples (use the actual title and time, not these):\n'
-      '   title="water the plant", time="17:00" → "That\'s set: water the plant at 5pm."\n'
-      '   title="call Sarah", time="15:30" → "Call Sarah — set for 3:30pm."]';
+      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}';
 }
 
 /// Returns pending reminders whose title fuzzy-matches `title` and whose

@@ -178,9 +178,14 @@ def teacher_generate(model, tokenizer, messages: list[dict], tools: list[dict],
 
 def extract_zekra_context(vm) -> tuple[str, list[dict]]:
     """Pull live system prompt + tool catalog from the running Flutter app via
-    DDS evaluate. Keeps Python in sync with whatever Dart currently produces."""
-    # System prompt
-    out = file_path_for("teacher_systemprompt")
+    DDS evaluate. Keeps Python in sync with whatever Dart currently produces.
+
+    Uses per-call unique file paths so concurrent extractions (e.g. job-mode
+    workers fetching patient-specific prompts in parallel) don't race."""
+    import threading
+    tid = threading.get_ident()
+    nanos = time.time_ns()
+    out = file_path_for(f"teacher_systemprompt_{tid}_{nanos}")
     if out.exists():
         out.unlink()
     expr = (
@@ -197,7 +202,7 @@ def extract_zekra_context(vm) -> tuple[str, list[dict]]:
     system_prompt = await_file(out, timeout_s=15)
 
     # Tool catalog → OpenAI-style {type, function:{name, description, parameters}}
-    out = file_path_for("teacher_tools")
+    out = file_path_for(f"teacher_tools_{tid}_{nanos}")
     if out.exists():
         out.unlink()
     expr = (
@@ -216,8 +221,14 @@ def extract_zekra_context(vm) -> tuple[str, list[dict]]:
 
 
 def seed_pool_entry(vm, pool_entry: dict) -> str:
-    """Re-seed ObjectBox via DDS for the given enriched pool entry."""
-    out = file_path_for("teacher_seed")
+    """Re-seed ObjectBox via DDS for the given enriched pool entry.
+
+    Uses a per-call unique file path (thread id + nanos) so concurrent
+    workers in the HF probe pool don't race each other on the same
+    sentinel file (manifested as an empty `body` and `seed failed:` error)."""
+    import threading
+    unique = f"teacher_seed_{threading.get_ident()}_{time.time_ns()}"
+    out = file_path_for(unique)
     if out.exists():
         out.unlink()
 
