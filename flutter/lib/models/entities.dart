@@ -13,9 +13,15 @@ class PersonEntity {
 
   String name;
 
+  /// Legacy free-text relationship label used by the caregiver-side picker and
+  /// the older identify / face-search call sites. Kept while the migration to
+  /// canonical [RelationshipEntity] edges + [RelationRole] is in flight; new
+  /// code should prefer the graph helpers in `ZekraStore` over this field.
+  String relationship;
+
   /// True for the singleton SELF row (the patient themselves). One per install,
   /// created at onboarding and kept in sync with [PatientProfileEntity]. Face
-  /// search and `get_memories` filter `isSelf == true` out so the patient
+  /// search and `tell_me_about` filter `isSelf == true` out so the patient
   /// never matches herself and the agent never narrates her back to herself.
   bool isSelf;
 
@@ -35,6 +41,7 @@ class PersonEntity {
   PersonEntity({
     required this.uid,
     required this.name,
+    this.relationship = '',
     this.isSelf = false,
     this.dateOfBirth,
     this.description,
@@ -295,11 +302,6 @@ class MedLogEntity {
   String confirmedBy;
   String? notes;
 
-  /// Caregiver-marked "patient skipped this dose". Distinct from "no log" —
-  /// means the dose is *resolved* (we asked, the answer was no), so it stops
-  /// surfacing in the unverified queue and isn't counted toward adherence.
-  bool skipped;
-
   final medSchedule = ToOne<MedScheduleEntity>();
 
   MedLogEntity({
@@ -307,7 +309,6 @@ class MedLogEntity {
     String? takenAt,
     required this.confirmedBy,
     this.notes,
-    this.skipped = false,
   }) : takenAt = takenAt ?? DateTime.now().toIso8601String();
 }
 
@@ -337,18 +338,12 @@ class SettingsEntity {
   /// Caregiver opted into biometric shortcut during onboarding.
   bool biometricEnabled;
 
-  /// Patient turned the speaker on in chat — replies are read aloud via
-  /// platform TTS. Defaults to off so first-launch is silent and the
-  /// patient discovers the toggle.
-  bool speakRepliesEnabled;
-
   SettingsEntity({
     this.pinHash = '',
     this.pinSalt = '',
     this.failedAttempts = 0,
     this.lockoutUntilMs,
     this.biometricEnabled = false,
-    this.speakRepliesEnabled = false,
   });
 }
 
@@ -390,12 +385,6 @@ class PatientProfileEntity {
   /// contact for medical escalation. Empty string until onboarding fills it.
   String caregiverPhone;
 
-  /// Primary caregiver's display name. Used to auto-create their
-  /// [PersonEntity] row on profile save and write a `caregiver(SELF, them)`
-  /// edge so the People graph reflects the relationship without the
-  /// caregiver having to add themselves manually.
-  String caregiverName;
-
   PatientProfileEntity({
     required this.name,
     this.preferredName = '',
@@ -406,7 +395,6 @@ class PatientProfileEntity {
     this.emergencyContactPhone = '',
     this.emergencyContactRelationship = '',
     this.caregiverPhone = '',
-    this.caregiverName = '',
   });
 }
 

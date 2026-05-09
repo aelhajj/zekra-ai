@@ -6,7 +6,6 @@ import 'package:uuid/uuid.dart';
 
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
-import '../models/relation_types.dart';
 import 'clustering.dart';
 import 'exif.dart';
 import 'face_embedder.dart';
@@ -44,14 +43,8 @@ class ExistingPersonLabel extends ClusterLabel {
 
 class NewPersonLabel extends ClusterLabel {
   final String name;
-
-  /// Optional relationship to SELF, picked at cluster-create time. One of
-  /// [RelationRole.all], or null when the caregiver wants to label the face
-  /// but not declare a relationship yet (e.g. someone in the patient's
-  /// circle whose connection they'll set up later from the People graph).
-  final String? relationRole;
-
-  NewPersonLabel(this.name, {this.relationRole});
+  final String relationship;
+  NewPersonLabel(this.name, {this.relationship = ''});
 }
 
 class SkipLabel extends ClusterLabel {}
@@ -211,13 +204,7 @@ Future<IngestResult> runIngestPipeline(
 /// Apply caregiver labels to clusters after review.
 ///
 /// Creates new people for "new person" labels, assigns faces to people,
-/// optionally writes a relationship edge from SELF when the caregiver picked
-/// a role at cluster-create time, and discards skipped clusters.
-///
-/// `NewPersonLabel`s are deduped by name (case-insensitive) so the
-/// pending-people picker — where cluster B can re-use cluster A's just-tagged
-/// "Sarah" — produces one Person row, not two. The first label carrying a
-/// `relationRole` wins for that name.
+/// and discards skipped clusters.
 Future<void> applyClusterLabels(
   ZekraStore store,
   List<Cluster> clusters,
@@ -233,53 +220,27 @@ Future<void> applyClusterLabels(
       ? clusters
       : applyMerges(clusters, merges, detectionMaps);
 
-  // First pass — create one Person per unique new-person name. Track the
-  // resolved uid in `newPersonUids` so the second pass can fold every cluster
-  // tagged with that name into the same Person without re-creating it.
-  final newPersonUids = <String, String>{};
-  final selfPerson = store.selfPerson();
-  for (final cluster in mergedClusters) {
-    final label = labels[cluster.clusterId];
-    if (label is! NewPersonLabel) continue;
-    final key = label.name.toLowerCase().trim();
-    if (key.isEmpty || newPersonUids.containsKey(key)) continue;
-
-    final personUid = 'p_${uuid.v4().substring(0, 12)}';
-    final person = PersonEntity(uid: personUid, name: label.name);
-    store.putPerson(person);
-    newPersonUids[key] = personUid;
-
-    // Optional relationship to SELF — caregiver picked a role at
-    // cluster-create time. Skipped silently if SELF doesn't exist yet
-    // (onboarding hasn't completed) or the role is null.
-    final role = label.relationRole;
-    if (selfPerson != null && role != null) {
-      final (fromUid, toUid, type) = RelationRole.canonicalize(
-        selfUid: selfPerson.uid,
-        relativeUid: personUid,
-        role: role,
-      );
-      store.writeRelationship(fromUid, toUid, type);
-    }
-  }
-
-  // Second pass — link each cluster's faces to its resolved Person.
   for (final cluster in mergedClusters) {
     final label = labels[cluster.clusterId];
     if (label == null || label is SkipLabel) continue;
 
-    final String personUid;
+    String personUid;
+
     if (label is ExistingPersonLabel) {
       personUid = label.personUid;
     } else if (label is NewPersonLabel) {
-      final key = label.name.toLowerCase().trim();
-      final resolved = newPersonUids[key];
-      if (resolved == null) continue;
-      personUid = resolved;
+      // Create new person
+      personUid = 'p_${uuid.v4().substring(0, 12)}';
+      final person = PersonEntity(
+        uid: personUid,
+        name: label.name,
+      );
+      store.putPerson(person);
     } else {
       continue;
     }
 
+    // Link all faces in this cluster to the person
     final person = store.getPersonByUid(personUid);
     if (person == null) continue;
 

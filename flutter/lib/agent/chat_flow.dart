@@ -1,15 +1,53 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
-import '../services/gemma_service.dart';
+import '../services/llm_service.dart';
 import 'tools.dart';
 import 'validation.dart';
 
 /// Max consecutive function calls per patient turn.
 const maxHops = 3;
+
+/// Compact the KV cache every N completed patient turns. Each tool-using turn
+/// adds 4 messages to flutter_gemma's `_modelHistory` (user + tool-call
+/// envelope + tool response + assistant text), worth ~200-300 tokens of
+/// plumbing. Compacting every 8 turns keeps the recent window full-fidelity
+/// (tool calls visible to the model for follow-up coherence) while older
+/// turns get trimmed to user + final-assistant prose only.
+const compactEveryTurns = 8;
+
+/// Cap on slim history we replay. ~30 turns of user+assistant prose at ~50
+/// tokens each = ~3000 tokens, well under the 4096 cache. A patient session
+/// long enough to overflow this is itself an exception; older turns drop.
+const slimHistoryCap = 60;
+
+/// Per-tool wall-clock budget. Pure-data tools (`make_note`, `lookup`,
+/// `today_summary`, `check_meds`, `tell_me_about`, `where_am_i`, `get_help`,
+/// `create_reminder`) are ObjectBox queries and pure dispatchers — sub-100ms
+/// in practice; 5 s is generous and bounds a misbehaving query.
+///
+/// `whos_with_me` is the outlier: it waits on a human (camera capture) plus
+/// runs the face embedder, so realistically takes 5–40 s. 90 s caps the
+/// "patient walked away with the camera open" failure mode without cancelling
+/// a slow-but-honest tap.
+const _toolDispatchTimeoutDefault = Duration(seconds: 5);
+const _toolDispatchTimeoutCamera = Duration(seconds: 90);
+
+Duration _timeoutFor(String toolName) =>
+    toolName == 'whos_with_me'
+        ? _toolDispatchTimeoutCamera
+        : _toolDispatchTimeoutDefault;
+
+/// Friendly fallback when the model returns no usable prose for a turn —
+/// hits the hop cap, drops only tool-call envelopes, or streams an empty
+/// reply. Phrased as a gentle re-prompt so the patient just tries again
+/// rather than seeing a blank assistant bubble.
+const _emptyReplyFallback =
+    "Let me think on that one — could you say it again?";
 
 /// On-device chat agent. Owns the function-calling loop against `GemmaService`.
 ///
@@ -28,7 +66,7 @@ const maxHops = 3;
 /// turns within the session. Call [resetSession] when the chat is restarted.
 class ChatAgent {
   final ZekraStore store;
-  final GemmaService gemma;
+  final LlmService gemma;
   final HelpProtocolState helpState;
 
   /// Caregiver phone read into `get_help` step 3. Pull from
@@ -53,6 +91,28 @@ class ChatAgent {
   /// `STEP=unavailable` rather than crashing.
   Future<IdentificationOutcome> Function()? identifyFromCamera;
 
+  /// Test-only short-circuit map. When `toolOverrides[name]` exists, the
+  /// dispatcher returns that literal string instead of running the real tool.
+  /// Drives the macOS DDS harness in `scripts/macos_chat_harness.py` through
+  /// the agent's full pipeline (compact + timeout + validation) without
+  /// invoking camera/GPS/notification side effects. Always null in
+  /// production — set explicitly per-scenario.
+  Map<String, String>? toolOverrides;
+
+  /// User messages + final assistant prose, in order — the slim history
+  /// replayed on compact. Tool-call envelopes and tool responses are
+  /// deliberately omitted (recent ones live in `gemma._chat._modelHistory`
+  /// for the next few turns; on compact, they're trimmed entirely).
+  final List<Message> _slimHistory = [];
+
+  /// Completed patient turns since session start. Drives the compact trigger.
+  int _turnCount = 0;
+
+  /// In-flight compact, if any. Awaited at the start of the next [send] so a
+  /// fast-typing patient doesn't race `addQueryChunk` against the recreate-
+  /// session path inside `clearHistory`. Null when no compact is pending.
+  Future<void>? _pendingCompact;
+
   ChatAgent({
     required this.store,
     required this.gemma,
@@ -67,13 +127,60 @@ class ChatAgent {
   /// so a returning patient gets the gentle help ramp again.
   void resetSession({String? caregiverPhone}) {
     helpState.reset();
+    _slimHistory.clear();
+    _turnCount = 0;
+    _pendingCompact = null;
     if (caregiverPhone != null) this.caregiverPhone = caregiverPhone;
   }
 
   Future<String> send(String userText) async {
+    // If a compact from the previous turn is still running, wait for it.
+    // clearHistory recreates the native session and replays messages via
+    // addQueryChunk; running that concurrently with our own addQueryChunk
+    // would corrupt session state.
+    final pending = _pendingCompact;
+    if (pending != null) {
+      await pending;
+      _pendingCompact = null;
+    }
+
     var response = await gemma.send(userText);
     response = await _resolveToolCalls(response);
-    return validateResponse(_textOf(response)).sanitizedText;
+    final text = validateResponse(_textOf(response)).sanitizedText;
+
+    _recordTurn(userText, text);
+    _maybeScheduleCompact();
+
+    return text.isEmpty ? _emptyReplyFallback : text;
+  }
+
+  void _recordTurn(String userText, String assistantText) {
+    // Skip half-turns: if the model didn't converge on prose (empty text),
+    // recording just the user message would put two user messages in a row
+    // on replay, breaking the gemma chat template. Skipping also means the
+    // failed turn doesn't count toward the compact interval — fine, we'd
+    // rather skew toward fewer compacts than malformed replays.
+    if (assistantText.isEmpty) return;
+    _slimHistory.add(Message.text(text: userText, isUser: true));
+    _slimHistory.add(Message(text: assistantText, isUser: false));
+    if (_slimHistory.length > slimHistoryCap) {
+      _slimHistory.removeRange(0, _slimHistory.length - slimHistoryCap);
+    }
+    _turnCount++;
+  }
+
+  /// Kick off a compact in the background if we just hit the interval.
+  /// Doesn't await: the response is already produced and returned to the
+  /// patient — the next [send] awaits the in-flight compact at its top.
+  void _maybeScheduleCompact() {
+    if (_turnCount == 0 || _turnCount % compactEveryTurns != 0) return;
+    final replay = List<Message>.from(_slimHistory);
+    _pendingCompact = gemma.compactHistory(replay).catchError((Object e) {
+      // A failed compact leaves the previous session intact (clearHistory
+      // either succeeds or throws before mutating state we depend on).
+      // Log + continue; the next interval will try again.
+      debugPrint('chat_flow: compact failed (continuing): $e');
+    });
   }
 
   /// Drain any FunctionCallResponse / ParallelFunctionCallResponse by
@@ -89,16 +196,31 @@ class ChatAgent {
 
       ModelResponse? next;
       for (final call in calls) {
-        final raw = await dispatchTool(
-          call.name,
-          Map<String, dynamic>.from(call.args),
-          store,
-          helpState: helpState,
-          caregiverPhone: caregiverPhone,
-          distanceFromHomeKm: distanceFromHomeKm,
-          currentLocation: currentLocation,
-          identifyFromCamera: identifyFromCamera,
-        );
+        String raw;
+        final override = toolOverrides?[call.name];
+        if (override != null) {
+          raw = override;
+        } else {
+          try {
+            raw = await dispatchTool(
+              call.name,
+              Map<String, dynamic>.from(call.args),
+              store,
+              helpState: helpState,
+              caregiverPhone: caregiverPhone,
+              distanceFromHomeKm: distanceFromHomeKm,
+              currentLocation: currentLocation,
+              identifyFromCamera: identifyFromCamera,
+            ).timeout(_timeoutFor(call.name));
+          } on TimeoutException {
+            debugPrint(
+              'chat_flow: tool ${call.name} timed out after '
+              '${_timeoutFor(call.name).inSeconds}s',
+            );
+            raw = "Tool '${call.name}' didn't finish in time. "
+                'Reply briefly and ask the patient to try again.';
+          }
+        }
         final sanitized = sanitizeToolResult(raw);
         next = await gemma.sendToolResponse(call.name, {'result': sanitized});
       }
@@ -151,6 +273,14 @@ final _gemma4ToolCallPattern = RegExp(
 /// Gemma 4's string-quote token. Both opens and closes a string literal —
 /// `<|"|>foo<|"|>` is the analogue of `"foo"`.
 const _gemma4StringQuote = '<|"|>';
+
+@visibleForTesting
+List<FunctionCallResponse> parseGemma4ToolCallsForTesting(String text) =>
+    _parseGemma4ToolCalls(text);
+
+@visibleForTesting
+Map<String, dynamic> gemma4ArgsToMapForTesting(String raw) =>
+    _gemma4ArgsToMap(raw);
 
 /// Parse every `<|tool_call>...<tool_call|>` occurrence in `text` into
 /// `FunctionCallResponse`s. Returns an empty list when no matches.

@@ -240,6 +240,9 @@ models/
 !flutter/lib/models/
 merged_lora_faces/
 
+.claude/*.lock
+/data/probe_runs/
+
 # ArcFace ONNX bundled into the APK at build time. Tracked out-of-band — too
 # large for git, populated locally via `adb pull /sdcard/Download/w600k_r50.onnx`
 # or any copy of the InsightFace buffalo_l weights. See pubspec.yaml `assets:`.

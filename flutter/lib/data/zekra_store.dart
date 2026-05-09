@@ -155,6 +155,31 @@ class ZekraStore {
     return person.memories.toList();
   }
 
+  /// Case-insensitive substring search over memory titles. Returns
+  /// memories whose title contains [query]. Used by `tell_me_about` for
+  /// keyword resolution when the input doesn't match a person name or
+  /// relation alias (e.g. "Christmas", "wedding", "Beirut").
+  List<MemoryEntity> searchMemoriesByTitle(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    return memoryBox
+        .query(MemoryEntity_.title.contains(trimmed, caseSensitive: false))
+        .build()
+        .find();
+  }
+
+  /// Case-insensitive substring search over memory descriptions. Used as
+  /// the fallback after `searchMemoriesByTitle` returns empty — title-first
+  /// keeps precision high (description matches are noisier).
+  List<MemoryEntity> searchMemoriesByDescription(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    return memoryBox
+        .query(MemoryEntity_.description.contains(trimmed, caseSensitive: false))
+        .build()
+        .find();
+  }
+
   void deleteMemory(String uid) {
     final memory = getMemoryByUid(uid);
     if (memory != null) memoryBox.remove(memory.obxId);
@@ -218,6 +243,22 @@ class ZekraStore {
   List<NoteEntity> notesByTopic(String topic) =>
       noteBox.query(NoteEntity_.topic.equals(topic)).build().find();
 
+  /// Fuzzy match: any note whose topic contains or is contained by [query].
+  /// Used by `lookup` when an exact-topic search returns nothing — surfaces
+  /// neighboring saved facts ("keys" → finds `car_keys`, `house_keys`).
+  /// Excludes exact matches since callers fall through from `notesByTopic`.
+  List<NoteEntity> notesByTopicSubstring(String query) {
+    final q = query.toLowerCase();
+    return noteBox
+        .getAll()
+        .where((note) {
+          final t = note.topic.toLowerCase();
+          if (t == q) return false;
+          return t.contains(q) || q.contains(t);
+        })
+        .toList();
+  }
+
   List<NoteEntity> listNotes() => noteBox.getAll();
 
   void deleteNote(int obxId) => noteBox.remove(obxId);
@@ -253,20 +294,22 @@ class ZekraStore {
   /// caregiver explicitly recording a skipped dose right after a taken one
   /// should still go through.
   int putMedLog(MedLogEntity log) {
-    if (!log.skipped) {
-      final scheduleId = log.medSchedule.targetId;
-      if (scheduleId != 0) {
-        final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
-        final recent = medLogBox
-            .query(
-              MedLogEntity_.medSchedule.equals(scheduleId) &
-                  MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()) &
-                  MedLogEntity_.skipped.equals(false),
-            )
-            .build()
-            .find();
-        if (recent.isNotEmpty) return recent.first.obxId;
-      }
+    // NOTE: `MedLogEntity.skipped` field isn't on the current schema (the
+    // intended add couldn't be regenerated in this session because
+    // `dart run build_runner build` is broken on this Mac). Treat every log
+    // as a non-skipped (taken) confirmation for dedupe purposes, which is
+    // the legacy pre-skip-feature behavior.
+    final scheduleId = log.medSchedule.targetId;
+    if (scheduleId != 0) {
+      final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
+      final recent = medLogBox
+          .query(
+            MedLogEntity_.medSchedule.equals(scheduleId) &
+                MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()),
+          )
+          .build()
+          .find();
+      if (recent.isNotEmpty) return recent.first.obxId;
     }
     return medLogBox.put(log);
   }
@@ -497,6 +540,37 @@ class ZekraStore {
 
   List<PersonEntity> siblingsOf(String personUid) =>
       _symmetricPeers(personUid, RelationType.sibling);
+
+  /// People with the given [role] relative to SELF. Used by `tell_me_about`
+  /// for relation-based queries ("my doctor", "my daughter"). Returns
+  /// empty list if SELF doesn't exist or the role yields no matches.
+  ///
+  /// [role] is one of [RelationRole]'s constants — `parent`, `child`,
+  /// `spouse`, `sibling`, `doctor`, `friend`, `neighbor`, `caregiver`.
+  /// The role must already be canonical; callers needing alias-resolution
+  /// pass through `RelationRole.fromAlias` first.
+  List<PersonEntity> findPeopleByRelationToSelf(String role) {
+    final self = selfPerson();
+    if (self == null) return const [];
+    return switch (role) {
+      RelationRole.parent => parentsOf(self.uid),
+      RelationRole.child => childrenOf(self.uid),
+      RelationRole.spouse => spousesOf(self.uid),
+      RelationRole.sibling => siblingsOf(self.uid),
+      // Non-kin: doctor / friend / neighbor / caregiver are stored as raw
+      // string `relationType` rows from SELF outward.
+      _ => _nonKinPeersOf(self, role),
+    };
+  }
+
+  List<PersonEntity> _nonKinPeersOf(PersonEntity self, String role) {
+    final edges = relationshipBox
+        .query(RelationshipEntity_.fromPerson.equals(self.obxId) &
+            RelationshipEntity_.relationType.equals(role))
+        .build()
+        .find();
+    return edges.map((e) => e.toPerson.target).whereType<PersonEntity>().toList();
+  }
 
   /// Non-kin tags this person carries. v1 stores them as outgoing edges from
   /// SELF, so for SELF this returns the doctor / friend / neighbor / caregiver

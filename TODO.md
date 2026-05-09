@@ -47,13 +47,15 @@
 - [x] Auto-link the primary caregiver as a `caregiver` edge from SELF on profile save — added `caregiverName` to `PatientProfileEntity` (build_runner ran fine on Mac; the headerpad block only hits `flutter test`, not codegen). [PatientProfileRepository.save](flutter/lib/data/patient_profile_repository.dart) now upserts a caregiver Person + writes `caregiver(SELF, them)` in the same transaction as the SELF sync. Rename detected via the prior `caregiverName` so the row updates in place. Tests cover create / empty-skip / rename-in-place / idempotent re-save
 - [x] Onboarding consolidation — caregiver fields lived on the patient-profile step alongside the patient's own fields, then a separate "Emergency contact" step asked for an apparently-different person, so caregiver info appeared twice. Renamed `EmergencyContactForm` → `CaregiverContactForm`, moved caregiver name + phone there, dropped the `emergencyContactName` / `emergencyContactPhone` fields from the form (they stay on the entity for backwards-compat). The rare case of a separate emergency contact gets handled later via the People graph
 
-### PR 1 — Chat reliability
-- [ ] Tool loop: null-check `ModelResponse` from `sendToolResponse()` before exiting; on null/empty, return a graceful fallback string instead of `""` ([flutter/lib/agent/chat_flow.dart:104](flutter/lib/agent/chat_flow.dart#L104))
-- [ ] Per-tool timeout — wrap each dispatcher call in `.timeout(const Duration(seconds: 10))` with a typed fallback so a stuck camera / embedder doesn't freeze the whole turn ([flutter/lib/agent/chat_flow.dart:92-102](flutter/lib/agent/chat_flow.dart#L92))
-- [ ] TTS errors no longer silent — `_tts.speak(reply)` gets a `.catchError` that logs; consider surfacing as a one-time toast ([flutter/lib/ui/patient/chat_tab.dart:125](flutter/lib/ui/patient/chat_tab.dart#L125))
-- [ ] Face embed nulls surface to the user — try/catch around `faceEmbedder.embed(imagePath)`; show "Couldn't read this photo, try another" snackbar instead of a vanished image ([flutter/lib/ui/patient/chat_tab.dart:216](flutter/lib/ui/patient/chat_tab.dart#L216))
-- [ ] Stop collapsing all chat errors into "Something went wrong" — log the cause and include a short reason in the snackbar ([flutter/lib/ui/patient/chat_tab.dart:129-132](flutter/lib/ui/patient/chat_tab.dart#L129))
-- [ ] Add adversarial tests for `_parseGemma4ToolCalls` / `_gemma4ArgsToMap` (nested quotes, newlines, unicode in args) ([flutter/lib/agent/chat_flow.dart:122-193](flutter/lib/agent/chat_flow.dart#L122))
+### PR 1 — Chat reliability — done 2026-05-08 except Pixel manual test
+- [x] Empty-reply fallback in `ChatAgent.send` — when `_textOf` resolves to `''` (hop-cap exit, tool-call envelope only, model returned no prose), we return a gentle "Let me think on that one — could you say it again?" instead of an empty bubble ([flutter/lib/agent/chat_flow.dart](flutter/lib/agent/chat_flow.dart))
+- [x] Per-tool timeout — `_resolveToolCalls` wraps `dispatchTool` in `.timeout(_timeoutFor(name))`. 5 s budget for pure-data tools, 90 s for `whos_with_me` (camera waits on the patient). On `TimeoutException` the agent feeds a "didn't finish in time" stub back to the model so it can reply gracefully instead of throwing ([flutter/lib/agent/chat_flow.dart](flutter/lib/agent/chat_flow.dart))
+- [x] TTS errors no longer silent — `_tts.speak(reply).catchError(...)` was already wired in [chat_tab.dart:124-130](flutter/lib/ui/patient/chat_tab.dart#L124); confirmed during this pass
+- [x] Face embed errors surface via snackbar — try/catch around `faceEmbedder.embed`; on throw we log + show "Couldn't read this photo, try another." and return `IdentificationOutcome.unavailable` so the model says it can't see right now ([flutter/lib/ui/patient/chat_tab.dart](flutter/lib/ui/patient/chat_tab.dart))
+- [x] Chat errors no longer collapse to "Something went wrong" — `_send`'s catch logs cause+stack, then surfaces a short reason ("that took too long" / "my session was reset" / "I had trouble with that one") in the assistant bubble via `_gentleReasonFor` ([flutter/lib/ui/patient/chat_tab.dart](flutter/lib/ui/patient/chat_tab.dart))
+- [x] Adversarial parser tests — new [test/agent/chat_flow_parser_test.dart](flutter/test/agent/chat_flow_parser_test.dart) covers empty args, single string args, multiple calls, bool/number args, unicode, dotAll multi-line (drops gracefully), malformed siblings, partial markers, whitespace tolerance. Public test seams `parseGemma4ToolCallsForTesting` / `gemma4ArgsToMapForTesting` added behind `@visibleForTesting`. Note: `flutter test` blocked locally by the macOS `headerpad` toolchain issue (per existing memory); file is syntactically clean and will run in CI / on Pixel
+- [x] KV-cache compact harness path — `scripts/macos_chat_harness.py` now drives `chatAgent.send` end-to-end when `ZEKRA_HARNESS_VIA_AGENT=1`. New `chatAgent` global (`flutter/lib/main.dart`) plus a `toolOverrides` test seam on `ChatAgent` (`flutter/lib/agent/chat_flow.dart`) let the harness exercise the production compact / per-tool timeout / response validation path. `chat_tab.dart` now wires per-session context onto the global agent rather than constructing its own, so UI and harness share one instance
+- [ ] Manual 30-turn chat on Pixel — confirm the agent path holds on Android (Metal vs OpenCL/Vulkan backend differences are the only remaining unknown). User-driven; not blocked by code
 
 ### PR 2 — Reminders + meds reliability
 - [ ] Reminder scheduling can't silently no-op — `notification_service.dart:95` early-returns when `DateTime.tryParse` fails; log + return a typed error so the caregiver UI can show "Couldn't schedule, check the time" ([flutter/lib/services/notification_service.dart:95](flutter/lib/services/notification_service.dart#L95))
@@ -88,7 +90,7 @@
 - [ ] Download `arcface_zekra_r50.onnx`, push to device, update `arcfaceModelFilename` in [flutter/lib/main.dart](flutter/lib/main.dart#L27)
 
 ### Adapter 1: Tool calling + Care dialogue (single LoRA)
-> English-only happy path. Generator: Gemma 4 31B (Novita). Judge: single Gemini 2.5 Flash with thinking. All-Zekra synthetic — care_dialogue at scale dropped (Synthetic Therapy "Alex" pollution at 36% + dementia-care patterns differ from generic counseling).
+> English-only happy path. Generator: **`unsloth/gemma-4-26b-a4b-it-UD-MLX-4bit`** (local on M4 Air 32GB, MLX, ~20 tok/s) — same family as E4B = identical chat template + tool-call wire format = clean distillation. Replaces earlier Novita 31B plan. Judge step replaced with calibrate-then-scale: regex bans + small calibration batch + spot-check ([reference_unsloth_distillation_stack.md](/Users/amanie/.claude/projects/-Users-amanie-Documents-zekra-ai/memory/reference_unsloth_distillation_stack.md)).
 > Source of truth: [data/finetune/synthetic/tool_calling_seeds.py](data/finetune/synthetic/tool_calling_seeds.py) (16 seeds, GENERATION_BRIEF, PATIENT_POOL).
 - [x] Lock 7-tool schema: `make_note`, `lookup`, `check_meds`, `today_summary`, `get_memories`, `get_help`, `create_reminder` ([backend/agent/tool_schemas.py](backend/agent/tool_schemas.py))
 - [x] System prompt template adds `Now:` + `Location:` context blocks
@@ -99,10 +101,14 @@
 - [x] Pilot v2: 35/35 generated, 34/35 judge accept, 1 substantive flag caught (time hallucination → fixed via Now: block)
 - [ ] Pilot v3 — verify upgraded brief + 7 tools + Now/Location render correctly
 - [ ] Strip "Alex" from mined.jsonl before using as anchor (Synthetic Therapy contamination)
-- [ ] Expand tool-calling scenarios from 5 to 10 per tool (target: ~1,000 examples)
+- [ ] **Wire 26B-A4B teacher**: `mlx_lm.generate` against `unsloth/gemma-4-26b-a4b-it-UD-MLX-4bit`, same Zekra system prompt + tool catalog as production E4B. Produces chats jsonl in fine-tune-friendly shape ([macos_chat_harness.py:1749](scripts/macos_chat_harness.py#L1749)) augmented with `auto_flags` + `verdict` fields per scenario.
+- [ ] **Calibration batch (~30-50 turns)**: rerun a representative slice (greeting, make_note, meds, identity, distress ramp, long-mixed) on the 26B teacher; eyeball outputs + run regex bans; tune teacher prompt if any new failure modes show up. Don't scale until calibration is clean.
+- [ ] **Scale (full ~140 scenarios / ~425 turns)**: regex auto-flag pass only, no per-turn LLM judge. Output: `data/sft/zekra_sft_2026-05-XX.jsonl`. Older `chats_v4..v9.jsonl` get archived (pre-v3.5, contains the Layla cross-memory hallucination + identity-flip bugs).
+- [ ] **Sample-judge QC (5-10% of scaled batch)**: random sample of unflagged turns through the structured 5-question rubric. Final QC before training; expand to full-batch judge if sample shows drift.
+- [ ] Expand tool-calling scenarios from 5 to 10 per tool (target: ~1,000 examples) — drives the second teacher pass with synthetic variations
 - [ ] Generate ~1,000 chat examples (greetings, identity, confusion, distress)
 - [ ] Hand-inspect 10% of synthetic output before training
-- [ ] Train single combined LoRA on ~2,000 Zekra-specific examples
+- [ ] Train single combined LoRA on ~2,000 Zekra-specific examples (Unsloth library, qualifies for Unsloth track)
 
 ### Agent updates for new tool surface
 > Flutter Dart agent must match the 7-tool schema in `backend/agent/tool_schemas.py` (Python copy is source of truth for both backends).

@@ -1,19 +1,34 @@
+import 'dart:convert'; // ignore: unused_import — exposed for DDS test harness
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+// Re-exposed for scripts/macos_chat_harness.py — the harness needs `Message`
+// in main.dart's library scope to construct the replay list for
+// `gemmaService.compactHistory`. Production code goes through ChatAgent,
+// which imports flutter_gemma directly.
+import 'package:flutter_gemma/flutter_gemma.dart' show Message; // ignore: unused_import
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'agent/chat_flow.dart';
 import 'agent/prompts.dart';
 import 'agent/tools.dart';
 import 'auth/app_mode.dart';
+// Both of these imports exist to expose symbols (seedDemoFamily, MedLogEntity,
+// EventEntity, ...) to the macOS DDS test harness in
+// scripts/macos_chat_harness.py via the package:zekra/main.dart library scope.
+// Production code in main.dart doesn't reference them directly.
+import 'data/demo_seed.dart'; // ignore: unused_import
 import 'data/patient_profile_repository.dart';
 import 'data/zekra_store.dart';
+import 'models/entities.dart'; // ignore: unused_import
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
+import 'services/hf_remote_service.dart';
+import 'services/llm_service.dart';
 import 'services/notification_service.dart';
 import 'ui/patient/dose_due_screen.dart';
 import 'ui/shared/theme.dart';
@@ -25,9 +40,69 @@ import 'vision/face_embedder.dart';
 // These could be Riverpod providers but that adds ceremony for singletons
 // that never change after startup.
 
+/// Selects the LLM backend at compile time:
+///   `--dart-define ZEKRA_LLM=hf` → cloud Gemma 4 31B via HF Inference
+///   anything else (default)       → on-device flutter_gemma + LiteRT-LM
+///
+/// HF mode also reads `--dart-define HF_TOKEN=...` (compile-time secret per
+/// `project_flutter_dart_define_secrets`). Optional overrides:
+/// `ZEKRA_HF_MODEL`, `ZEKRA_HF_PROVIDER`.
+const _llmBackend = String.fromEnvironment('ZEKRA_LLM', defaultValue: 'local');
+const _hfToken = String.fromEnvironment('HF_TOKEN', defaultValue: '');
+const _hfModel = String.fromEnvironment(
+  'ZEKRA_HF_MODEL',
+  defaultValue: 'google/gemma-4-31B-it',
+);
+const _hfProvider = String.fromEnvironment(
+  'ZEKRA_HF_PROVIDER',
+  defaultValue: 'deepinfra',
+);
+
+LlmService _buildLlmService() {
+  if (_llmBackend == 'hf') {
+    if (_hfToken.isEmpty) {
+      throw StateError(
+        'ZEKRA_LLM=hf requires --dart-define HF_TOKEN=<token>. '
+        'Add HF_TOKEN to flutter/dart_defines.env or pass via deploy_pixel.sh.',
+      );
+    }
+    debugPrint('LLM backend: HF Inference ($_hfModel via $_hfProvider)');
+    return HfRemoteService(
+      token: _hfToken,
+      model: _hfModel,
+      provider: _hfProvider,
+    );
+  }
+  debugPrint('LLM backend: on-device flutter_gemma');
+  return GemmaService();
+}
+
 late final Store objectboxStore;
-final gemmaService = GemmaService();
+final LlmService gemmaService = _buildLlmService();
 final faceEmbedder = FaceEmbedder();
+
+/// Process-wide [ChatAgent]. One instance shared by the patient chat tab and
+/// the macOS DDS harness in `scripts/macos_chat_harness.py`, so harness runs
+/// exercise the production code path (compact, timeout, validation) instead
+/// of bypassing it via direct `gemmaService.send` calls.
+///
+/// Per-session context — `identifyFromCamera`, `caregiverPhone`,
+/// `currentLocation`, `distanceFromHomeKm`, `toolOverrides` — is set on this
+/// instance by whoever's driving it (chat tab on initState, harness per
+/// scenario). The agent itself stays UI-agnostic.
+///
+/// Initialized in [main] right after the ObjectBox store opens so anything
+/// importing [chatAgent] can rely on it being non-null. Until first
+/// [ChatAgent.send], the underlying Gemma session may not exist yet — chat
+/// tab calls `gemmaService.startSession` lazily.
+late final ChatAgent chatAgent;
+
+/// Test-only `HelpProtocolState` reachable from the macOS DDS harness in
+/// `scripts/macos_chat_harness.py`. Pre-dates the global [chatAgent] and is
+/// kept for scenarios that drive `dispatchTool` directly (the unmigrated
+/// path). New scenarios should drive `chatAgent.send` and reset its
+/// `helpState` field instead.
+final HelpProtocolState testHelpState = HelpProtocolState();
 
 /// App documents directory path, set in main().
 late final String appDocumentsPath;
@@ -43,10 +118,24 @@ const gemmaModelFilename = 'model.litertlm';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Open ObjectBox store
+  // Open ObjectBox store. ZEKRA_OBJECTBOX_DIR env var lets the harness pool
+  // run multiple Flutter instances side-by-side, each with its own store dir
+  // (otherwise they all hit ~/Documents/zekra-objectbox/ and corrupt each
+  // other's lock files). ZEKRA_NO_GEMMA=1 skips the slow Gemma load when the
+  // harness only needs ObjectBox + dispatchTool (e.g. the HF teacher path).
   final dir = await getApplicationDocumentsDirectory();
   appDocumentsPath = dir.path;
-  objectboxStore = await openStore(directory: '${dir.path}/zekra-objectbox');
+  final objectboxDirOverride = Platform.environment['ZEKRA_OBJECTBOX_DIR'];
+  final storeDir = objectboxDirOverride ?? '${dir.path}/zekra-objectbox';
+  objectboxStore = await openStore(directory: storeDir);
+  debugPrint('ObjectBox store opened at $storeDir');
+
+  // Process-wide ChatAgent. UI + harness share this instance so harness runs
+  // exercise the production compact/timeout/validation path.
+  chatAgent = ChatAgent(
+    store: ZekraStore(objectboxStore),
+    gemma: gemmaService,
+  );
 
   // Timezone — required by flutter_local_notifications.zonedSchedule. Default
   // for the timezone package is UTC, which would skew dose times by the local
@@ -81,10 +170,21 @@ Future<void> main() async {
     debugPrint('Then copy from Downloads in the app.');
   }
 
-  // Load Gemma if present (non-blocking failure — patient mode can still run
-  // without the LLM; chat tile will surface an error then).
+  // Load the LLM. On-device needs the .litertlm; HF mode is a no-op init +
+  // straight to warm-up. Failure is non-blocking — patient mode can still
+  // run without the LLM; chat tile will surface an error then.
   final gemmaPath = '${dir.path}/$gemmaModelFilename';
-  if (File(gemmaPath).existsSync()) {
+  final skipGemma = Platform.environment['ZEKRA_NO_GEMMA'] == '1';
+  if (skipGemma) {
+    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (HF harness mode)');
+  } else if (gemmaService is HfRemoteService) {
+    try {
+      await gemmaService.initialize();
+      await _warmUpGemma();
+    } catch (e) {
+      debugPrint('HF init/warm-up failed: $e');
+    }
+  } else if (File(gemmaPath).existsSync()) {
     try {
       await gemmaService.initialize(modelPath: gemmaPath);
       // Boot-time warm-up: start the real session with the patient's prompt

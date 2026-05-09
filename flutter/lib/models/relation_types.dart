@@ -108,25 +108,82 @@ abstract final class RelationRole {
   /// Map common free-text relationship terms to a canonical role. Returns
   /// null for unrecognised input — caller decides whether to surface a
   /// picker or skip the relationship altogether. Lower-cases internally,
-  /// so callers can pass the user's raw text.
+  /// so callers can pass the user's raw text. Strips a leading "my " so
+  /// "my doctor" / "my best friend" resolve.
   static String? fromAlias(String input) {
-    final lower = input.trim().toLowerCase();
+    var lower = input.trim().toLowerCase();
+    if (lower.startsWith('my ')) lower = lower.substring(3);
     return switch (lower) {
       'mom' ||
       'mum' ||
       'mama' ||
       'mother' ||
+      'maman' ||
+      'maa' ||
       'dad' ||
       'papa' ||
-      'father' =>
+      'father' ||
+      'père' ||
+      'baba' ||
+      'parents' =>
         parent,
-      'son' || 'daughter' || 'kid' || 'child' => child,
-      'husband' || 'wife' || 'partner' || 'spouse' => spouse,
-      'brother' || 'sister' || 'bro' || 'sis' || 'sibling' => sibling,
-      'doc' || 'doctor' || 'physician' || 'gp' => doctor,
-      'friend' || 'buddy' || 'pal' || 'mate' => friend,
-      'neighbor' || 'neighbour' => neighbor,
-      'caregiver' || 'carer' || 'aide' || 'helper' => caregiver,
+      'son' ||
+      'daughter' ||
+      'kid' ||
+      'child' ||
+      'children' ||
+      'kids' ||
+      'sons' ||
+      'daughters' =>
+        child,
+      'husband' ||
+      'wife' ||
+      'partner' ||
+      'spouse' ||
+      'mari' ||
+      'femme' =>
+        spouse,
+      'brother' ||
+      'sister' ||
+      'bro' ||
+      'sis' ||
+      'sibling' ||
+      'siblings' ||
+      'brothers' ||
+      'sisters' =>
+        sibling,
+      'doc' ||
+      'doctor' ||
+      'physician' ||
+      'gp' ||
+      'specialist' ||
+      'cardiologist' ||
+      'neurologist' ||
+      'doctors' =>
+        doctor,
+      'friend' ||
+      'best friend' ||
+      'lifelong friend' ||
+      'buddy' ||
+      'pal' ||
+      'mate' ||
+      'friends' =>
+        friend,
+      'neighbor' ||
+      'neighbour' ||
+      'neighbors' ||
+      'neighbours' =>
+        neighbor,
+      'caregiver' ||
+      'carer' ||
+      'aide' ||
+      'helper' ||
+      'home aide' ||
+      'home helper' ||
+      'home health aide' ||
+      'nurse' ||
+      'lady who comes' =>
+        caregiver,
       _ => null,
     };
   }
