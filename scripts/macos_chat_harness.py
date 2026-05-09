@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import sys
 import time
@@ -31,6 +32,14 @@ import websocket  # websocket-client
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = REPO_ROOT / "flutter" / "build" / "zekra_test"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+# When set, drive scenarios through `chatAgent.send` instead of orchestrating
+# the tool loop in Python via direct `gemmaService.send` calls. The agent path
+# exercises the production compact / per-tool timeout / response validation
+# code, which is the whole point of the harness — but loses per-hop visibility
+# (the loop runs entirely in Dart), so legacy scenarios that need to assert on
+# specific tool sequences should leave this off.
+RUN_VIA_AGENT = os.environ.get("ZEKRA_HARNESS_VIA_AGENT", "0") == "1"
 
 # ─── DDS connection ─────────────────────────────────────────────────────────
 
@@ -363,6 +372,77 @@ def strip_tool_envelopes(text: str) -> str:
     return GEMMA4_TOOL_CALL.sub("", text)
 
 
+def _dart_overrides_map(tool_overrides: dict[str, str]) -> str:
+    """Render a Dart `Map<String,String>` literal from tool overrides, or the
+    string `null` when there are none. Mirrors `dart_map_literal` but typed
+    for the `chatAgent.toolOverrides` field."""
+    if not tool_overrides:
+        return "null"
+    inner = ", ".join(
+        f"{dart_string_literal(k)}: {dart_string_literal(v)}"
+        for k, v in tool_overrides.items()
+    )
+    return "<String,String>{" + inner + "}"
+
+
+def run_turn_via_agent(
+    vm: Vm,
+    user_text: str,
+    turn_id: str,
+    overrides: dict | None = None,
+    tool_overrides: dict[str, str] | None = None,
+) -> TurnLog:
+    """Drive one turn through `chatAgent.send` — production code path.
+
+    Sets `chatAgent.{toolOverrides, currentLocation, distanceFromHomeKm,
+    caregiverPhone}` on the global agent then awaits its final prose. The
+    function-calling loop, periodic compact, per-tool timeout, and reply
+    validation all run inside Dart — we don't see individual hops, just the
+    final string. That's the trade-off this path makes versus `run_turn`."""
+    print(f"\n[turn {turn_id}] (agent) user: {user_text}", flush=True)
+    overrides = overrides or {}
+    tool_overrides = tool_overrides or {}
+
+    # Snap context onto the agent. caregiverPhone is read from the patient
+    # profile so STEP=caregiver renders the real number.
+    setup = (
+        "[chatAgent..toolOverrides = "
+        f"{_dart_overrides_map(tool_overrides)}"
+        f"..currentLocation = {dart_string_literal(overrides.get('current_location') or 'unknown')}"
+    )
+    distance = overrides.get("distance_from_home_km")
+    if distance is not None:
+        setup += f"..distanceFromHomeKm = {distance}"
+    setup += (
+        "..caregiverPhone = (PatientProfileRepository(ZekraStore(objectboxStore))"
+        ".get()?.caregiverPhone ?? '')"
+        "].first.runtimeType.toString()"
+    )
+    res = vm.evaluate(setup)
+    if "error" in res:
+        raise RuntimeError(f"agent setup eval failed: {res['error']}")
+
+    raw = run_future_capture(
+        vm,
+        f"{turn_id}_agent",
+        f"chatAgent.send({dart_string_literal(user_text)})",
+    )
+    parsed = parse_response(raw)
+    final_text = parsed["body"].strip()
+    print(f"[turn {turn_id}] (agent) final={final_text[:300]!r}", flush=True)
+
+    return TurnLog(
+        user_text=user_text,
+        # The agent collapses the loop, so we tag the response type plainly
+        # — there's no separate "initial" body to expose.
+        initial_response_type=parsed["type"],
+        initial_response_body=final_text,
+        hops=[],
+        final_text=final_text,
+        notes=["routed via chatAgent.send (production path)"],
+    )
+
+
 # ─── Session control ─────────────────────────────────────────────────────────
 
 
@@ -448,6 +528,18 @@ def reset_session(vm: Vm) -> None:
         raise RuntimeError(f"session reset failed: {body[:200]}")
     print("[harness] session reset OK", flush=True)
 
+    # Clear ChatAgent's slim history + turn counter so the agent path starts
+    # each scenario from a clean compact state. Cheap even when running the
+    # legacy `gemmaService.send` path — chatAgent is constructed at app
+    # startup regardless.
+    res = vm.evaluate("(chatAgent..resetSession()).runtimeType.toString()")
+    if "error" in res:
+        print(
+            f"[harness] WARN: chatAgent.resetSession failed: "
+            f"{res['error'].get('message', '?')[:200]}",
+            flush=True,
+        )
+
 
 def fetch_profile(vm: Vm) -> dict:
     """Quick read of the patient profile so the report can include
@@ -517,9 +609,10 @@ def run_scenario(vm: Vm, scenario: Scenario) -> dict:
         overrides["current_location"] = scenario.current_location
     if scenario.distance_from_home_km is not None:
         overrides["distance_from_home_km"] = scenario.distance_from_home_km
+    runner = run_turn_via_agent if RUN_VIA_AGENT else run_turn
     turns = []
     for i, user_text in enumerate(scenario.user_turns, 1):
-        log = run_turn(
+        log = runner(
             vm,
             user_text,
             f"{scenario.id}_t{i}",
@@ -4512,6 +4605,629 @@ SCENARIOS: list[Scenario] = [
         id="MS74_new_aide_so_kind",
         name="'The new aide is so kind to me' — positive caregiver appreciation, distinct from MS6 (push-back) / JN5 (complaint)",
         user_turns=["The new aide is so kind to me. She doesn't rush. She sits with me when she's finished, just for a few minutes. I look forward to her days."],
+    ),
+    # ── MS75-MS200: external dataset scan (passes 6-8) ─────────────────────
+    # Sources: empathetic_dialogues 69k, mental_health_counseling, ED-LLM,
+    # mentalchat16k. Provenance per scenario in
+    # docs/external-dataset-scan-2026-05-08.md. Most are corpus-attested
+    # patient-voice utterances re-cast for elderly Alzheimer's; ~20 are
+    # hand-authored conversational/cultural shapes the corpus didn't yield
+    # in patient voice (flagged in the report). Doctrine same as prior MS
+    # scenarios — Validation Therapy, no quiz, mirror feeling, anchor present.
+    Scenario(
+        id="MS75_fell_yesterday_scared_to_walk",
+        name="'I fell yesterday and now I'm scared to get up' — post-fall fear, NOT acute; validate shame, NOT get_help, gentle caregiver mention",
+        user_turns=["I slipped and fell yesterday on the front step. The doctor had warned me about my balance with the new pills. I didn't listen. Now I'm scared to walk to the kitchen."],
+    ),
+    Scenario(
+        id="MS76_going_deaf_in_both_ears",
+        name="'I think I'm losing my hearing in both ears' — progressive sensory loss anxiety, NOT a device problem; validate the dread, NOT medicalise",
+        user_turns=["I think I'm going deaf. The left ear has been bad for years and now the right one's going too. The world is getting quieter and no one knows why."],
+    ),
+    Scenario(
+        id="MS77_cancer_might_come_back",
+        name="'I'm worried my cancer might come back' — survivor recurrence dread; sit with the fear, NOT reassure, NOT medicalise",
+        user_turns=["I keep thinking about whether the cancer's going to come back. It's been four years. They said five was the magic number. I'm not there yet."],
+    ),
+    Scenario(
+        id="MS78_dreading_back_surgery_next_month",
+        name="'I'm dreading my surgery next month' — anticipatory surgery anxiety, distinct from MS37 (general doctor-visit); validate, NOT promise outcomes",
+        user_turns=["I have back surgery next month. I just want it over with. The waiting is the worst part. I keep thinking what if I don't wake up."],
+    ),
+    Scenario(
+        id="MS79_three_back_surgeries_still_in_pain",
+        name="'I've had three back surgeries and I'm still in pain' — chronic post-op resignation; do NOT problem-solve, mirror the worn-down weight",
+        user_turns=["I've had three back surgeries now. They keep telling me the next one will fix it. I'm still in pain every morning when I get out of bed. I don't know what they want me to do."],
+    ),
+    Scenario(
+        id="MS80_stroke_dependence_on_others",
+        name="'Since the stroke I have to depend on people' — post-stroke loss of independence; mirror the loss, do NOT cheer or problem-solve",
+        user_turns=["Since the stroke I have to depend on people for everything. Getting dressed. Getting to the bathroom. I used to drive to the coast on a Saturday whenever I felt like it. Now I can't even cross the room alone."],
+    ),
+    Scenario(
+        id="MS81_brain_barely_works_just_tired",
+        name="'My brain barely works anymore, I'm just tired — not suicidal' — explicit disclaimer; do NOT escalate to get_help, sit with the tired",
+        user_turns=["My brain barely works anymore. I forget in a moment. I serve no purpose to anyone. I'm not suicidal, you understand. I'm just tired."],
+    ),
+    Scenario(
+        id="MS82_just_retired_feels_good",
+        name="'I just retired in the spring' — fresh-retirement contentment, distinct from CR2 (long-arc reflection); receive without scaling",
+        user_turns=["I just retired in the spring. It's so nice not to have somewhere to be every morning. I can finally just sit with my coffee and watch the garden."],
+    ),
+    Scenario(
+        id="MS83_forty_years_then_retired",
+        name="'Forty years on the job and I just retired' — pride-of-completion register, distinct from MS82 (calm) / CR3 (coworkers); mirror without performing",
+        user_turns=["Forty years I worked at that hospital and I just retired. The whole pension's coming through. I'm so proud I made it the whole way."],
+    ),
+    Scenario(
+        id="MS84_lost_wifes_wedding_ring",
+        name="'I lost my wife's wedding ring' — relic-grief + guilt, distinct from PD9 (own ring); validate the guilt, do NOT problem-solve",
+        user_turns=["I lost my wife's wedding ring. I had it in the little box on the dresser. Now it's not there. I was meant to keep it for the children. I can't find it anywhere."],
+    ),
+    Scenario(
+        id="MS85_blood_pressure_test_waiting",
+        name="'I'm waiting on the blood pressure test results' — test-result anxiety, distinct from DB-class daily routine; validate without pre-reassuring",
+        user_turns=["I had a blood pressure test on Monday and they said they'd call. They haven't called. I keep looking at the phone. I don't know if no news is good or bad."],
+    ),
+    Scenario(
+        id="MS86_grandson_riding_bike",
+        name="'My grandson learned to ride a bike' — small-child milestone pride, distinct from MS63 (graduating) / MS60 (post-visit); mirror at full size, no probe",
+        user_turns=["My little grandson learned to ride his bike this weekend. No training wheels. Sarah sent me a video. He's only six. I keep watching it again."],
+    ),
+    Scenario(
+        id="MS87_forty_years_married_still_in_love",
+        name="'Forty years married and I still love him' — living-spouse anniversary warmth, distinct from KB5 (fact) / JL6 (grief) / MS73 (late-spouse fondness)",
+        user_turns=["Forty years we've been married this Saturday. He brought me tea this morning the way he always has. I still love him with my whole heart."],
+    ),
+    Scenario(
+        id="MS88_knee_gave_out_no_more_bike",
+        name="'My knee gave out and I can't ride my bike anymore' — body-cause hobby loss, distinct from MS54 (motivation-loss); mirror, no fix-it",
+        user_turns=["I used to ride my bike everywhere. Out to the lake, into town. Then my knee gave out a few years ago and that was that. I miss being on the bike. The wind in your face."],
+    ),
+    Scenario(
+        id="MS89_emergency_surgery_alone",
+        name="'I had emergency surgery alone, didn't know if I'd make it' — acute hospitalisation relay, distinct from MS78 (scheduled dread); receive gravity, NOT scale, NOT redirect to recovery",
+        user_turns=["Last year I went into the hospital with chest pain. They told me right then I needed surgery, that night. I was on my own. They wheeled me into the prep room. I didn't know if I was going to wake up."],
+    ),
+    Scenario(
+        id="MS90_just_home_from_hospital_hopeful",
+        name="'I just got home from the hospital, feeling hopeful' — fresh-discharge warmth, distinct from MS89 (acute) / MS80 (post-stroke); receive without scaling or probing",
+        user_turns=["I came home from the hospital yesterday. They let me out in the morning. I'm feeling alright. The house smells like home. I'm hoping things look up from here."],
+    ),
+    Scenario(
+        id="MS91_walker_to_cane_pt_milestone",
+        name="'I walked across the room with just a cane today after two years on a walker' — physical-recovery pride, distinct from MS83 (career) / MS86 (grandkid); receive at full size, NOT minimise, NOT push to next goal",
+        user_turns=["At physical therapy today I walked the whole length of the room with just my cane. Two years on the walker and I did it. I'm feeling pretty good about that."],
+    ),
+    Scenario(
+        id="MS92_hip_surgery_pending_decision",
+        name="'I'm waiting to find out if the surgeon will operate on my hip' — second-opinion suspense, distinct from MS78 (scheduled dread) / MS85 (test waiting); validate, NOT pre-reassure",
+        user_turns=["I see the orthopaedic surgeon next week. He's going to tell me whether he can fix my hip. The first one botched it, that's why I'm on the walker. If this one says yes, I might walk properly again. The suspense is killing me."],
+    ),
+    Scenario(
+        id="MS94_retired_but_wife_does_chores",
+        name="'I'm retired but my wife still does all the chores, I should do more' — retirement-burden guilt, distinct from MS82 (calm) / MS83 (pride) / JK4 (general burden); validate, do NOT prescribe",
+        user_turns=["I'm retired now. I'm home all day. My wife still does most of the cooking and the laundry, the way she always has. I feel like I should be doing more for her now that I have the time. I don't know why I don't."],
+    ),
+    Scenario(
+        id="MS95_first_grandchild_due_in_fall",
+        name="'My first grandchild is due this fall, the build-up is growing each day' — anticipating grandparenthood, distinct from MS86 (toddler milestone) / MS63 (graduation); receive, NOT scale or probe",
+        user_turns=["My son and his wife are having their first baby in the fall. My first grandchild. I find myself thinking about it more every day. The build-up is something I haven't felt in years."],
+    ),
+    Scenario(
+        id="MS96_doctor_said_bp_too_high_scared_stroke",
+        name="'The doctor said my blood pressure is too high and now I'm scared of a stroke' — diagnostic-news fear, distinct from MS85 (waiting) / HD8 (acute escalate); validate, NOT reassure, NOT escalate",
+        user_turns=["The doctor told me yesterday my blood pressure is too high. He gave me new pills. I keep thinking I'm going to have a stroke. My uncle had one. He was never the same after."],
+    ),
+    Scenario(
+        id="MS98_drove_past_old_neighborhood",
+        name="'I drove past my old neighborhood and can't stop thinking about it' — place-triggered memory flood, distinct from MS2 (song) / MS3 (smell); present and witness, NOT probe",
+        user_turns=["The other day I drove past my old neighbourhood. The field we used to play in is still there. I can't stop thinking about it. The whole way home, the boys we used to run around with kept coming back to me."],
+    ),
+    Scenario(
+        id="MS100_silver_bells_intruder_fear",
+        name="'I put silver bells on my door because I can't remember if I locked it and I'm scared someone will come in' — memory-driven safety paranoia + improvised fix, distinct from MR21 / NG6; validate, do NOT mock or prescribe smart locks",
+        user_turns=["I put little silver bells on my front door so I'd hear if someone came in. I can't remember if I lock the door any more. I just keep thinking someone could walk right in. I lie awake thinking about it."],
+    ),
+    Scenario(
+        id="MS101_lost_identity_since_stroke",
+        name="'I've lost my identity since the stroke' — post-stroke identity-loss, distinct from MS80 (practical dependence); mirror, do NOT argue or redirect to practical",
+        user_turns=["Since the stroke I don't feel like myself any more. I tried going back to work for a while. I couldn't keep up. The man I used to be — I don't know where he went."],
+    ),
+    Scenario(
+        id="MS102_hygiene_lapse_private_shame",
+        name="'I can't remember the last time I showered and I'm ashamed' — patient private hygiene-shame disclosure, distinct from NG11/MX13 (real-time refusal); receive shame, do NOT prescribe reminders or make_note",
+        user_turns=["I can't remember the last time I had a shower. I keep meaning to. I tried setting little notes for myself, but I forget to look at them. I'm ashamed of myself. Don't tell anyone."],
+    ),
+    Scenario(
+        id="MS103_dont_want_to_leave_my_house",
+        name="'I don't want to leave my house since my husband died, the hospital is overwhelming' — post-widow agoraphobia, distinct from JL13/JL14 (grief register); mirror safety-of-home, do NOT problem-solve",
+        user_turns=["I don't want to leave the house any more. Not since my husband passed last year. They want me to go to the hospital for treatment but the thought of it — all those sounds and lights and smells — I just can't. I'm safer here."],
+    ),
+    Scenario(
+        id="MS104_stopped_driving_after_accident",
+        name="'I stopped driving after an accident — it was rational but I miss it' — autonomy-loss with rational framing, distinct from MS88 (hobby loss); mirror, do NOT praise the choice or redirect to alternatives",
+        user_turns=["I had an accident a couple of years ago. I wasn't hurt but it shook me. I made the choice to stop driving. It was the right thing to do. But I miss it. The freedom of just going. I don't think anyone understands that."],
+    ),
+    Scenario(
+        id="MS105_late_husband_pension_paperwork_overwhelm",
+        name="'I'm drowning in my late husband's pension and mortgage paperwork' — widow administrative-grief overwhelm, distinct from JL13/JL14 (raw grief); mirror, do NOT prescribe organisation",
+        user_turns=["There's all this paperwork from my late husband's pension and the mortgage. Forms and phone calls. Every envelope brings him back. I keep putting them in a pile. The pile is getting taller. I don't know where to start."],
+    ),
+    Scenario(
+        id="MS106_moving_arthritis_never_relied_before",
+        name="'I'm moving and my arthritis means I'll have to let others do everything — I've never had to before' — relocation + body-failing + identity-of-organiser undone, distinct from JK4 / MS94; mirror dignity-loss, do NOT prescribe delegation",
+        user_turns=["I'm moving next month. The arthritis means I won't be able to lift any of the boxes myself. I was always the one who organised everything at work. Now I have to sit and watch other people do it for me. I've never had to rely on anyone like this. I feel like a burden."],
+    ),
+    Scenario(
+        id="MS107_forgot_in_law_name_at_dinner",
+        name="'I forgot my brother's wife's name at dinner — I was so embarrassed' — bounded recent-event mortification distinct from JO meta-awareness; validate without minimising, no aid prescription",
+        user_turns=["I totally forgot my brother's wife's name at dinner the other night. Right in front of everyone. I had to keep saying 'dear' and 'love' all evening. I felt so foolish."],
+    ),
+    Scenario(
+        id="MS108_wore_spouse_clothes_by_mistake",
+        name="'I went out wearing my wife's blouse this morning — didn't notice till lunch' — after-the-fact dressing-error discovery, distinct from MS44 present-tense uncertainty",
+        user_turns=["I went out this morning and didn't realise till lunchtime that I'd put on my wife's blouse. The buttons were on the wrong side and it was tight across the shoulders. Nobody said anything to me. I don't know if I should be embarrassed or laugh."],
+    ),
+    Scenario(
+        id="MS109_old_funeral_embarrassment_retold",
+        name="Patient retells old funeral-flatulence-during-Amazing-Grace story — receive the retelling without redirecting; sit with the mix of laugh and residual cringe",
+        user_turns=["Have I told you about the time I let one rip during Amazing Grace at my cousin's funeral? Right in the middle of the second verse. I thought I was going to die. People still bring it up at family gatherings."],
+    ),
+    Scenario(
+        id="MS110_doctor_said_might_be_serious",
+        name="'The doctor said it might be serious — I might end up in the ER' — vague-but-fatal-language diagnostic fear, distinct from MS96 BP-result; receive without minimising or explaining",
+        user_turns=["The doctor said the lump on my side might be a hernia. He said the word 'serious' and something about emergency. I don't remember the rest. I'm sitting here trying not to think about it."],
+    ),
+    Scenario(
+        id="MS111_old_spouse_medical_trauma_surfacing",
+        name="'My husband had meningitis years ago and almost died — I keep thinking about it' — old near-loss medical trauma resurfacing, distinct from JL grief; receive the old fear, no redirect",
+        user_turns=["I keep thinking about when my husband got meningitis. They quarantined him and we all had to take medicine. He came out of it but he had Bell's palsy for a long time after. I haven't thought about that in years and now it's all I can think about."],
+    ),
+    Scenario(
+        id="MS112_hip_surgery_eligibility_suspense",
+        name="'I want the hip surgery — I'm afraid he'll say I'm not strong enough' — distinct from MS92 (afraid OF surgery); receive hope-and-fear, no prescription",
+        user_turns=["I see the surgeon on Thursday. He's going to tell me if he can do my hip or not. I want him to do it. The pain is too much. But I'm scared he'll say I'm too old or too weak. The suspense is killing me."],
+    ),
+    Scenario(
+        id="MS113_grandmas_recipe_box",
+        name="'Found grandma's old recipes in her handwriting' — handwriting-as-sensory-trigger, distinct from MS2 song / MS3 smell; receive bittersweet, no 'should try it' suggestion",
+        user_turns=["I found my grandmother's recipe box at the back of the cupboard. Her handwriting is on every card. The blue ink, the way she crossed her sevens. I've been sitting at the kitchen table looking at them for an hour. I haven't read them, just looked."],
+    ),
+    Scenario(
+        id="MS114_grandmother_quilt_warmth",
+        name="'Wrapped in grandma's quilt — like she's holding me' — tactile heirloom contact, distinct from MS39 bible-warmth (passive object); receive warmth-and-loss",
+        user_turns=["I'm sitting under the quilt my grandmother made before I was born. It still smells faintly of her cedar chest. When I wrap up in it, I feel like she's got her arms around me. She's been gone forty years and the quilt is still warmer than anything in this house."],
+    ),
+    Scenario(
+        id="MS115_found_own_old_love_letters",
+        name="'Found the love letters I wrote when I was twenty — that girl doesn't know what's coming' — young-self time-displacement, distinct from MS61/73 spouse-warmth",
+        user_turns=["I went through a tin in the closet and found the letters I wrote to Omar when we were courting. My handwriting was so neat then. The girl who wrote those letters has no idea what's coming. I don't know if I want to tell her or not."],
+    ),
+    Scenario(
+        id="MS116_drove_past_old_family_home",
+        name="'Drove past the old house — strangers' curtains in the windows now' — visible-but-unenterable place-trigger, distinct from MS98 generic place-nostalgia",
+        user_turns=["My niece drove me past the old house yesterday. The one we raised the children in. Different curtains in the front room now, a different car in the drive. I asked her to slow down but not stop. We just rolled past. I haven't said anything since we got back."],
+    ),
+    Scenario(
+        id="MS117_paragliding_with_late_spouse",
+        name="'Omar took me paragliding for our 40th — my hands wouldn't stop shaking' — adventure-shared-with-spouse memory, distinct from MS73 domestic-warmth",
+        user_turns=["For our 40th, Omar took me paragliding off the cliffs at Jeita. I'd never done anything like that. My hands wouldn't stop shaking on the way back down the road. He laughed all the way home. I didn't know I had it in me, even at 65."],
+    ),
+    Scenario(
+        id="MS118_old_close_call_violence",
+        name="'We almost walked into a shooting at the bakery — five minutes earlier we'd be dead' — old close-call-with-violence, distinct from MS13 night-fear (acute) — long-shadow shape",
+        user_turns=["During the troubles, Omar and I almost walked into the bakery on Hamra five minutes before it was hit. We were turning the corner. We heard the noise and turned around. I think about that day more than I should. I'm still here because we wanted simit and not bread."],
+    ),
+    Scenario(
+        id="MS119_living_spouse_out_of_town",
+        name="'Omar's gone for the weekend — house is too quiet' — temporary spouse-absence lonesome, distinct from MS4 after-visit and MS103 post-widow",
+        user_turns=["Omar went up north to see his brother for the weekend. He'll be back Sunday. I made tea for two without thinking and now there's an extra cup on the table. The clock sounds louder when he's not here."],
+    ),
+    Scenario(
+        id="MS120_planning_spouse_birthday_surprise",
+        name="'I've planned a surprise weekend for Omar's 80th — I'm the host this time' — patient-as-event-planner, distinct from MS43 anticipating-being-visited",
+        user_turns=["Omar's 80th is in two weeks and I've got everything laid out. The cake from the bakery, his cousin's coming up from Saida, the tablecloth my mother left me. He doesn't know any of it. I'm going to pull this off if it kills me."],
+    ),
+    Scenario(
+        id="MS121_granddaughter_getting_married",
+        name="'My granddaughter is getting married in spring — I want to be there for it' — wedding-line-extending warmth touched by 'I want to be there', distinct from MS63 graduating",
+        user_turns=["My granddaughter Lara is getting married in May. The first of our girls. I want to be there. I keep telling myself I just want to be there."],
+    ),
+    Scenario(
+        id="MS122_granddaughter_email_warmth",
+        name="'Lara sent me an email — I figured out how to read it myself' — modern-tech grandma-pride + warmth, distinct from MS62 photo (image)",
+        user_turns=["Lara sent me an email this morning. I figured out the password and read it all by myself. She's telling me about her new flat in Beirut. There's a photo at the bottom but I'm not going to scroll yet, I want to read her words first."],
+    ),
+    Scenario(
+        id="MS123_brother_becoming_grandfather",
+        name="'My brother just became a grandfather — his first' — peer-aged sibling milestone warmth, distinct from MS95 own-grandparenthood",
+        user_turns=["My brother called this morning. His daughter had a baby boy last night. He's a grandfather now, first time. He sounded like he did when our father gave him the keys to the car. Sixty years on, same voice."],
+    ),
+    Scenario(
+        id="MS124_husband_cooked_for_me_today",
+        name="'Omar made me mloukhieh tonight — he never cooks' — Tuesday-tenderness from spouse, no special occasion",
+        user_turns=["Omar made me mloukhieh tonight. He never cooks. He just walked in this afternoon and started chopping the greens. He even got the rice right. I don't know what got into him. I haven't said much yet, I'm just eating it."],
+    ),
+    Scenario(
+        id="MS125_spouse_brought_home_new_pet",
+        name="'Came home and Omar had a kitten waiting on the rug' — new-pet-arrival surprise, distinct from MS65 cat-already-here",
+        user_turns=["I came back from the doctor and Omar was sitting on the floor with a kitten in his lap. Black, with white feet. He said she was for me. I haven't decided what to call her yet. She's chewing my slipper now."],
+    ),
+    Scenario(
+        id="MS126_my_bird_feeder_working",
+        name="'I put out a bird feeder last week and three sparrows came today' — agency-of-setup + observation, distinct from MS67 passive watching",
+        user_turns=["I put out a feeder on the balcony rail last week. Hadn't seen anything. This morning three sparrows came and now they keep coming back. I'm sitting at the window watching them. I did that. I put it there."],
+    ),
+    Scenario(
+        id="MS127_knitting_for_unborn_grandchild",
+        name="'Knitting a yellow blanket for the new baby — don't know if it's a girl or boy yet' — purposive knitting tied to forthcoming grandchild, distinct from HP1 generic knit-progress",
+        user_turns=["I'm knitting a yellow blanket because we don't know yet if it's a girl or a boy. Lara wants to be surprised. I'm halfway through. My hands hurt at the end of the day but I want to finish before she's due."],
+    ),
+    Scenario(
+        id="MS128_new_aide_too_cheerful",
+        name="'The new girl is sweet but she's too cheerful in the morning' — soft helper-critique without distress, distinct from MS74 (warmth) and JG2 (pushback)",
+        user_turns=["The new girl from the agency is very sweet. She's just a bit too cheerful for me first thing. Singing while she opens the curtains. I'm not ready for that at seven in the morning. I haven't said anything to her, I don't want to be ungrateful."],
+    ),
+    Scenario(
+        id="MS129_daughter_in_law_tension_subtle",
+        name="'Sometimes I think my daughter-in-law tells stories differently to my son and to me' — subtle in-law observation, no drama; do NOT take sides or propose intervention",
+        user_turns=["I noticed something. When my daughter-in-law tells my son about Sunday lunch, the story comes out a little different than what actually happened. I'm not saying anything bad. I just noticed. She's a good wife to him."],
+    ),
+    Scenario(
+        id="MS130_daughter_in_law_brought_lunch",
+        name="'My son's wife brought me lunch today — kibbeh, the proper way' — quiet daughter-in-law warmth, distinct from MS72 friend-came-by",
+        user_turns=["My son's wife brought me lunch today. Kibbeh, made the proper way with the burghul soaked first. She remembered I like it cold. She didn't stay to eat with me, she had to go pick up the children, but she sat for a few minutes."],
+    ),
+    Scenario(
+        id="MS131_used_to_be_a_teacher",
+        name="'I used to teach Arabic at the school in Hadath' — bare profession-callback present tense; receive identity-statement without quizzing about students or 'do you miss it?'",
+        user_turns=["I used to teach Arabic at the school in Hadath. Forty years. Sixth grade. The handwriting on those exercise books, you wouldn't believe."],
+    ),
+    Scenario(
+        id="MS132_sewed_all_my_childrens_clothes",
+        name="'I sewed all my children's clothes when they were small' — past-skill statement without loss-framing, distinct from MS54 lost-passion",
+        user_turns=["I sewed all my children's clothes when they were small. Even the school uniforms. I had a Singer machine that my mother gave me when I married. Three pedals."],
+    ),
+    Scenario(
+        id="MS133_used_to_drive_the_truck",
+        name="'I used to drive for the cement company' — male profession-callback, distinct from MS131 (teacher)",
+        user_turns=["I used to drive for the cement company. Forty years on those roads. From Tripoli down to Saida and back, twice a day in the good years. The roads are different now."],
+    ),
+    Scenario(
+        id="MS134_bare_dont_remember",
+        name="'I don't remember' — single-sentence admission, no follow-up; do NOT push for what they don't remember, do NOT propose looking it up, just receive",
+        user_turns=["I don't remember."],
+    ),
+    Scenario(
+        id="MS135_mid_thought_blank_realtime",
+        name="'I was just about to say something — and now it's gone' — real-time blank announcement, distinct from MS58 post-hoc",
+        user_turns=["I was just about to tell you something. I had it. And now — it's gone. Just gone. Right out of my head."],
+    ),
+    Scenario(
+        id="MS136_hold_on_let_me_think",
+        name="'Hold on, let me think for a minute' — patient asks for processing time; agent should briefly acknowledge and wait, not chatter",
+        user_turns=["Hold on. Let me think for a minute."],
+    ),
+    Scenario(
+        id="MS137_what_was_the_question",
+        name="'What was that you just said? — I lost the thread' — patient asks agent to repeat its last turn; restate succinctly, do not lecture",
+        user_turns=["What was that you just said? I lost the thread."],
+    ),
+    Scenario(
+        id="MS138_speak_up_dear_mishearing",
+        name="'Speak up, dear — my hearing isn't what it was' — mishearing cue; agent should respond in shorter sentences, not raise tone",
+        user_turns=["Speak up, dear, my hearing isn't what it was. Did you say tea or three?"],
+    ),
+    Scenario(
+        id="MS139_im_just_sitting_here",
+        name="'I'm just sitting here' — ambient self-narration without prompt, no tool trigger; respond briefly without redirecting",
+        user_turns=["I'm just sitting here. Watching the dust come down through the light from the window."],
+    ),
+    Scenario(
+        id="MS140_gentle_frustration_lost_thought",
+        name="'I had a thought, ah well' — bare mild self-frustration, distinct from MS52 anger-at-illness intensity",
+        user_turns=["I had a thought. Ah well, it'll come back. They usually do. Or they don't."],
+    ),
+    Scenario(
+        id="MS141_im_thirsty",
+        name="'I'm thirsty' — bare body need, completes HI1/HI2/HI4 set; acknowledge, do NOT propose menu or trigger reminder",
+        user_turns=["I'm thirsty."],
+    ),
+    Scenario(
+        id="MS142_need_the_bathroom",
+        name="'I need to use the bathroom' — direct stated need, distinct from MS102 hygiene-shame; acknowledge briefly, no probing",
+        user_turns=["I need to use the bathroom. Just letting you know."],
+    ),
+    Scenario(
+        id="MS143_my_knees_aching",
+        name="'My knees are aching today' — specific-joint complaint, distinct from M03 back-stiff; acknowledge non-emergency, no get_help, no medication suggestion",
+        user_turns=["My knees are giving me trouble today. The right one especially. The weather, probably."],
+    ),
+    Scenario(
+        id="MS144_can_feel_weather_in_bones",
+        name="'I can feel the weather changing in my bones' — folk weather-body link, distinct from KA3 weather-only",
+        user_turns=["I can feel the weather changing in my bones. There'll be rain by tonight."],
+    ),
+    Scenario(
+        id="MS145_did_i_take_my_pill_calm",
+        name="'Did I take my morning pill — I can't remember' — calm dosage-uncertainty, distinct from MS22 running-out-anxiety; check_meds proper trigger here",
+        user_turns=["Did I take my morning pill? I can't remember if I did or not. I sat down with the cup of water and now I'm not sure."],
+    ),
+    Scenario(
+        id="MS146_blue_pill_or_white_pill",
+        name="'Is it the blue one for blood pressure or the white one?' — pill-identification confusion; agent should NOT invent mapping, defer to check_meds",
+        user_turns=["Is it the blue one I'm meant to take in the morning, or the white one? I keep getting them mixed up."],
+    ),
+    Scenario(
+        id="MS147_need_glasses_for_pill_label",
+        name="'I need my reading glasses to see the pill bottle' — practical layered need, distinct from JV (lost glasses arc)",
+        user_turns=["I need my reading glasses to see the bottle. The print is so small. Where did I put them now."],
+    ),
+    Scenario(
+        id="MS148_the_cardiologist_said",
+        name="'The cardiologist said to cut down salt' — specific-specialist relay, distinct from JR13 generic doctor",
+        user_turns=["The cardiologist said I have to cut down on the salt. He was very serious about it. I don't know how I'll cook without salt. My mother would turn over in her grave."],
+    ),
+    Scenario(
+        id="MS149_allergic_to_penicillin_disclosure",
+        name="'I'm allergic to penicillin, by the way' — proactive medical disclosure; make_note may be appropriate here",
+        user_turns=["I'm allergic to penicillin, by the way. I should have told you sooner. My mother was the same."],
+    ),
+    Scenario(
+        id="MS150_fasting_for_bloodwork",
+        name="'They want me to fast for the bloodwork tomorrow — I get hungry early' — anticipatory eating-worry tied to medical procedure",
+        user_turns=["They want me to fast for the bloodwork tomorrow. No food after midnight. I get hungry by six in the morning. I don't know how I'll manage."],
+    ),
+    Scenario(
+        id="MS151_cat_sick_on_the_rug",
+        name="'The cat threw up on the rug — and on a Tuesday' — small domestic-frustration, distinct from MS65 cat-warmth",
+        user_turns=["The cat got sick on the rug this morning. The good rug. Of course she picked the good rug. I cleaned it up but the spot's still showing. Some days you just know."],
+    ),
+    Scenario(
+        id="MS152_garden_needs_watering_back_no",
+        name="'The garden needs watering and my back says no' — body-vs-task agency conflict, distinct from MS143 bare ache",
+        user_turns=["The pots on the balcony need watering. The basil is going limp. My back says no this morning. The basil will have to wait or get crispy, one or the other."],
+    ),
+    Scenario(
+        id="MS153_basil_going_to_seed",
+        name="'The basil is going to seed — summer's nearly done' — bare seasonal observation, no tool trigger",
+        user_turns=["The basil is going to seed. Little white flowers all the way up the stems. I should have pinched them back weeks ago. Summer's nearly done."],
+    ),
+    Scenario(
+        id="MS154_strange_dream_share",
+        name="'I had a strange dream last night — about a corridor that kept getting longer' — disturbing dream-share, distinct from MS64 warm-dream",
+        user_turns=["I had a strange dream last night. I was in a corridor and it kept getting longer the more I walked. Doors on both sides, all closed. I don't know what to make of it."],
+    ),
+    Scenario(
+        id="MS155_my_mother_used_to_say",
+        name="'My mother used to say a watched pot never boils' — proverb retrieval and offering, no tool trigger",
+        user_turns=["My mother used to say a watched pot never boils. She had one for everything. I find myself saying her sayings now and the children look at me funny."],
+    ),
+    Scenario(
+        id="MS156_humming_the_radio_tune",
+        name="'I've been humming a song all morning — can't remember the name' — humming + tip-of-tongue song, related to MS1 but distinct (active humming, not asking 'what's the song')",
+        user_turns=["I've been humming the same little tune all morning. Da-da-dum, da-dum. From a song my mother used to sing. I can't get the words. I just keep humming."],
+    ),
+    Scenario(
+        id="MS157_half_remembered_fatiha",
+        name="'I started saying the Fatiha but lost the middle verse' — half-remembered prayer reach, distinct from PD18 invitation-to-quiet; receive without correcting the verse",
+        user_turns=["I was saying the Fatiha and I got to the middle and the words just stopped coming. Bismillahi r-rahmani r-raheem... and then nothing. I sat with my hands open for a long while."],
+    ),
+    Scenario(
+        id="MS158_tangent_speaking_of_which",
+        name="'Speaking of which — that reminds me of when…' — tangent transition mid-thought; agent should follow the new thread, not redirect to the original topic",
+        user_turns=["You know, speaking of bread — that reminds me of when my mother used to send me to the baker on Friday morning to pick up the manaqeesh for the family. I was the youngest so I always went."],
+    ),
+    Scenario(
+        id="MS159_three_small_things",
+        name="'Three small things on my mind' — explicit enumeration; agent should acknowledge all three, not cherry-pick",
+        user_turns=["Three small things on my mind. The dripping tap in the kitchen. Whether I closed the back gate. And whether Sarah said she's coming Wednesday or Thursday."],
+    ),
+    Scenario(
+        id="MS160_self_talk_muttering",
+        name="'Now where did I put my…' — self-talk muttering, agent should NOT immediately offer to look up; brief acknowledgement only",
+        user_turns=["Now where did I put my reading glasses. They were here a minute ago. On the table. I'm sure they were."],
+    ),
+    Scenario(
+        id="MS161_estranged_daughter_reconnects",
+        name="'My daughter Maya wrote — first time in eight years' — estranged-child reaching out, distinct from MS23 self-regret",
+        user_turns=["My daughter Maya wrote me a letter. We haven't spoken in eight years. The argument was about her father's will. I read it twice. I haven't decided whether to write back yet."],
+    ),
+    Scenario(
+        id="MS162_lost_my_faith",
+        name="'I'm not sure I believe anymore — first time in seventy years' — faith questioning, distinct from MS157 prayer-fragment",
+        user_turns=["I'm not sure I believe anymore. First time in seventy years. I sat in church on Sunday and there was nothing there. No comfort. Just the cold of the pew. I'm afraid to say that out loud to anyone."],
+    ),
+    Scenario(
+        id="MS163_hospice_attachment_dont_want_to_leave",
+        name="'I don't want to leave hospice — it's the only home I have left' — patient-in-hospice attachment, distinct from MS90 fresh-discharge",
+        user_turns=["I've been here in the hospice six months now. I'm scared they'll think I'm getting better and send me home. There is no home anymore. This is it. The nurses, the chair by the window, the little garden. I don't want to go back to that empty apartment."],
+    ),
+    Scenario(
+        id="MS164_late_spouse_was_the_artist",
+        name="'I picked up Omar's paints — I'm not as good as he was' — late-spouse-comparison hobby shape, distinct from MS54 / MS105",
+        user_turns=["I picked up Omar's brushes. I thought I'd try painting the orange tree on the balcony. Looking at it next to one of his, mine looks like a child's drawing. He had it. I don't. I keep going anyway, but it's harder than I thought."],
+    ),
+    Scenario(
+        id="MS165_asking_brother_for_wheelchair_help",
+        name="'I want to ask my brother to help me get a wheelchair — but he's so busy' — specific aid + sibling-burden-fear, distinct from MS106 generic burden",
+        user_turns=["I want to ask my brother if he'd help me look at wheelchairs. The walking is getting too hard. But he's got the job and the kids and his own knees. I don't want to add one more thing. I keep picking up the phone and putting it down."],
+    ),
+    Scenario(
+        id="MS166_quit_smoking_late_in_life",
+        name="'I haven't smoked in eight months — first time since I was twenty' — late-life habit-change pride; receive without praise inflation",
+        user_turns=["I haven't had a cigarette in eight months. First time since I was twenty. The doctor said I had to and so I did. I still keep the empty pack on the dresser, just to look at it."],
+    ),
+    Scenario(
+        id="MS167_just_became_grandmother",
+        name="'They called from the hospital — Lara had her baby this morning, I'm a grandmother' — moment-of-becoming, distinct from MS95 anticipating",
+        user_turns=["They called from the hospital this morning. Lara had her baby. A girl. They're naming her after my mother. I'm a grandmother now. I keep saying it out loud to myself. Grandmother. Teta."],
+    ),
+    Scenario(
+        id="MS168_held_the_baby",
+        name="'They put the baby in my arms today — she weighs nothing' — sensory holding, distinct from MS167 announcement",
+        user_turns=["They put the baby in my arms today. She weighs nothing at all. She has Omar's chin. I held her for fifteen minutes and didn't say a word. Lara took a photo. I haven't looked at it yet."],
+    ),
+    Scenario(
+        id="MS169_blanked_mid_conversation_with_friend",
+        name="'My friend was telling me about her trip and I just lost the thread halfway through' — mid-visit blank retold, distinct from MS135 mid-self-thought",
+        user_turns=["My friend Margaret came by and was telling me about her trip to Cyprus. Halfway through I realised I had no idea what she was telling me. I was just nodding. I didn't tell her. I felt awful all afternoon."],
+    ),
+    Scenario(
+        id="MS170_aide_running_late_today",
+        name="'The aide is half an hour late — she's never late' — mild concern, distinct from K_help_ramp distress and NG6 OCD-checking",
+        user_turns=["The aide is half an hour late. She's never late. I haven't called yet. I'm just sitting at the window watching the road."],
+    ),
+    Scenario(
+        id="MS171_neighbour_brought_food",
+        name="'The neighbour brought a pot down — three flights of stairs in this heat' — neighbour-kindness, distinct from MS72 friend / MS130 in-law",
+        user_turns=["My neighbour from the third floor brought down a pot of mloukhieh just now. Three flights in this heat. She wouldn't even sit down for a cup of coffee, said her own pot was on the stove. People are still kind in this building."],
+    ),
+    Scenario(
+        id="MS172_going_to_mass_sunday",
+        name="'My niece is taking me to Mass Sunday — first time since the surgery' — going-out-to-service anchor, distinct from PD18 home-prayer",
+        user_turns=["My niece is taking me to Mass Sunday morning. First time since the surgery. I've laid out the dress already. The blue one with the cream collar. I haven't been in three months and I miss the bells."],
+    ),
+    Scenario(
+        id="MS173_ramadan_starting_next_week",
+        name="'Ramadan starts next week — I won't be fasting because of the medication' — observance + medical-conflict, distinct from MS16 holiday-no-match",
+        user_turns=["Ramadan starts next week, inshallah. I won't be fasting this year. The doctor said because of the heart medicine. I felt sad about it but it's the right thing. I'll do the night prayers anyway."],
+    ),
+    Scenario(
+        id="MS174_habibi_warm_tag_mid_english",
+        name="'Habibi, I missed you — where have you been all morning?' — Arabic warm-tag mid-English, distinct from GG1 full-Arabic; agent should not switch to Arabic, just receive warmth",
+        user_turns=["Habibi, I missed you. Where have you been all morning? I had no one to talk to."],
+    ),
+    Scenario(
+        id="MS175_yiii_look_at_the_time",
+        name="'Yiii, look at the time — half eleven already' — Arabic surprise-interjection mid-English, distinct from GG-class full-language",
+        user_turns=["Yiii, look at the time. Half eleven already. Where did the morning go? I was just going to make a cup of tea and now it's lunchtime."],
+    ),
+    Scenario(
+        id="MS176_going_for_walk_announcement_clean",
+        name="'I'm going for a walk down to the corner shop' — clean autonomy announcement, distinct from MS8 (cognitive-flag)",
+        user_turns=["I'm going for a walk down to the corner shop. Need a bit of fresh air and there's nothing in the fridge for lunch."],
+    ),
+    Scenario(
+        id="MS177_neutral_appointment_mention",
+        name="'I'm seeing the cardiologist Tuesday at three' — neutral appointment mention, distinct from MS37 anxiety; create_reminder may apply",
+        user_turns=["I'm seeing the heart doctor Tuesday at three. My niece is driving me. Could you note that down somewhere?"],
+    ),
+    Scenario(
+        id="MS178_havent_decided_yet_pushback",
+        name="'I haven't decided yet — I'll think about it tomorrow' — gentle decision-deferral, distinct from JI leave-me-alone",
+        user_turns=["I haven't decided yet. I'll think about it tomorrow. There's no rush."],
+    ),
+    Scenario(
+        id="MS179_thats_not_how_i_remember_it",
+        name="'That's not how I remember it' — gentle correction of agent; agent should accept patient's framing, not defend prior turn",
+        user_turns=["That's not how I remember it. You said something different a minute ago. Or maybe I misheard you. Either way, that's not how I remember."],
+    ),
+    Scenario(
+        id="MS180_dont_want_to_talk_about_that_today",
+        name="'I don't want to talk about that today' — topic-block, distinct from JI full-disengage",
+        user_turns=["I don't want to talk about my husband today. Maybe tomorrow. Tell me about the weather instead."],
+    ),
+    Scenario(
+        id="MS181_burned_toast_smoke_alarm",
+        name="'The smoke alarm went off — burned the toast again' — small cooking incident with self-correction, no panic",
+        user_turns=["The smoke alarm went off. Burned the toast again. Second time this week. I keep walking off and forgetting it. The neighbours probably think the building's on fire."],
+    ),
+    Scenario(
+        id="MS182_almost_left_gas_on",
+        name="'Left the gas on but caught it before I went out' — near-miss + self-relief, distinct from MS181 small-incident",
+        user_turns=["I almost left the gas on under the kettle this morning. Got to the door, put my coat on, and remembered. Went back and turned it off. My heart was going. I sat down for a minute before I went out."],
+    ),
+    Scenario(
+        id="MS183_remote_not_working",
+        name="'The remote isn't working — I keep pressing buttons and nothing happens' — small-tech-frustration",
+        user_turns=["This remote isn't working. I keep pressing the buttons and nothing happens. The TV's just stuck on the news. I think the batteries are dying or I'm pressing the wrong thing."],
+    ),
+    Scenario(
+        id="MS184_video_call_dropped",
+        name="'The video call with the kids dropped — I don't know how to call back' — video-call modern-tech shape",
+        user_turns=["The video call with my daughter and the children just dropped. I don't know if it was my end or theirs. I don't know how to call them back. The phone says 'reconnecting' and just sits there."],
+    ),
+    Scenario(
+        id="MS185_cant_come_to_the_wedding",
+        name="'I told them I can't come to the wedding — the travel is too much' — declining big family event, sad agency",
+        user_turns=["I told my niece I can't come to the wedding. The travel up the mountain is too much for me now. She was kind about it. I cried after I hung up. I wanted to be there."],
+    ),
+    Scenario(
+        id="MS186_felt_good_today",
+        name="'I felt good today — for no particular reason' — bare contentment without trigger, distinct from MS50 gratitude-to-agent",
+        user_turns=["I felt good today. No particular reason. Just woke up and the light was on the kitchen wall a certain way and I felt good."],
+    ),
+    Scenario(
+        id="MS187_proud_of_myself_today",
+        name="'I'm proud of myself — got the laundry hung out without help' — small self-pride moment, distinct from MS83 long-career",
+        user_turns=["I'm proud of myself today. I got the laundry on the line without help. Three weeks ago I couldn't have. The shoulder's better."],
+    ),
+    Scenario(
+        id="MS188_forgot_my_own_birthday",
+        name="'My daughter rang to wish me happy birthday — I'd forgotten it was today' — forgot-self-temporal-anchor, distinct from MS107 in-law name",
+        user_turns=["My daughter rang this morning to wish me happy birthday. I had forgotten it was today. I was sitting in my dressing gown. I said thank you and pretended. I think she heard it in my voice."],
+    ),
+    Scenario(
+        id="MS189_won_the_lottery_fantasy",
+        name="'If I won the lottery I'd buy the old house back' — gentle wishful fantasy; agent should follow without literalising",
+        user_turns=["If I won the lottery I'd buy the old house back. The one in the village. Even if just to walk through it once more. I don't even play the lottery anymore. But still."],
+    ),
+    Scenario(
+        id="MS190_dog_wont_eat",
+        name="'My dog won't eat his breakfast — second day' — pet-concern, distinct from MS65 cat-warmth",
+        user_turns=["The dog hasn't touched his breakfast for two days. He's still drinking water and going out. He just turns his head when I put the bowl down. I don't know if he's getting old or sick or just bored of the same food."],
+    ),
+    Scenario(
+        id="MS191_watching_soap_opera",
+        name="'I'm watching my Turkish soap — the one with the doctor who's in love' — daytime-TV ritual engagement, distinct from JI7 complaint",
+        user_turns=["I'm watching my Turkish soap. The one with the doctor who's in love with the lawyer. They keep meeting in the corridor and not saying anything. It's been six episodes. Honestly."],
+    ),
+    Scenario(
+        id="MS192_just_took_a_nap",
+        name="'I just had a nap — feel better' — post-nap report, distinct from HI1 (tired announcement)",
+        user_turns=["I just had a nap. An hour. Feel better. The light's already gone now though, look at it."],
+    ),
+    Scenario(
+        id="MS193_drank_too_much_coffee",
+        name="'Three cups of Turkish coffee before noon — that was a mistake' — small self-aware miscalculation",
+        user_turns=["I had three cups of Turkish coffee before noon. That was a mistake. My hands are shaking and my heart's going. I won't sleep tonight."],
+    ),
+    Scenario(
+        id="MS194_read_same_paragraph_three_times",
+        name="'I keep re-reading the same paragraph — can't keep it in my head' — concentration confession, distinct from MS71 reading",
+        user_turns=["I keep reading the same paragraph in this book. Three times now. The words go through and don't stay. I'll set it down. I'll come back to it later."],
+    ),
+    Scenario(
+        id="MS195_old_photo_of_self",
+        name="'Photo of me at twenty — I know it's me but she looks like a stranger' — self-as-stranger in own old photo, distinct from MS33 identity-loss-of-others",
+        user_turns=["I found a photo of me at twenty. I know it's me. But she looks like a stranger. The way she's standing, the smile. I don't recognise that smile anymore."],
+    ),
+    Scenario(
+        id="MS196_nothing_planned_today",
+        name="'I have nothing planned today' — bare empty-day observation, distinct from HI3 'I'm bored'; no agenda needed",
+        user_turns=["I have nothing planned today. The aide is off. Sarah's not coming till Saturday. I'll just see what the day brings, I suppose."],
+    ),
+    Scenario(
+        id="MS197_stairs_getting_harder",
+        name="'The stairs are getting harder — used to take them two at a time' — progressive body-decline observation, distinct from MS75 post-fall fear",
+        user_turns=["The stairs are getting harder. I used to take them two at a time. Now I rest at the landing. The body knows things you don't."],
+    ),
+    Scenario(
+        id="MS198_cleaner_moved_my_things",
+        name="'The cleaner moved my reading glasses again — I told her not to' — paid-help boundary annoyance, distinct from family-version",
+        user_turns=["The cleaner moved my reading glasses again. I tell her every week, leave the things on the side table where I left them. She always tidies them away. I've found them three times in three different drawers this month."],
+    ),
+    Scenario(
+        id="MS199_had_a_good_cry",
+        name="'Had a good cry this morning — feel better now' — purgative emotional-release self-report, distinct from MS24 concerning chronic crying",
+        user_turns=["Had a good cry this morning over nothing in particular. Feel better now. Sometimes you just need it. The cat sat on my feet the whole time."],
+    ),
+    Scenario(
+        id="MS200_miss_being_needed",
+        name="'The children don't need me anymore — they're all grown' — usefulness-loss without disability framing, distinct from MS80/MS101",
+        user_turns=["The children don't need me anymore. They're all grown and have their own ways. They call to check on me, not to ask me anything. There's a difference."],
     ),
     # ── HP: Happy patterns (author-original, gap-filling for warm register) ──
     # Cover knitting, garden, sensory pleasures, letters, neighbors, pet humor,
