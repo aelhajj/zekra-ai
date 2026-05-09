@@ -52,7 +52,7 @@ class SpeechService {
     required void Function(String finalText) onFinal,
     required void Function(String message) onError,
     String localeId = 'en_US',
-    Duration pauseFor = const Duration(seconds: 2),
+    Duration pauseFor = const Duration(milliseconds: 1200),
     Duration listenFor = const Duration(seconds: 30),
   }) async {
     final ready = await _ensureInitialized();

@@ -11,14 +11,18 @@ abstract class NotificationScheduler {
   Future<void> cancelAll();
 }
 
-/// Notification id derived from [uid] (UUID v4). Takes the first 8 hex digits
-/// (32 bits) and clears the sign bit so it fits a positive Dart int. Stable
+/// Notification id derived from [uid]. FNV-1a 32-bit hash, deterministic
 /// across runs so cancelReminder(uid) lines up with scheduleReminder(uid)
-/// without persisting an extra mapping.
+/// without persisting an extra mapping. Sign bit cleared so it fits a
+/// positive Dart int. Replaces a prior hex-prefix scheme that crashed on
+/// non-UUID uids like the materializer's `med_${uuid}:${iso}` format.
 int notificationIdForUid(String uid) {
-  final hex = uid.replaceAll('-', '');
-  if (hex.length < 8) return uid.hashCode & 0x7fffffff;
-  return int.parse(hex.substring(0, 8), radix: 16) & 0x7fffffff;
+  var hash = 0x811c9dc5;
+  for (final byte in uid.codeUnits) {
+    hash = (hash ^ byte) & 0xffffffff;
+    hash = (hash * 0x01000193) & 0xffffffff;
+  }
+  return hash & 0x7fffffff;
 }
 
 const String _channelId = 'zekra_reminders';

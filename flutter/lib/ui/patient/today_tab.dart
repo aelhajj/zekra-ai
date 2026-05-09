@@ -22,9 +22,7 @@ DateTime endOfDay(DateTime day) =>
 /// State of one scheduled dose right now, from the patient's perspective.
 /// Deliberately omits a "did you take it?" interrogation state: AD patients
 /// can't reliably answer that, and a false "yes" risks a real overdose.
-/// Doses that age past `late` disappear from the patient view and surface
-/// on the caregiver's "Unverified doses" list instead.
-enum MedDoseState { upcoming, due, late, taken }
+enum MedDoseState { upcoming, due, late, missed, taken }
 
 class MedDose {
   final MedDoseState state;
@@ -33,19 +31,16 @@ class MedDose {
   const MedDose({required this.state, required this.scheduledFor, this.takenAt});
 }
 
-int _doseStatePriority(MedDoseState s) {
-  switch (s) {
-    case MedDoseState.due: return 4;
-    case MedDoseState.late: return 3;
-    case MedDoseState.upcoming: return 2;
-    case MedDoseState.taken: return 1;
-  }
-}
-
-/// Single dose to surface for [med] right now, or null when nothing is
-/// timely. A log "claims" a dose when it falls in [dose-30min, dose+4h];
-/// thresholds match the home-screen contract above _MedCard.
-MedDose? currentMedDose(MedScheduleEntity med, List<MedLogEntity> todayLogs, [DateTime? clock]) {
+/// Every dose slot for [med] today, in time order. Each slot carries a
+/// state — taken / upcoming / due / late / missed. The patient view shows
+/// the full list so the morning's "✓ taken" stays visible alongside the
+/// evening's "due now"; without that, an AD patient who confirmed at 8 AM
+/// has no visual proof at 5 PM and may double-dose.
+List<MedDose> dosesForToday(
+  MedScheduleEntity med,
+  List<MedLogEntity> todayLogs, [
+  DateTime? clock,
+]) {
   final now = clock ?? DateTime.now();
   final today = DateTime(now.year, now.month, now.day);
 
@@ -58,7 +53,7 @@ MedDose? currentMedDose(MedScheduleEntity med, List<MedLogEntity> todayLogs, [Da
     if (hour == null || minute == null) continue;
     doses.add(today.add(Duration(hours: hour, minutes: minute)));
   }
-  if (doses.isEmpty) return null;
+  if (doses.isEmpty) return const [];
   doses.sort();
 
   final logTimes = todayLogs
@@ -67,6 +62,7 @@ MedDose? currentMedDose(MedScheduleEntity med, List<MedLogEntity> todayLogs, [Da
       .toList()
     ..sort();
 
+  // Claim each log against the closest dose within [dose-30min, dose+4h].
   final usedLogs = <int>{};
   final takenAt = <int, DateTime>{};
   for (var i = 0; i < doses.length; i++) {
@@ -83,39 +79,31 @@ MedDose? currentMedDose(MedScheduleEntity med, List<MedLogEntity> todayLogs, [Da
     }
   }
 
-  MedDose? best;
-  int bestPriority = -1;
+  final result = <MedDose>[];
   for (var i = 0; i < doses.length; i++) {
     final dose = doses[i];
-    MedDose? candidate;
     if (takenAt.containsKey(i)) {
-      if (now.difference(takenAt[i]!) <= const Duration(hours: 2)) {
-        candidate = MedDose(
-          state: MedDoseState.taken,
-          scheduledFor: dose,
-          takenAt: takenAt[i],
-        );
-      }
+      result.add(MedDose(
+        state: MedDoseState.taken,
+        scheduledFor: dose,
+        takenAt: takenAt[i],
+      ));
+      continue;
+    }
+    final delta = now.difference(dose);
+    final MedDoseState state;
+    if (delta.isNegative) {
+      state = MedDoseState.upcoming;
+    } else if (delta <= const Duration(minutes: 30)) {
+      state = MedDoseState.due;
+    } else if (delta <= const Duration(hours: 6)) {
+      state = MedDoseState.late;
     } else {
-      final delta = now.difference(dose);
-      if (delta.isNegative) {
-        if (delta.abs() <= const Duration(hours: 2)) {
-          candidate = MedDose(state: MedDoseState.upcoming, scheduledFor: dose);
-        }
-      } else if (delta <= const Duration(minutes: 30)) {
-        candidate = MedDose(state: MedDoseState.due, scheduledFor: dose);
-      } else if (delta <= const Duration(hours: 6)) {
-        candidate = MedDose(state: MedDoseState.late, scheduledFor: dose);
-      }
+      state = MedDoseState.missed;
     }
-    if (candidate == null) continue;
-    final p = _doseStatePriority(candidate.state);
-    if (p > bestPriority) {
-      bestPriority = p;
-      best = candidate;
-    }
+    result.add(MedDose(state: state, scheduledFor: dose));
   }
-  return best;
+  return result;
 }
 
 String _formatClock(DateTime t) {
@@ -218,12 +206,26 @@ class _TodayTabState extends ConsumerState<TodayTab> {
 
     final reminders = _filterTodayReminders(pendingReminders);
     final events = _filterTodayEvents(allEvents);
-    final dueMeds = <(MedScheduleEntity, MedDose)>[];
+    // Dedupe identical schedules — caregiver may have accidentally added the
+    // same prescription multiple times. Patient sees one card per unique
+    // (medication, dosage, times) tuple, not N copies of the same Vyvanse.
+    final dedupedMeds = <String, MedScheduleEntity>{};
     for (final med in activeMeds) {
-      final dose = currentMedDose(med, _store.logsForSchedule(med.uid, todayOnly: true));
-      if (dose != null) dueMeds.add((med, dose));
+      final key = '${med.medication.toLowerCase()}|${med.dosage.toLowerCase()}|${med.timesJson}';
+      dedupedMeds.putIfAbsent(key, () => med);
     }
-    final isEmpty = reminders.isEmpty && dueMeds.isEmpty && events.isEmpty;
+    final medsToday = <(MedScheduleEntity, List<MedDose>)>[];
+    for (final med in dedupedMeds.values) {
+      final logs = _store.logsForSchedule(med.uid, todayOnly: true);
+      final doses = dosesForToday(med, logs);
+      debugPrint(
+        'today_tab: ${med.medication} ${med.dosage} (uid=${med.uid}) → '
+        '${logs.length} log(s) today, '
+        'states=${doses.map((d) => "${d.scheduledFor.hour}:${d.scheduledFor.minute.toString().padLeft(2, "0")}=${d.state.name}").join(",")}',
+      );
+      if (doses.isNotEmpty) medsToday.add((med, doses));
+    }
+    final isEmpty = reminders.isEmpty && medsToday.isEmpty && events.isEmpty;
 
     return SafeArea(
       child: RefreshIndicator(
@@ -259,13 +261,13 @@ class _TodayTabState extends ConsumerState<TodayTab> {
             ],
 
             // Medications
-            if (dueMeds.isNotEmpty) ...[
+            if (medsToday.isNotEmpty) ...[
               _SectionHeader(icon: Icons.medication, title: 'Medications'),
               gapSmall,
-              for (final pair in dueMeds)
+              for (final pair in medsToday)
                 _MedCard(
                   med: pair.$1,
-                  dose: pair.$2,
+                  doses: pair.$2,
                   store: _store,
                   onChanged: _refresh,
                 ),
@@ -334,34 +336,85 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-/// Patient-facing dose card. Visual state and CTA are driven by [dose.state]
-/// — see [MedDoseState] for the contract. Tap "Taken" / "Yes" creates a
-/// MedLogEntity stamped at the scheduled dose time so adherence stats line
-/// up with the dose the patient meant to confirm, not the moment they
-/// happened to look at the phone.
+/// Patient-facing dose card. One card per medication; each scheduled dose
+/// today is rendered as its own row so a morning "✓ taken" stays visible
+/// alongside an evening "due now". Tap "Taken" stamps a MedLogEntity at the
+/// scheduled dose time so adherence stats line up with the dose the patient
+/// meant to confirm, not the moment they happened to look at the phone.
 class _MedCard extends StatelessWidget {
   final MedScheduleEntity med;
-  final MedDose dose;
+  final List<MedDose> doses;
   final ZekraStore store;
   final VoidCallback onChanged;
   const _MedCard({
     required this.med,
-    required this.dose,
+    required this.doses,
     required this.store,
     required this.onChanged,
   });
 
-  void _confirmTaken(BuildContext context) {
+  void _confirmTaken(BuildContext context, MedDose dose) {
     HapticFeedback.lightImpact();
-    final log = MedLogEntity(
-      uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
-      takenAt: dose.scheduledFor.toIso8601String(),
-      confirmedBy: 'patient',
+    final obxId = store.putMedLog(
+      MedLogEntity(
+        uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
+        takenAt: dose.scheduledFor.toIso8601String(),
+        confirmedBy: 'patient',
+      ),
+      schedule: med,
     );
-    log.medSchedule.target = med;
-    store.putMedLog(log);
+    debugPrint(
+      'today_tab: tapped Taken on ${med.medication} ${med.dosage} '
+      'dose@${dose.scheduledFor.toIso8601String()} → MedLog obxId=$obxId',
+    );
     onChanged();
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.medication, size: 28, color: theme.colorScheme.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '${med.medication} — ${med.dosage}',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            for (final dose in doses)
+              _MedDoseRow(
+                med: med,
+                dose: dose,
+                onTaken: () => _confirmTaken(context, dose),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Single dose-slot row inside a [_MedCard]. Visual emphasis follows
+/// [dose.state]: actionable states (due / late) are bold + buttoned;
+/// resolved states (taken / missed) are quiet so the patient sees them as
+/// historical reassurance rather than as something to act on.
+class _MedDoseRow extends StatelessWidget {
+  final MedScheduleEntity med;
+  final MedDose dose;
+  final VoidCallback onTaken;
+  const _MedDoseRow({required this.med, required this.dose, required this.onTaken});
 
   @override
   Widget build(BuildContext context) {
@@ -371,63 +424,74 @@ class _MedCard extends StatelessWidget {
 
     final IconData icon;
     final Color iconColor;
-    final Color? cardColor;
     final String message;
-    final String? buttonLabel;
+    final bool faded;
+    final bool showButton;
 
     switch (dose.state) {
       case MedDoseState.upcoming:
         icon = Icons.schedule;
         iconColor = colors.outline;
-        cardColor = null;
         final relative = _formatRelative(dose.scheduledFor.difference(DateTime.now()));
-        message = 'Coming up at $clock ($relative)';
-        buttonLabel = null;
+        message = 'At $clock ($relative)';
+        faded = true;
+        showButton = false;
         break;
       case MedDoseState.due:
         icon = Icons.notifications_active;
         iconColor = colors.primary;
-        cardColor = colors.primaryContainer;
         message = 'Time to take it — $clock';
-        buttonLabel = 'Taken';
+        faded = false;
+        showButton = true;
         break;
       case MedDoseState.late:
         icon = Icons.warning_amber_rounded;
         iconColor = colors.tertiary;
-        cardColor = colors.tertiaryContainer;
         message = 'Running late — was due at $clock';
-        buttonLabel = 'Taken';
+        faded = false;
+        showButton = true;
+        break;
+      case MedDoseState.missed:
+        icon = Icons.do_not_disturb_on_outlined;
+        iconColor = colors.outline;
+        message = 'Missed — was at $clock';
+        faded = true;
+        showButton = false;
         break;
       case MedDoseState.taken:
         icon = Icons.check_circle;
         iconColor = colors.primary;
-        cardColor = colors.secondaryContainer;
         final loggedAt = dose.takenAt == null ? clock : _formatClock(dose.takenAt!);
         message = 'Taken at $loggedAt';
-        buttonLabel = null;
+        faded = true;
+        showButton = false;
         break;
     }
 
-    return Card(
-      color: cardColor,
-      child: Semantics(
-        label: '${med.medication} ${med.dosage}, $message',
-        child: ListTile(
-          leading: Icon(icon, size: 32, color: iconColor),
-          title: Text(
-            '${med.medication} — ${med.dosage}',
-            style: theme.textTheme.titleMedium,
-          ),
-          subtitle: Text(message, style: theme.textTheme.bodyMedium),
-          trailing: buttonLabel == null
-              ? null
-              : Semantics(
-                  label: '$buttonLabel ${med.medication}',
-                  child: FilledButton(
-                    onPressed: () => _confirmTaken(context),
-                    child: Text(buttonLabel),
-                  ),
+    final textStyle = theme.textTheme.bodyLarge?.copyWith(
+      color: faded ? colors.onSurfaceVariant : colors.onSurface,
+    );
+
+    return Semantics(
+      label: '${med.medication} ${med.dosage}, $message',
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            Icon(icon, size: 24, color: iconColor),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(message, style: textStyle),
+            ),
+            if (showButton)
+              Semantics(
+                label: 'Mark ${med.medication} as taken',
+                child: FilledButton(
+                  onPressed: onTaken,
+                  child: const Text('Taken'),
                 ),
+              ),
+          ],
         ),
       ),
     );

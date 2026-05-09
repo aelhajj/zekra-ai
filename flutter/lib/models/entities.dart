@@ -302,6 +302,11 @@ class MedLogEntity {
   String confirmedBy;
   String? notes;
 
+  /// Caregiver-resolved "skipped" doses — distinguishes a deliberate skip from
+  /// a "Taken" log so the unverified-doses panel and adherence rollups don't
+  /// count them as confirmations. Defaults false; legacy rows read as taken.
+  bool skipped;
+
   final medSchedule = ToOne<MedScheduleEntity>();
 
   MedLogEntity({
@@ -309,6 +314,7 @@ class MedLogEntity {
     String? takenAt,
     required this.confirmedBy,
     this.notes,
+    this.skipped = false,
   }) : takenAt = takenAt ?? DateTime.now().toIso8601String();
 }
 
@@ -338,12 +344,17 @@ class SettingsEntity {
   /// Caregiver opted into biometric shortcut during onboarding.
   bool biometricEnabled;
 
+  /// Patient toggled the chat speaker on. Persisted so the preference survives
+  /// app relaunch — without it the patient has to re-enable TTS each session.
+  bool speakRepliesEnabled;
+
   SettingsEntity({
     this.pinHash = '',
     this.pinSalt = '',
     this.failedAttempts = 0,
     this.lockoutUntilMs,
     this.biometricEnabled = false,
+    this.speakRepliesEnabled = false,
   });
 }
 
@@ -385,6 +396,11 @@ class PatientProfileEntity {
   /// contact for medical escalation. Empty string until onboarding fills it.
   String caregiverPhone;
 
+  /// Primary caregiver's name. Drives the auto-linked `caregiver(SELF, them)`
+  /// edge written by [PatientProfileRepository.save]. Tracked across saves so
+  /// renames update the existing Person row in place. Empty until onboarding.
+  String caregiverName;
+
   PatientProfileEntity({
     required this.name,
     this.preferredName = '',
@@ -395,6 +411,7 @@ class PatientProfileEntity {
     this.emergencyContactPhone = '',
     this.emergencyContactRelationship = '',
     this.caregiverPhone = '',
+    this.caregiverName = '',
   });
 }
 

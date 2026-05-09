@@ -573,7 +573,11 @@ class _UploadAreaState extends State<_UploadArea> {
   }
 
   Future<void> _pickPhotos() async {
-    final picked = await _picker.pickMultiImage(imageQuality: 85);
+    // No imageQuality cap: Android re-encodes when set, which strips EXIF
+    // (date_taken, GPS). Caregiver upload is the only path where we want the
+    // original metadata to survive — patient identification flows can keep
+    // size compression because they don't persist the photo.
+    final picked = await _picker.pickMultiImage();
     if (picked.isNotEmpty) {
       setState(() => _selectedFiles.addAll(picked));
     }

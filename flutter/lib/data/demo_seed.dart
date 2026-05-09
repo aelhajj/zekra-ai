@@ -7,25 +7,8 @@ import '../models/relation_types.dart';
 import '../objectbox.g.dart';
 import '../vision/face_embedder.dart';
 import 'patient_profile_repository.dart';
+import 'seed_photos.dart';
 import 'zekra_store.dart';
-
-// Stub for the photo-seeding hook that lived in the deleted `seed_photos.dart`.
-// Full demo-family photo seeding is not exercised by the SFT harness — it
-// only needs `seedFromPoolEntry` further down. Returning zero counts keeps
-// `seedDemoFamily` callable for any other path that still imports it.
-class _SeedPhotosResult {
-  const _SeedPhotosResult({this.photoCount = 0, this.faceCount = 0});
-  final int photoCount;
-  final int faceCount;
-}
-
-Future<_SeedPhotosResult> seedPhotosForPerson({
-  required PersonEntity person,
-  required ZekraStore store,
-  required FaceEmbedder embedder,
-}) async {
-  return const _SeedPhotosResult();
-}
 
 /// Loads a small example family into the local ObjectBox so a freshly
 /// installed device has demo-ready content (people graph, today's events,
@@ -309,11 +292,8 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   profile
     ..description = description
     ..homeAddress = homeAddress
-    ..caregiverPhone = caregiverPhone;
-  // ..caregiverName = caregiverLabel — field not on PatientProfileEntity yet
-  // (ObjectBox regen blocked on this Mac). Caregiver label is recoverable
-  // from the relationship graph (SELF -> caregiver edge) so this is just
-  // a denormalisation we can add when the schema regen unblocks.
+    ..caregiverPhone = caregiverPhone
+    ..caregiverName = caregiverLabel;
   if (existingProfile == null) {
     profile.preferredName = patientName;
   }

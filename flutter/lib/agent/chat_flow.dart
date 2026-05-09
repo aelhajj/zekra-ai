@@ -62,12 +62,22 @@ const _emptyReplyFallback =
 /// re-injects the banned phrases into the KV history, which primes the model
 /// to repeat them.
 ///
-/// Owns a [HelpProtocolState] so the `get_help` 3-step ramp survives across
-/// turns within the session. Call [resetSession] when the chat is restarted.
+/// Concurrency: every call to [send] chains itself onto the previous turn so
+/// the underlying flutter_gemma chat session, the slim history, and any
+/// in-flight compact only see one in-flight turn at a time. A fast-typing
+/// patient (or a synthetic "Who's with me?" send while the camera capture
+/// is still resolving) cannot interleave two turns against the LiteRT
+/// executor.
+///
+/// Owns a [HelpProtocolState] and an [OverdueAlertRegistry] so the
+/// `get_help` 3-step ramp and the medication-overdue cooldown both survive
+/// across turns within the session. Call [resetSession] when the chat is
+/// restarted.
 class ChatAgent {
   final ZekraStore store;
   final LlmService gemma;
   final HelpProtocolState helpState;
+  final OverdueAlertRegistry overdueAlerts;
 
   /// Caregiver phone read into `get_help` step 3. Pull from
   /// `PatientProfileEntity.caregiverPhone` at session-start time.
@@ -99,6 +109,13 @@ class ChatAgent {
   /// production — set explicitly per-scenario.
   Map<String, String>? toolOverrides;
 
+  /// UI-supplied callback that rebuilds a fresh [LlmService] session with
+  /// the current systemInstruction + tools. The agent calls this when it
+  /// detects a fatal LiteRT failure (`Failed to invoke the compiled model`)
+  /// and then retries the user's turn once. Without this hook a KV-cache
+  /// crash strands the chat until the patient force-stops the app.
+  Future<void> Function()? recreateSession;
+
   /// User messages + final assistant prose, in order — the slim history
   /// replayed on compact. Tool-call envelopes and tool responses are
   /// deliberately omitted (recent ones live in `gemma._chat._modelHistory`
@@ -108,10 +125,13 @@ class ChatAgent {
   /// Completed patient turns since session start. Drives the compact trigger.
   int _turnCount = 0;
 
-  /// In-flight compact, if any. Awaited at the start of the next [send] so a
-  /// fast-typing patient doesn't race `addQueryChunk` against the recreate-
-  /// session path inside `clearHistory`. Null when no compact is pending.
-  Future<void>? _pendingCompact;
+  /// Single-flight chain for [send]. Each new turn awaits this future before
+  /// running, then publishes its own future (which itself completes only
+  /// after the turn's compact, if any) onto the chain. Two overlapping
+  /// `send()` calls thus run strictly back-to-back — the second never sees
+  /// half-mutated `_slimHistory`/`_turnCount` and never races a compact's
+  /// `clearHistory` against an in-flight `addQueryChunk`.
+  Future<void> _busy = Future.value();
 
   ChatAgent({
     required this.store,
@@ -121,37 +141,80 @@ class ChatAgent {
     this.currentLocation,
     this.identifyFromCamera,
     HelpProtocolState? helpState,
-  }) : helpState = helpState ?? HelpProtocolState();
+    OverdueAlertRegistry? overdueAlerts,
+  })  : helpState = helpState ?? HelpProtocolState(),
+        overdueAlerts = overdueAlerts ?? OverdueAlertRegistry();
 
   /// Reset per-conversation state. Call when starting a fresh Gemma session
   /// so a returning patient gets the gentle help ramp again.
   void resetSession({String? caregiverPhone}) {
     helpState.reset();
+    overdueAlerts.reset();
     _slimHistory.clear();
     _turnCount = 0;
-    _pendingCompact = null;
+    _busy = Future.value();
     if (caregiverPhone != null) this.caregiverPhone = caregiverPhone;
   }
 
   Future<String> send(String userText) async {
-    // If a compact from the previous turn is still running, wait for it.
-    // clearHistory recreates the native session and replays messages via
-    // addQueryChunk; running that concurrently with our own addQueryChunk
-    // would corrupt session state.
-    final pending = _pendingCompact;
-    if (pending != null) {
-      await pending;
-      _pendingCompact = null;
+    final previous = _busy;
+    final completer = Completer<void>();
+    _busy = completer.future;
+    try {
+      // Wait for the previous turn (and its compact) to finish before
+      // touching the session — overlapping `addQueryChunk` calls against
+      // flutter_gemma's native chat are what we're trying to prevent.
+      await previous;
+      final text = await _sendWithRecovery(userText);
+      // Hand the lock to the compact; the next `send()` will await the
+      // compact's completion (or its no-op return) before starting.
+      completer.complete(_runCompactIfDue());
+      return text;
+    } catch (e) {
+      // On any failure (caller-visible or otherwise), release the lock
+      // immediately so the chat doesn't deadlock the next turn.
+      completer.complete();
+      rethrow;
     }
+  }
 
+  Future<String> _sendWithRecovery(String userText) async {
+    try {
+      return await _sendOnce(userText);
+    } catch (e) {
+      if (!_isKvCacheCrash(e) || recreateSession == null) rethrow;
+      debugPrint(
+        'ChatAgent: KV cache crash detected, resetting session and retrying. '
+        'Cause: $e',
+      );
+      await gemma.reset();
+      await recreateSession!();
+      // Local agent state is now stale (slimHistory references a session
+      // that no longer exists). Clear it so the post-recovery turn doesn't
+      // try to compact against a fresh session that has no matching turns.
+      _slimHistory.clear();
+      _turnCount = 0;
+      return await _sendOnce(userText);
+    }
+  }
+
+  Future<String> _sendOnce(String userText) async {
     var response = await gemma.send(userText);
     response = await _resolveToolCalls(response);
     final text = validateResponse(_textOf(response)).sanitizedText;
-
     _recordTurn(userText, text);
-    _maybeScheduleCompact();
-
     return text.isEmpty ? _emptyReplyFallback : text;
+  }
+
+  /// Recognizable KV-cache / runtime failure modes from flutter_gemma's
+  /// LiteRT executor that leave the session unusable. Matched on
+  /// substrings rather than exception types because flutter_gemma re-wraps
+  /// native errors in plain `Exception`.
+  bool _isKvCacheCrash(Object error) {
+    final message = error.toString();
+    return message.contains('Failed to invoke the compiled model') ||
+        message.contains('Stream error: INTERNAL') ||
+        message.contains('llm_litert_compiled_model_executor');
   }
 
   void _recordTurn(String userText, String assistantText) {
@@ -169,18 +232,22 @@ class ChatAgent {
     _turnCount++;
   }
 
-  /// Kick off a compact in the background if we just hit the interval.
-  /// Doesn't await: the response is already produced and returned to the
-  /// patient — the next [send] awaits the in-flight compact at its top.
-  void _maybeScheduleCompact() {
+  /// Run a compact if we just hit the interval, else no-op.
+  ///
+  /// Patched into the [_busy] chain after the patient receives their reply,
+  /// so the user sees no extra latency, but the *next* [send] awaits this
+  /// finishing before issuing any further `addQueryChunk` calls. A failed
+  /// compact leaves the previous session intact (clearHistory either
+  /// succeeds or throws before mutating shared state) — log + move on; the
+  /// next interval will try again.
+  Future<void> _runCompactIfDue() async {
     if (_turnCount == 0 || _turnCount % compactEveryTurns != 0) return;
     final replay = List<Message>.from(_slimHistory);
-    _pendingCompact = gemma.compactHistory(replay).catchError((Object e) {
-      // A failed compact leaves the previous session intact (clearHistory
-      // either succeeds or throws before mutating state we depend on).
-      // Log + continue; the next interval will try again.
+    try {
+      await gemma.compactHistory(replay);
+    } catch (e) {
       debugPrint('chat_flow: compact failed (continuing): $e');
-    });
+    }
   }
 
   /// Drain any FunctionCallResponse / ParallelFunctionCallResponse by
@@ -207,6 +274,7 @@ class ChatAgent {
               Map<String, dynamic>.from(call.args),
               store,
               helpState: helpState,
+              overdueAlerts: overdueAlerts,
               caregiverPhone: caregiverPhone,
               distanceFromHomeKm: distanceFromHomeKm,
               currentLocation: currentLocation,
@@ -252,8 +320,11 @@ class ChatAgent {
     if (response is TextResponse) {
       // Strip any tool-call markers so they don't leak into the user-visible
       // reply if the loop bottoms out without all of them being dispatched.
-      final stripped = response.token.replaceAll(_gemma4ToolCallPattern, '').trim();
-      return stripped;
+      // First strict, then lenient — covers truncated `<|tool_call>...` that
+      // never reached the close marker.
+      var stripped = response.token.replaceAll(_gemma4ToolCallPattern, '');
+      stripped = stripped.replaceAll(_gemma4LenientToolCallPattern, '');
+      return stripped.trim();
     }
     return '';
   }
@@ -261,12 +332,24 @@ class ChatAgent {
 
 /// Matches Gemma 4 IT's native function-call wire format:
 ///
-///   <|tool_call>call:NAME{KEY:<|"|>VALUE<|"|>,...}<tool_call|>
+///     <|tool_call>call:NAME{KEY:<|"|>VALUE<|"|>,...}<tool_call|>
 ///
 /// Asymmetric brackets — open is `<|tool_call>`, close is `<tool_call|>`.
 /// Empty-arg calls render as `<|tool_call>call:NAME{}<tool_call|>`.
 final _gemma4ToolCallPattern = RegExp(
   r'<\|tool_call>\s*call:(\w+)\s*\{(.*?)\}\s*<tool_call\|>',
+  dotAll: true,
+);
+
+/// Lenient fallback for truncated tool calls — when the model emits
+/// `<|tool_call>call:NAME{...` but stops before the `}<tool_call|>` close
+/// (we've seen this happen when generation hits a token limit mid-args, or
+/// the model loses the close marker after emitting `<|"|>` literals).
+/// Matches up to end-of-string instead of requiring the close, and accepts
+/// either an open `{` or no args block at all. Used only when the strict
+/// pattern returns no matches but the open marker is present.
+final _gemma4LenientToolCallPattern = RegExp(
+  r'<\|tool_call>\s*call:(\w+)\s*(?:\{(.*?)(?:\}\s*<tool_call\|>|$))?',
   dotAll: true,
 );
 
@@ -284,8 +367,22 @@ Map<String, dynamic> gemma4ArgsToMapForTesting(String raw) =>
 
 /// Parse every `<|tool_call>...<tool_call|>` occurrence in `text` into
 /// `FunctionCallResponse`s. Returns an empty list when no matches.
+///
+/// Falls back to a lenient pattern when the strict pattern misses but the
+/// `<|tool_call>` open marker is present — Gemma 4 sometimes truncates the
+/// envelope and emits a partial call. Better to dispatch with whatever args
+/// we can recover than leak the raw envelope into the patient's chat bubble.
 List<FunctionCallResponse> _parseGemma4ToolCalls(String text) {
-  final matches = _gemma4ToolCallPattern.allMatches(text).toList();
+  var matches = _gemma4ToolCallPattern.allMatches(text).toList();
+  if (matches.isEmpty && text.contains('<|tool_call>')) {
+    matches = _gemma4LenientToolCallPattern.allMatches(text).toList();
+    if (matches.isNotEmpty) {
+      debugPrint(
+        'chat_flow: strict tool-call regex missed; lenient fallback recovered '
+        '${matches.length} call(s) from truncated envelope',
+      );
+    }
+  }
   if (matches.isEmpty) return const [];
 
   final calls = <FunctionCallResponse>[];
@@ -297,7 +394,17 @@ List<FunctionCallResponse> _parseGemma4ToolCalls(String text) {
       final args = _gemma4ArgsToMap(argsRaw);
       calls.add(FunctionCallResponse(name: name, args: args));
     } catch (e) {
-      debugPrint('chat_flow: Gemma4 tool-call parse failed for "$name": $e');
+      // Strict JSON-decode failed (truncated value, missing close brace,
+      // stray characters). Try to salvage what we can — losing the args
+      // entirely is worse than dispatching the call with a best-effort
+      // arg map: tools take all args optional anyway, and the dispatcher
+      // already handles missing keys gracefully.
+      final salvaged = _salvageGemma4Args(argsRaw);
+      debugPrint(
+        'chat_flow: strict args parse failed for "$name" ($e); '
+        'salvaged ${salvaged.length} key(s): $salvaged',
+      );
+      calls.add(FunctionCallResponse(name: name, args: salvaged));
     }
   }
   return calls;
@@ -320,4 +427,48 @@ Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   );
   final decoded = jsonDecode('{$jsonish}');
   return Map<String, dynamic>.from(decoded as Map);
+}
+
+/// Best-effort salvage when [_gemma4ArgsToMap] throws. Pulls each
+/// `key:<|"|>value<|"|>` pair (or `key:value` for bool/number) out of [raw]
+/// independently so a single truncated value doesn't sink the whole call.
+/// Returns whatever it could recover; an empty map is fine — most tools
+/// accept all-optional args.
+Map<String, dynamic> _salvageGemma4Args(String raw) {
+  final out = <String, dynamic>{};
+
+  // Quoted strings. `<|"|>` opens AND closes; the closing token may be
+  // missing in a truncated emission, so accept either an explicit close or
+  // an `,` / `}` / end-of-string boundary.
+  final stringPattern = RegExp(
+    r'([a-zA-Z_]\w*)\s*:\s*<\|"\|>(.*?)(?:<\|"\|>|,|\}|$)',
+    dotAll: true,
+  );
+  for (final m in stringPattern.allMatches(raw)) {
+    final key = m.group(1);
+    final value = m.group(2);
+    if (key != null && key.isNotEmpty && value != null) {
+      out[key] = value;
+    }
+  }
+
+  // Bare scalars (booleans + numbers). Skip keys we already captured as
+  // strings to avoid overwriting with a stray prefix.
+  final scalarPattern = RegExp(
+    r'([a-zA-Z_]\w*)\s*:\s*(true|false|-?\d+(?:\.\d+)?)\b',
+  );
+  for (final m in scalarPattern.allMatches(raw)) {
+    final key = m.group(1);
+    final value = m.group(2);
+    if (key == null || value == null || out.containsKey(key)) continue;
+    if (value == 'true') {
+      out[key] = true;
+    } else if (value == 'false') {
+      out[key] = false;
+    } else {
+      out[key] = num.tryParse(value) ?? value;
+    }
+  }
+
+  return out;
 }

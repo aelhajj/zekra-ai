@@ -285,31 +285,35 @@ class ZekraStore {
 
   // ─── MedLog ──────────────────────────────────────────────────────────────
 
-  /// Insert a dose log, deduping double-taps. If a log for the same
-  /// `medSchedule` was inserted within [_medLogDedupeWindow], the new write
-  /// is dropped and the existing row's id returned. Reason: AD patients
-  /// often re-tap the "Taken" button before the UI repaints, and the cost
-  /// of a duplicate log is silent overdose-risk in the adherence display.
-  /// The window only applies to *active* (non-skipped) confirmations — a
-  /// caregiver explicitly recording a skipped dose right after a taken one
-  /// should still go through.
-  int putMedLog(MedLogEntity log) {
-    // NOTE: `MedLogEntity.skipped` field isn't on the current schema (the
-    // intended add couldn't be regenerated in this session because
-    // `dart run build_runner build` is broken on this Mac). Treat every log
-    // as a non-skipped (taken) confirmation for dedupe purposes, which is
-    // the legacy pre-skip-feature behavior.
-    final scheduleId = log.medSchedule.targetId;
-    if (scheduleId != 0) {
+  /// Insert a dose log, deduping double-taps. If a log for [schedule] was
+  /// inserted within [_medLogDedupeWindow], the new write is dropped and the
+  /// existing row's id returned. Reason: AD patients often re-tap the
+  /// "Taken" button before the UI repaints, and the cost of a duplicate log
+  /// is silent overdose-risk in the adherence display.
+  ///
+  /// Skipped doses (caregiver-resolved as missed) bypass the dedupe window —
+  /// recording a skip right after a taken log is intentional and must
+  /// always go through.
+  ///
+  /// [schedule] is required so we never have to read the id back off
+  /// `log.medSchedule.target` / `targetId`. The ToOne getter throws on a
+  /// fresh, unattached entity, and that crash used to silently kill the
+  /// Taken-button tap; passing the schedule explicitly removes the entire
+  /// class of footgun.
+  int putMedLog(MedLogEntity log, {required MedScheduleEntity schedule}) {
+    log.medSchedule.target = schedule;
+    if (!log.skipped) {
       final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
       final recent = medLogBox
           .query(
-            MedLogEntity_.medSchedule.equals(scheduleId) &
+            MedLogEntity_.medSchedule.equals(schedule.obxId) &
                 MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()),
           )
           .build()
           .find();
-      if (recent.isNotEmpty) return recent.first.obxId;
+      if (recent.any((l) => !l.skipped)) {
+        return recent.firstWhere((l) => !l.skipped).obxId;
+      }
     }
     return medLogBox.put(log);
   }

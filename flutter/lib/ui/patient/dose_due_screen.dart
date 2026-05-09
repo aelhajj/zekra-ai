@@ -123,12 +123,19 @@ class DoseDueScreen extends ConsumerWidget {
     store.markReminderDone(reminder.uid);
     final schedule = reminder.medSchedule.target;
     if (schedule != null) {
-      final log = MedLogEntity(
-        uid: const Uuid().v4(),
-        confirmedBy: 'patient',
+      // Stamp takenAt with the dose's scheduled time, not "now". A patient
+      // who taps the notification 30min late should still attribute to the
+      // intended dose so adherence stats and the today-view dose-claim
+      // window match the home-page confirm path (today_tab._confirmTaken).
+      final scheduled = DateTime.tryParse(reminder.triggerAt ?? '');
+      store.putMedLog(
+        MedLogEntity(
+          uid: const Uuid().v4(),
+          takenAt: (scheduled ?? DateTime.now()).toIso8601String(),
+          confirmedBy: 'patient',
+        ),
+        schedule: schedule,
       );
-      log.medSchedule.target = schedule;
-      store.putMedLog(log);
     }
     Navigator.of(context).popUntil((r) => r.isFirst);
   }

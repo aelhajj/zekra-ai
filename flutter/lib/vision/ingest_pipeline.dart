@@ -44,7 +44,14 @@ class ExistingPersonLabel extends ClusterLabel {
 class NewPersonLabel extends ClusterLabel {
   final String name;
   final String relationship;
-  NewPersonLabel(this.name, {this.relationship = ''});
+
+  /// Optional canonical kinship/role tag picked on the cluster card (parent /
+  /// spouse / sibling / doctor / friend / neighbor / caregiver). When set,
+  /// `applyClusterLabels` writes a `RelationshipEntity` from SELF in the same
+  /// transaction as the dedupe pass so the role survives even when a sibling
+  /// cluster picks the same name via the pending picker.
+  final String? relationRole;
+  NewPersonLabel(this.name, {this.relationship = '', this.relationRole});
 }
 
 class SkipLabel extends ClusterLabel {}

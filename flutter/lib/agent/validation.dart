@@ -46,11 +46,14 @@ const bannedPhrases = <String>[
   'see, you do remember',
 ];
 
-/// Precompiled word-boundary patterns for each banned phrase.
-final _bannedPatterns = bannedPhrases.map((phrase) {
-  final escaped = RegExp.escape(phrase);
-  return RegExp('\\b$escaped\\b', caseSensitive: false);
-}).toList();
+/// Single combined alternation pattern. One pass over the text catches every
+/// banned phrase regardless of overlap — sequential per-phrase replacement
+/// would skip the longer phrase if a shorter prefix had already been
+/// rewritten to `[...]` (e.g. "your memory has" vs "your memory is").
+final _bannedPattern = RegExp(
+  bannedPhrases.map((p) => '\\b${RegExp.escape(p)}\\b').join('|'),
+  caseSensitive: false,
+);
 
 /// Result of validating an agent response.
 class ValidationResult {
@@ -72,21 +75,23 @@ class ValidationResult {
 /// If banned phrases are found, they are redacted. The caller decides
 /// whether to use the sanitized version or regenerate.
 ValidationResult validateResponse(String text) {
-  final flagged = <String>[];
-  var sanitized = text;
-
-  for (var i = 0; i < _bannedPatterns.length; i++) {
-    if (_bannedPatterns[i].hasMatch(sanitized)) {
-      flagged.add(bannedPhrases[i]);
-      sanitized = sanitized.replaceAll(_bannedPatterns[i], '[...]');
-    }
+  final matches = _bannedPattern.allMatches(text).toList();
+  if (matches.isEmpty) {
+    return ValidationResult(
+      isSafe: true,
+      flaggedPhrases: const [],
+      originalText: text,
+      sanitizedText: text,
+    );
   }
-
+  final flagged = <String>{
+    for (final m in matches) m.group(0)!.toLowerCase(),
+  };
   return ValidationResult(
-    isSafe: flagged.isEmpty,
-    flaggedPhrases: flagged,
+    isSafe: false,
+    flaggedPhrases: flagged.toList(),
     originalText: text,
-    sanitizedText: sanitized,
+    sanitizedText: text.replaceAll(_bannedPattern, '[...]'),
   );
 }
 
@@ -110,18 +115,26 @@ const _kgToxicPhrases = <String>[
   'cognitive decline',
 ];
 
-final _kgToxicPatterns = _kgToxicPhrases.map((phrase) {
-  final escaped = RegExp.escape(phrase);
-  return RegExp('\\b$escaped\\b', caseSensitive: false);
-}).toList();
+final _kgToxicPattern = RegExp(
+  _kgToxicPhrases.map((p) => '\\b${RegExp.escape(p)}\\b').join('|'),
+  caseSensitive: false,
+);
+
+/// Hard cap on a single tool result fed back to the model. KV cache pressure
+/// from a runaway tool reply (a caregiver typo producing 100 duplicate med
+/// rows, a patient asking `lookup` with a noisy topic) can crash the LiteRT
+/// executor mid-stream. 2 KB ≈ 500 tokens — generous for any well-shaped
+/// tool reply, brutal for a pathological one. Truncated payloads get a
+/// trailing marker so the model knows it's incomplete.
+const int _maxToolResultChars = 2000;
 
 /// Scrub KG data for phrases that would be harmful if the agent echoed them.
+/// Also enforces [_maxToolResultChars] so a runaway tool result can't blow
+/// the model's context window.
 String sanitizeToolResult(String text) {
-  var result = text;
-  for (var i = 0; i < _kgToxicPatterns.length; i++) {
-    if (_kgToxicPatterns[i].hasMatch(result)) {
-      result = result.replaceAll(_kgToxicPatterns[i], '[redacted]');
-    }
+  var result = text.replaceAll(_kgToxicPattern, '[redacted]');
+  if (result.length > _maxToolResultChars) {
+    result = '${result.substring(0, _maxToolResultChars)}\n…(truncated)';
   }
   return result;
 }

@@ -46,6 +46,47 @@ class HelpProtocolState {
   void reset() => _step = 0;
 }
 
+/// Window during which an overdue dose, once surfaced to the patient, is
+/// returned with a softer "ALREADY MENTIONED" tag rather than a fresh
+/// OVERDUE alert. Stops the agent re-nagging when the patient asks again.
+const _overdueMentionCooldown = Duration(minutes: 30);
+
+/// Tracks when an overdue medication dose was last surfaced to the patient,
+/// keyed by `MedScheduleEntity.uid`. Owned by [ChatAgent] so each chat
+/// session has its own cooldown ledger — process-global state would carry
+/// stale alerts across logout/login and make tests interfere with each other.
+///
+/// Implementation note: every method is purely synchronous, so the registry
+/// is safe to share across concurrent tool dispatches inside one session
+/// without any explicit locking (the host event loop is single-threaded).
+class OverdueAlertRegistry {
+  final Map<String, DateTime> _lastMentioned = {};
+
+  /// Mark [scheduleUid] as just-surfaced at [now]. Idempotent.
+  void mark(String scheduleUid, DateTime now) {
+    _lastMentioned[scheduleUid] = now;
+  }
+
+  /// Forget any prior mention for [scheduleUid] — call once a TAKEN log
+  /// lands so a future overdue (skipped next dose) re-alerts cleanly.
+  void clear(String scheduleUid) => _lastMentioned.remove(scheduleUid);
+
+  /// Minutes since this schedule was last surfaced, or null when no mention
+  /// is on file or the cooldown has expired. A negative diff (system clock
+  /// jumped backward) is treated as expired so we re-alert rather than
+  /// echoing a future-dated mention.
+  int? minutesSinceMention(String scheduleUid, DateTime now) {
+    final last = _lastMentioned[scheduleUid];
+    if (last == null) return null;
+    final diff = now.difference(last);
+    if (diff.isNegative || diff >= _overdueMentionCooldown) return null;
+    return diff.inMinutes;
+  }
+
+  /// Drop everything. Call on session reset.
+  void reset() => _lastMentioned.clear();
+}
+
 /// Tool schemas for flutter_gemma's native function calling.
 ///
 /// Mirrors the tool surface in `backend/agent/tool_schemas.py` (the source of
@@ -106,6 +147,27 @@ List<Tool> buildZekraTools() => const [
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
+    name: 'log_dose_taken',
+    description:
+        "Record that the patient just confirmed they took their medication. "
+        "Call when the patient says they took their meds (\"I took them\", "
+        "\"yes I took it\", \"already took my pills\"). Optional medication "
+        "name scopes the log to one prescription; without it, every overdue "
+        "dose today is logged. Returns STEP=logged|nothing_due|unknown_med.",
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'medication': {
+          'type': 'string',
+          'description':
+              "Name of the medication, if the patient mentioned a specific "
+              "one (e.g. 'Vyvanse'). Omit when the patient says 'meds' or "
+              "'them' generically.",
+        },
+      },
+    },
+  ),
+  Tool(
     name: 'today_summary',
     description:
         "Get today's agenda: due reminders, scheduled events, and any overdue "
@@ -152,7 +214,7 @@ List<Tool> buildZekraTools() => const [
         "patient asks 'who is this', 'who's with me', or wants to know "
         "about a face in front of them. Opens camera, captures, matches "
         "against the people graph. Returns STEP=identified|low_confidence|"
-        "no_match|no_face|cancelled|unavailable.",
+        "no_match|no_face|cancelled|unavailable|error.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
@@ -163,6 +225,27 @@ List<Tool> buildZekraTools() => const [
         "help. Skip for vague or calm uncertainty — reply in prose. "
         "Returns STEP=presence|reflect|caregiver|map_home.",
     parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'mark_reminder_done',
+    description:
+        "Mark a reminder as completed. Call when the patient says they did "
+        "the thing a reminder was for (\"I called my daughter\", \"I drank "
+        "my water\", \"already did that\"). Optional title scopes the mark "
+        "to one reminder; without it, every overdue reminder today is "
+        "marked done. Returns STEP=marked|nothing_due|unknown_reminder.",
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'title': {
+          'type': 'string',
+          'description':
+              "Substring of the reminder's title, if the patient mentioned "
+              "a specific one (e.g. 'water', 'daughter', 'walk'). Omit when "
+              "the patient says 'it' or 'that' generically.",
+        },
+      },
+    },
   ),
   Tool(
     name: 'create_reminder',
@@ -209,12 +292,18 @@ Future<String> dispatchTool(
   Map<String, dynamic> args,
   ZekraStore store, {
   HelpProtocolState? helpState,
+  OverdueAlertRegistry? overdueAlerts,
   String? caregiverPhone,
   double? distanceFromHomeKm,
   String? currentLocation,
   DateTime? now,
   Future<IdentificationOutcome> Function()? identifyFromCamera,
 }) async {
+  // A null registry from a one-shot dispatch (tests, the macOS harness) gets
+  // a fresh per-call ledger so the cooldown tag is well-defined; ChatAgent
+  // always passes its session-scoped registry through.
+  final alerts = overdueAlerts ?? OverdueAlertRegistry();
+  final stamp = now ?? DateTime.now();
   switch (name) {
     case 'make_note':
       return _makeNote(store, _str(args, 'topic'), _str(args, 'content'));
@@ -223,9 +312,13 @@ Future<String> dispatchTool(
     case 'tell_me_about':
       return _tellMeAbout(store, _str(args, 'query'));
     case 'check_meds':
-      return _checkMeds(store);
+      return _checkMeds(store, alerts, stamp);
+    case 'log_dose_taken':
+      return _logDoseTaken(store, _str(args, 'medication'), alerts, stamp);
+    case 'mark_reminder_done':
+      return _markReminderDone(store, _str(args, 'title'), stamp);
     case 'today_summary':
-      return _todaySummary(store, now ?? DateTime.now());
+      return _todaySummary(store, alerts, stamp);
     case 'where_am_i':
       return whereAmIStep(currentLocation);
     case 'whos_with_me':
@@ -244,7 +337,7 @@ Future<String> dispatchTool(
         store,
         _str(args, 'title'),
         _str(args, 'trigger_at'),
-        now ?? DateTime.now(),
+        stamp,
         confirm: _bool(args, 'confirm'),
       );
     default:
@@ -440,116 +533,219 @@ String _renderNoneStep(String query) {
   return 'STEP=none';
 }
 
-/// Window during which an overdue dose, once surfaced to the patient, is
-/// returned with a softer "ALREADY MENTIONED" tag rather than a fresh
-/// OVERDUE alert. Stops the agent re-nagging when the patient asks again.
-const _overdueMentionCooldown = Duration(minutes: 30);
-
-/// In-memory cooldown registry keyed by `MedScheduleEntity.uid`. Tracks the
-/// last time an overdue dose was surfaced so subsequent calls within the
-/// cooldown window return a softer "already mentioned" tag. Resets on
-/// app restart (which is fine — fresh alert after a session boundary is
-/// the correct behavior).
-final Map<String, DateTime> _overdueLastMentioned = {};
-
-String _checkMeds(ZekraStore store) {
-  final schedules = store.listActiveSchedules();
+String _checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
+  final schedules = _dedupedActiveSchedules(store);
   if (schedules.isEmpty) {
     return 'No medication schedules found. A caregiver can set these up for you.';
   }
 
-  final now = DateTime.now();
   final lines = <String>[];
   for (final sched in schedules) {
-    final med = '${sched.medication} ${sched.dosage}';
-    final times = sched.times.join(', ');
     final logs = store.logsForSchedule(sched.uid, todayOnly: true);
     final pastDue = _pastDueTimes(sched.times, now);
     final outstanding = pastDue.length - logs.length;
 
     final String status;
     if (logs.length >= sched.times.length) {
+      // Whole day's doses are accounted for. Clear the cooldown so a missed
+      // *next-day* dose re-alerts cleanly rather than carrying yesterday's
+      // mention forward.
+      alerts.clear(sched.uid);
       status = 'TAKEN';
-      // Once taken, clear cooldown — future overdue events should re-alert.
-      _overdueLastMentioned.remove(sched.uid);
     } else if (outstanding > 0) {
       final missingFrom = pastDue[pastDue.length - outstanding];
-      final last = _overdueLastMentioned[sched.uid];
-      final mentionedRecently =
-          last != null && now.difference(last) < _overdueMentionCooldown;
-      if (mentionedRecently) {
-        final minsAgo = now.difference(last).inMinutes;
-        status = 'OVERDUE since $missingFrom — ALREADY MENTIONED $minsAgo min ago '
+      final mins = alerts.minutesSinceMention(sched.uid, now);
+      if (mins != null) {
+        status = 'OVERDUE since $missingFrom — ALREADY MENTIONED $mins min ago '
             '(reply briefly only if the patient asks; do not re-nudge)';
       } else {
+        alerts.mark(sched.uid, now);
         status = 'OVERDUE since $missingFrom — NOT YET TAKEN';
-        _overdueLastMentioned[sched.uid] = now;
       }
     } else {
       status = 'PENDING (not yet due)';
     }
-    lines.add('- $med at $times — $status');
+    lines.add('- ${sched.medication} ${sched.dosage} at ${sched.times.join(', ')} — $status');
   }
 
   return "Today's medications:\n${lines.join('\n')}";
 }
 
-String _todaySummary(ZekraStore store, DateTime now) {
+String _todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
   final parts = <String>[];
+
+  // Events on the calendar today — surface them so "what's on my calendar"
+  // and "what's on for today" hit real data instead of the model improvising.
+  final todayPrefix = now.toIso8601String().substring(0, 10);
+  final events = store.listEvents()
+      .where((e) => e.eventDate.startsWith(todayPrefix))
+      .toList()
+    ..sort((a, b) => a.eventDate.compareTo(b.eventDate));
+  if (events.isNotEmpty) {
+    final lines = events.map((e) {
+      final time = e.eventDate.length >= 16
+          ? e.eventDate.substring(11, 16)
+          : '';
+      final who = e.person.target?.name;
+      final whoSuffix = who != null && who.isNotEmpty ? ' with $who' : '';
+      return '  - ${e.title}${time.isNotEmpty ? ' at $time' : ''}$whoSuffix';
+    });
+    parts.add('On your calendar today:\n${lines.join('\n')}');
+  }
 
   final reminders = store.listReminders(pendingOnly: true);
   if (reminders.isNotEmpty) {
     parts.add('Due today:\n${reminders.map((r) => '  - ${_formatReminder(r)}').join('\n')}');
   }
 
-  final schedules = store.listActiveSchedules();
-  if (schedules.isNotEmpty) {
-    final freshOverdue = <String>[];
-    final mentionedOverdue = <String>[];
-    for (final sched in schedules) {
-      final pastDue = _pastDueTimes(sched.times, now);
-      final logs = store.logsForSchedule(sched.uid, todayOnly: true);
-      final outstanding = pastDue.length - logs.length;
-      if (outstanding > 0) {
-        final missingFrom = pastDue[pastDue.length - outstanding];
-        final last = _overdueLastMentioned[sched.uid];
-        final mentionedRecently =
-            last != null && now.difference(last) < _overdueMentionCooldown;
-        if (mentionedRecently) {
-          final minsAgo = now.difference(last).inMinutes;
-          mentionedOverdue.add(
-            '  - ${sched.medication} ${sched.dosage} '
-            'at $missingFrom — ALREADY MENTIONED $minsAgo min ago',
-          );
-        } else {
-          freshOverdue.add(
-            '  - ${sched.medication} ${sched.dosage} '
-            'at $missingFrom — NOT YET TAKEN (still pending)',
-          );
-          _overdueLastMentioned[sched.uid] = now;
-        }
-      } else if (logs.length >= sched.times.length) {
-        // All logged today — clear cooldown so future overdue re-alerts.
-        _overdueLastMentioned.remove(sched.uid);
-      }
+  final schedules = _dedupedActiveSchedules(store);
+  final freshOverdue = <String>[];
+  final mentionedOverdue = <String>[];
+  for (final sched in schedules) {
+    final pastDue = _pastDueTimes(sched.times, now);
+    final logs = store.logsForSchedule(sched.uid, todayOnly: true);
+    final outstanding = pastDue.length - logs.length;
+    if (outstanding <= 0) {
+      // All past-due slots covered → clear the cooldown so a *next* missed
+      // dose alerts fresh rather than under the previous mention's shadow.
+      if (logs.length >= sched.times.length) alerts.clear(sched.uid);
+      continue;
     }
-    if (freshOverdue.isNotEmpty) {
-      parts.add(
-        "Doses you have NOT taken yet today (the patient still needs to "
-        "take these — confirm with them, do not say they're done):\n"
-        "${freshOverdue.join('\n')}",
+    final missingFrom = pastDue[pastDue.length - outstanding];
+    final mins = alerts.minutesSinceMention(sched.uid, now);
+    if (mins != null) {
+      mentionedOverdue.add(
+        '  - ${sched.medication} ${sched.dosage} '
+        'at $missingFrom — ALREADY MENTIONED $mins min ago',
       );
-    }
-    if (mentionedOverdue.isNotEmpty) {
-      parts.add(
-        "Already-mentioned overdue doses (do NOT re-nudge unless the "
-        "patient asks):\n${mentionedOverdue.join('\n')}",
+    } else {
+      freshOverdue.add(
+        '  - ${sched.medication} ${sched.dosage} '
+        'at $missingFrom — NOT YET TAKEN (still pending)',
       );
+      alerts.mark(sched.uid, now);
     }
+  }
+  if (freshOverdue.isNotEmpty) {
+    parts.add(
+      "Doses you have NOT taken yet today (the patient still needs to "
+      "take these — confirm with them, do not say they're done):\n"
+      "${freshOverdue.join('\n')}",
+    );
+  }
+  if (mentionedOverdue.isNotEmpty) {
+    parts.add(
+      "Already-mentioned overdue doses (do NOT re-nudge unless the "
+      "patient asks):\n${mentionedOverdue.join('\n')}",
+    );
   }
 
   if (parts.isEmpty) return "Nothing scheduled for today. It's a quiet day!";
   return parts.join('\n\n');
+}
+
+/// Tool implementation for `mark_reminder_done`. Mirrors `_logDoseTaken` —
+/// patient verbally confirmed completing whatever the reminder was for; mark
+/// it done. Filters out medication-category reminders (those have their own
+/// dedicated `log_dose_taken` flow + dose-claim window). Title is matched
+/// case-insensitive substring; without a title, every pending non-medication
+/// reminder triggering on or before now is closed out.
+String _markReminderDone(ZekraStore store, String titleFilter, DateTime now) {
+  final pending = store.listReminders(pendingOnly: true)
+      .where((r) => r.category != 'medication');
+
+  Iterable<ReminderEntity> targets;
+  if (titleFilter.isEmpty) {
+    targets = pending.where((r) {
+      final triggerAt = r.triggerAt;
+      if (triggerAt == null) return true;
+      final dt = DateTime.tryParse(triggerAt);
+      return dt == null || !dt.isAfter(now);
+    });
+  } else {
+    final needle = titleFilter.toLowerCase();
+    targets = pending.where((r) => r.title.toLowerCase().contains(needle));
+    if (targets.isEmpty) {
+      return "STEP=unknown_reminder\ntitle: $titleFilter";
+    }
+  }
+
+  final marked = <String>[];
+  for (final reminder in targets) {
+    store.markReminderDone(reminder.uid);
+    marked.add(reminder.title);
+  }
+  if (marked.isEmpty) return "STEP=nothing_due";
+  return "STEP=marked\nreminders: ${marked.join('; ')}";
+}
+
+/// Tool implementation for `log_dose_taken`. The patient verbally confirmed
+/// taking their meds; we treat that as authoritative and write a MedLog row
+/// for every overdue dose today (or just the matching medication if a name
+/// was mentioned). Stamped with `confirmedBy: 'patient_verbal'` so caregiver
+/// adherence rollups can distinguish a tap-confirmed dose from a
+/// chat-confirmed one if they need to weight reliability differently later.
+String _logDoseTaken(
+  ZekraStore store,
+  String medicationFilter,
+  OverdueAlertRegistry alerts,
+  DateTime now,
+) {
+  final allActive = _dedupedActiveSchedules(store);
+  final List<MedScheduleEntity> targets;
+  if (medicationFilter.isEmpty) {
+    targets = allActive;
+  } else {
+    final needle = medicationFilter.toLowerCase();
+    targets = allActive
+        .where((s) => s.medication.toLowerCase().contains(needle))
+        .toList();
+    if (targets.isEmpty) {
+      return 'STEP=unknown_med\nmedication: $medicationFilter';
+    }
+  }
+
+  final logged = <String>[];
+  for (final schedule in targets) {
+    final unverified = store.unverifiedDosesToday(schedule);
+    final due = unverified.where((d) => !d.isAfter(now)).toList()..sort();
+    if (due.isEmpty) continue;
+    // Most-recent overdue slot wins — typical patient says "I took them"
+    // shortly after the dose was due, not days later.
+    final scheduledFor = due.last;
+    store.putMedLog(
+      MedLogEntity(
+        uid: 'ml_${now.millisecondsSinceEpoch}_${schedule.uid}',
+        takenAt: scheduledFor.toIso8601String(),
+        confirmedBy: 'patient_verbal',
+      ),
+      schedule: schedule,
+    );
+    alerts.clear(schedule.uid);
+    logged.add('${schedule.medication} ${schedule.dosage}');
+  }
+
+  if (logged.isEmpty) return 'STEP=nothing_due';
+  return 'STEP=logged\nmedications: ${logged.join('; ')}';
+}
+
+/// Collapse identical (medication, dosage, times) active schedules into one
+/// entry so a caregiver-side dupe doesn't pump 8x the same line into the
+/// tool result and overflow the model's KV cache. Patient render does the
+/// same dedup; keeping them aligned matters because the model's view of
+/// "what's outstanding" must match the patient's home page.
+///
+/// Keys off `s.times` (the canonical list) rather than the persisted
+/// `timesJson` blob so a stale serialization can't cause the dedup hash to
+/// diverge from what gets rendered downstream.
+List<MedScheduleEntity> _dedupedActiveSchedules(ZekraStore store) {
+  final seen = <String, MedScheduleEntity>{};
+  for (final s in store.listActiveSchedules()) {
+    final timesKey = (List<String>.from(s.times)..sort()).join(',');
+    final key = '${s.medication.toLowerCase()}|${s.dosage.toLowerCase()}|$timesKey';
+    seen.putIfAbsent(key, () => s);
+  }
+  return seen.values.toList();
 }
 
 /// Window where surfacing the map-home button is more useful than verbal
@@ -583,7 +779,14 @@ String whereAmIStep(String? currentLocation) {
 /// The chat tab supplies the `identifyFromCamera` callback that produces
 /// these. `whos_with_me` is the only tool that drives a UI interaction
 /// mid-dispatch — every other tool is a pure data lookup.
-enum IdentifyStatus { matched, noMatch, noFace, cancelled, unavailable }
+///
+/// `unavailable` and `error` look similar but mean different things to the
+/// patient: `unavailable` is "the feature isn't set up yet" (no embedder, no
+/// callback wired), `error` is "we tried and something went wrong"
+/// (corrupted photo, failed search, broken ToOne relation). The model is
+/// told to apologise generically on `error` rather than say "I don't
+/// recognize them" — silence about a real failure misleads the patient.
+enum IdentifyStatus { matched, noMatch, noFace, cancelled, unavailable, error }
 
 class IdentificationOutcome {
   final IdentifyStatus status;
@@ -599,6 +802,7 @@ class IdentificationOutcome {
       : this._(IdentifyStatus.cancelled, null);
   const IdentificationOutcome.unavailable()
       : this._(IdentifyStatus.unavailable, null);
+  const IdentificationOutcome.error() : this._(IdentifyStatus.error, null);
 }
 
 /// Pure dispatcher for `whos_with_me`. Maps the [IdentificationOutcome] to a
@@ -609,13 +813,19 @@ class IdentificationOutcome {
 String whosWithMeStep(IdentificationOutcome outcome) {
   switch (outcome.status) {
     case IdentifyStatus.unavailable:
-      return "STEP=unavailable";
+      return 'STEP=unavailable';
+    case IdentifyStatus.error:
+      // Hint the model toward a generic apology rather than "I don't know
+      // them" — the failure is on our side, not the patient's, and an
+      // unrecognised-person framing would be a fabrication here.
+      return 'STEP=error\n'
+          'note: photo identification failed — apologise briefly and ask the patient to try again';
     case IdentifyStatus.cancelled:
-      return "STEP=cancelled";
+      return 'STEP=cancelled';
     case IdentifyStatus.noFace:
-      return "STEP=no_face";
+      return 'STEP=no_face';
     case IdentifyStatus.noMatch:
-      return "STEP=no_match";
+      return 'STEP=no_match';
     case IdentifyStatus.matched:
       final match = outcome.match!;
       final candidate = match.candidate;

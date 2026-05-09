@@ -27,7 +27,12 @@ class TtsService {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
     await _ensureConfigured();
+    // Stop any ongoing utterance and yield one event-loop tick so Android's
+    // engine fully releases before we hand it the next utterance. Without
+    // the yield, back-to-back stop+speak races on Pixel and the second
+    // speak() returns success but produces no audio.
     await _tts.stop();
+    await Future<void>.delayed(Duration.zero);
     final result = await _tts.speak(trimmed);
     debugPrint('TtsService: speak() returned $result for "${_preview(trimmed)}"');
   }
@@ -39,6 +44,12 @@ class TtsService {
     await _tts.stop();
   }
 
+  /// Pre-load the platform engine so the first user-visible speak() doesn't
+  /// pay the ~500-1000ms cold cost. Safe to call at any time; no-op after
+  /// the first invocation. Called when the patient toggles the speaker on
+  /// so the next reply reads aloud immediately.
+  Future<void> warmUp() => _ensureConfigured();
+
   Future<void> _ensureConfigured() async {
     if (_configured) return;
     _configured = true;
@@ -47,10 +58,11 @@ class TtsService {
     _tts.setErrorHandler((message) => debugPrint('TtsService: error $message'));
     _tts.setCancelHandler(() => debugPrint('TtsService: cancel'));
     try {
-      // Order matters on Android: awaitSpeakCompletion before language/rate
-      // so the engine init future the plugin awaits internally is bound to
-      // the configured voice, not the default one.
-      await _tts.awaitSpeakCompletion(true);
+      // Don't enable awaitSpeakCompletion: we explicitly stop+speak per turn
+      // to interrupt the previous utterance, and awaitSpeakCompletion + an
+      // explicit stop() race on Android's TTS, occasionally swallowing the
+      // next speak(). Fire-and-forget speak() is the right model when we own
+      // cancellation upstream.
       if (Platform.isAndroid) {
         // Force Google TTS when present — Samsung's default ships without an
         // English voice pack on some Pixels, which makes speak() silently
