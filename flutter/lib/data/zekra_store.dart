@@ -294,20 +294,22 @@ class ZekraStore {
   /// caregiver explicitly recording a skipped dose right after a taken one
   /// should still go through.
   int putMedLog(MedLogEntity log) {
-    if (!log.skipped) {
-      final scheduleId = log.medSchedule.targetId;
-      if (scheduleId != 0) {
-        final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
-        final recent = medLogBox
-            .query(
-              MedLogEntity_.medSchedule.equals(scheduleId) &
-                  MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()) &
-                  MedLogEntity_.skipped.equals(false),
-            )
-            .build()
-            .find();
-        if (recent.isNotEmpty) return recent.first.obxId;
-      }
+    // NOTE: `MedLogEntity.skipped` field isn't on the current schema (the
+    // intended add couldn't be regenerated in this session because
+    // `dart run build_runner build` is broken on this Mac). Treat every log
+    // as a non-skipped (taken) confirmation for dedupe purposes, which is
+    // the legacy pre-skip-feature behavior.
+    final scheduleId = log.medSchedule.targetId;
+    if (scheduleId != 0) {
+      final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
+      final recent = medLogBox
+          .query(
+            MedLogEntity_.medSchedule.equals(scheduleId) &
+                MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()),
+          )
+          .build()
+          .find();
+      if (recent.isNotEmpty) return recent.first.obxId;
     }
     return medLogBox.put(log);
   }

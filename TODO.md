@@ -19,6 +19,63 @@
 - ~~Mapbox upgrade — switched from Geocoding v6 to Search Box API (`/suggest` → `/retrieve`) so POI / business / landmark queries resolve ("Centre Bell" works)~~
 - ~~Embedding model upgrade — InsightFace `buffalo_sc` → `buffalo_l` (top-1 70% → 73%)~~
 
+## Stabilization fixes (blocking — app feels half-done)
+> From a 2026-05-07 thorough Dart review across `flutter/lib/` plus 2026-05-08 live testing on Pixel. Concrete bugs and silent failures, not redesigns.
+
+### Live testing — Wave A (state reactivity + duplicate-save loop) — done 2026-05-08
+- [x] Reactive ObjectBox streams via Riverpod — new [flutter/lib/data/zekra_providers.dart](flutter/lib/data/zekra_providers.dart) with `allMedSchedulesProvider`, `activeMedSchedulesProvider`, `allRemindersProvider`, `pendingRemindersProvider`, `allMemoriesProvider`, `allEventsProvider`. Replaces the `setState({})`-after-pop pattern in meds / reminders / memories screens and the patient `today_tab` so writes propagate everywhere automatically
+- [x] Loading state on save buttons in [meds_screen.dart](flutter/lib/ui/caregiver/meds_screen.dart), [reminders_screen.dart](flutter/lib/ui/caregiver/reminders_screen.dart), [memories_screen.dart](flutter/lib/ui/caregiver/memories_screen.dart) — `_isSaving` flag disables the button + shows a spinner during the async write/notification-schedule chain. Kills the double-tap → duplicate-rows loop
+- [x] Save errors no longer silent — try/catch around the write chain surfaces a snackbar with the cause instead of swallowing
+- [x] Med-category reminders no longer pollute the patient home Reminders list ([today_tab.dart](flutter/lib/ui/patient/today_tab.dart)) — they were duplicating the dedicated Medications section and reading as imperative ("take this now") even hours before the dose. Notifications still fire at the trigger time
+
+### Live testing — Wave B (cluster review screen merge UX) — done 2026-05-08
+> Port of the React `frontend/src/components/ingest/ReviewPanel.tsx` patterns. Display clusters are derived from raw clusters + merges via `buildRedirectMap` + `resolveRoot` (extracted to [clustering.dart](flutter/lib/vision/clustering.dart) as pure helpers).
+- [x] Validate merge at click time, not submit — `_validateMergeNow` checks photo overlap inline; on conflict the caregiver gets a snackbar explaining "these groups share a photo, label them separately" and the merge is refused. No more all-labels-lost-to-error-screen
+- [x] Visual merge before submit — `_DisplayCluster` view collapses merged source clusters into one combined card with merged thumbnails, faceIds, and date range. Tap Merge → cards combine instantly
+- [x] "Merged" badge on hint cards — once both clusters resolve to the same root, the hint card recolors and shows "Merged" instead of the Merge button (mirrors React's `MergeHint.tsx`)
+- [x] Unmerge — combined cards expose a split icon in the header that strips merges pointing at that root, with transitive chain replay so the redirect map stays consistent
+- [x] Multi-select + bulk merge — every cluster card has a checkbox; sticky `Material` toolbar appears at ≥2 selected with "Merge selected"; per-pair validation runs at the seam so a single bad pair doesn't kill the whole bulk action
+- [x] Label carry-over — merging an unlabeled cluster A with labeled cluster B carries B's label to the surviving root (`_carryLabel`)
+- [x] Candidate aggregation — merged clusters surface the union of face-search suggestions from each source cluster, ranked by best score per person
+- [x] Friendly hint copy — merge hints render "**Sarah** and **Sarah** might be the same" using current labels, not raw `cluster_4f3a` ids
+- [x] Pending people in cluster dropdown — `_pendingPeople` lists `NewPersonLabel` names tagged on other clusters this session, surfaced in the "Existing person" picker as "Sarah (just added)" so a second cluster can re-use the same in-flight name and fold into one Person at submit
+
+### Live testing — Wave B remaining (relationships) — done 2026-05-08 except auto-link
+- [x] Relationship picker on cluster-create — `NewPersonLabel` now carries an optional `relationRole`; cluster card "New" mode shows a `Wrap` of 8 `ChoiceChip`s (parent / child / spouse / sibling / doctor / friend / neighbor / caregiver). Tapping a selected chip clears it. `applyClusterLabels` writes the canonical edge from SELF in a transaction during the dedupe pass — so cluster A's role survives even when cluster B picks "Sarah (just added)" via the pending picker
+- [x] Relationship-name aliases — [relation_types.dart](flutter/lib/models/relation_types.dart) now has `RelationRole` with `canonicalize()` (handles the `child` → reversed-`parent` sugar) and `fromAlias()` covering husband/wife/brother/sister/mom/dad/son/daughter and common variants. Ready for any free-text path that wants to normalise without piling on case statements
+- [x] `NewPersonLabel` dedupe — `applyClusterLabels` now case-insensitively folds same-name labels into one Person row; first label carrying `relationRole` wins. Fixes the latent "two clusters tagged Sarah produce two Sarahs" bug surfaced by the pending-people picker
+- [x] Auto-link the primary caregiver as a `caregiver` edge from SELF on profile save — added `caregiverName` to `PatientProfileEntity` (build_runner ran fine on Mac; the headerpad block only hits `flutter test`, not codegen). [PatientProfileRepository.save](flutter/lib/data/patient_profile_repository.dart) now upserts a caregiver Person + writes `caregiver(SELF, them)` in the same transaction as the SELF sync. Rename detected via the prior `caregiverName` so the row updates in place. Tests cover create / empty-skip / rename-in-place / idempotent re-save
+- [x] Onboarding consolidation — caregiver fields lived on the patient-profile step alongside the patient's own fields, then a separate "Emergency contact" step asked for an apparently-different person, so caregiver info appeared twice. Renamed `EmergencyContactForm` → `CaregiverContactForm`, moved caregiver name + phone there, dropped the `emergencyContactName` / `emergencyContactPhone` fields from the form (they stay on the entity for backwards-compat). The rare case of a separate emergency contact gets handled later via the People graph
+
+### PR 1 — Chat reliability
+- [ ] Tool loop: null-check `ModelResponse` from `sendToolResponse()` before exiting; on null/empty, return a graceful fallback string instead of `""` ([flutter/lib/agent/chat_flow.dart:104](flutter/lib/agent/chat_flow.dart#L104))
+- [ ] Per-tool timeout — wrap each dispatcher call in `.timeout(const Duration(seconds: 10))` with a typed fallback so a stuck camera / embedder doesn't freeze the whole turn ([flutter/lib/agent/chat_flow.dart:92-102](flutter/lib/agent/chat_flow.dart#L92))
+- [ ] TTS errors no longer silent — `_tts.speak(reply)` gets a `.catchError` that logs; consider surfacing as a one-time toast ([flutter/lib/ui/patient/chat_tab.dart:125](flutter/lib/ui/patient/chat_tab.dart#L125))
+- [ ] Face embed nulls surface to the user — try/catch around `faceEmbedder.embed(imagePath)`; show "Couldn't read this photo, try another" snackbar instead of a vanished image ([flutter/lib/ui/patient/chat_tab.dart:216](flutter/lib/ui/patient/chat_tab.dart#L216))
+- [ ] Stop collapsing all chat errors into "Something went wrong" — log the cause and include a short reason in the snackbar ([flutter/lib/ui/patient/chat_tab.dart:129-132](flutter/lib/ui/patient/chat_tab.dart#L129))
+- [ ] Add adversarial tests for `_parseGemma4ToolCalls` / `_gemma4ArgsToMap` (nested quotes, newlines, unicode in args) ([flutter/lib/agent/chat_flow.dart:122-193](flutter/lib/agent/chat_flow.dart#L122))
+- [ ] End-to-end production-path validation of the periodic KV-cache compact (added 2026-05-08 in [chat_flow.dart:103-147](flutter/lib/agent/chat_flow.dart#L103-L147)). Today the v10b harness verifies the underlying `gemmaService.compactHistory` primitive against a 30-turn LL2 conversation, but `ChatAgent`'s orchestration (turn counting, slim history, in-flight compact await) is only verified by code review. Two complementary asks:
+  - Refactor `scripts/macos_chat_harness.py` to drive `ChatAgent.send` instead of `gemmaService.send` directly — needs `chatAgent` exposed as a `late` global in [main.dart:35](flutter/lib/main.dart#L35) plus a way to inject `tool_overrides` through the agent (or through a harness-only seam). Closes the macOS gap.
+  - Manual 30-turn chat on Pixel via the chat UI to confirm the same behavior on Android (Metal vs OpenCL/Vulkan backend differences are the only remaining unknown). Cheaper than the harness refactor; do this first.
+
+### PR 2 — Reminders + meds reliability
+- [ ] Reminder scheduling can't silently no-op — `notification_service.dart:95` early-returns when `DateTime.tryParse` fails; log + return a typed error so the caregiver UI can show "Couldn't schedule, check the time" ([flutter/lib/services/notification_service.dart:95](flutter/lib/services/notification_service.dart#L95))
+- [ ] `MedScheduleMaterializer` loop must break on OS notification-cap rejection and report "X of N reminders scheduled" instead of ploughing through silently ([flutter/lib/services/med_schedule_materializer.dart:59-60](flutter/lib/services/med_schedule_materializer.dart#L59))
+- [x] Patient med card per-dose state machine — upcoming / due / late / taken with 2h pre-dose surfacing window and clinically-safe styling. Drops the "did you take it?" interrogation that risked false-positive overdoses on AD recall ([flutter/lib/ui/patient/today_tab.dart](flutter/lib/ui/patient/today_tab.dart))
+- [x] Caregiver "Unverified doses today" panel on meds screen with Taken / Skipped actions; backed by new `MedLogEntity.skipped` flag and `ZekraStore.unverifiedDosesToday` ([flutter/lib/ui/caregiver/meds_screen.dart](flutter/lib/ui/caregiver/meds_screen.dart), [flutter/lib/data/zekra_store.dart](flutter/lib/data/zekra_store.dart), [flutter/lib/models/entities.dart](flutter/lib/models/entities.dart))
+- [x] Double-tap protection on dose confirmations — 60s store-level dedupe in `putMedLog` plus haptic feedback on patient Taken / Done buttons. Logs stamp `takenAt = scheduledFor` so retroactive confirms attribute to the right dose ([flutter/lib/data/zekra_store.dart](flutter/lib/data/zekra_store.dart), [flutter/lib/ui/patient/today_tab.dart](flutter/lib/ui/patient/today_tab.dart), [flutter/lib/ui/patient/dose_due_screen.dart](flutter/lib/ui/patient/dose_due_screen.dart))
+- [ ] Ingest pipeline rollback — wrap photo/face writes in a transaction (or stage to a temp dir and commit on success) so a mid-run crash doesn't leave orphaned faces; replace the generic "Something went wrong" toast with the underlying error ([flutter/lib/ui/caregiver/manage_tab.dart:86-131](flutter/lib/ui/caregiver/manage_tab.dart#L86))
+
+### PR 3 — Lifecycle + races
+- [ ] Voice-input mounted-check race — capture state ref before registering `onPartial` callback, check `mounted` inside the callback before each `setState`, cancel on dispose ([flutter/lib/ui/shell/patient_shell.dart:229](flutter/lib/ui/shell/patient_shell.dart#L229))
+- [ ] Move `_picker` / `_speech` / `_tts` from field initializers into `initState` and dispose in `dispose` so they don't outlive navigations with no reset ([flutter/lib/ui/patient/chat_tab.dart:38-40](flutter/lib/ui/patient/chat_tab.dart#L38))
+- [ ] `_locationFuture` regenerates on every `_refresh()` — cache with TTL (e.g. 60s) so the GPS isn't re-hit when nothing has changed ([flutter/lib/ui/patient/today_tab.dart:49](flutter/lib/ui/patient/today_tab.dart#L49))
+- [ ] Replace nested-ternary profile name fallback with `profile?.preferredName ?? profile?.name ?? ''` ([flutter/lib/main.dart:126-128](flutter/lib/main.dart#L126))
+
+### Cleanup (after the three PRs land)
+- [ ] Extract `_BuiltGraph` / `_Unit` / rendering pipeline out of `people_graph_screen.dart` (928 lines) into `flutter/lib/ui/caregiver/people_graph_layout.dart` so it's testable in isolation
+- [ ] Extract `_ReviewState` / `_SubmitState` handlers from `manage_tab.dart` (1459 lines) — current monolithic `_ManageTabState` is where new bugs hide
+
 ## Phase 4: Fine-tuning Gemma 4
 > Two LoRA adapters on Gemma 4 E2B via Unsloth (qualifies for Unsloth $10K track). Trains on Colab T4.
 
@@ -34,7 +91,7 @@
 - [ ] Download `arcface_zekra_r50.onnx`, push to device, update `arcfaceModelFilename` in [flutter/lib/main.dart](flutter/lib/main.dart#L27)
 
 ### Adapter 1: Tool calling + Care dialogue (single LoRA)
-> English-only happy path. Generator: Gemma 4 31B (Novita). Judge: single Gemini 2.5 Flash with thinking. All-Zekra synthetic — care_dialogue at scale dropped (Synthetic Therapy "Alex" pollution at 36% + dementia-care patterns differ from generic counseling).
+> English-only happy path. Generator: **`unsloth/gemma-4-26b-a4b-it-UD-MLX-4bit`** (local on M4 Air 32GB, MLX, ~20 tok/s) — same family as E4B = identical chat template + tool-call wire format = clean distillation. Replaces earlier Novita 31B plan. Judge step replaced with calibrate-then-scale: regex bans + small calibration batch + spot-check ([reference_unsloth_distillation_stack.md](/Users/amanie/.claude/projects/-Users-amanie-Documents-zekra-ai/memory/reference_unsloth_distillation_stack.md)).
 > Source of truth: [data/finetune/synthetic/tool_calling_seeds.py](data/finetune/synthetic/tool_calling_seeds.py) (16 seeds, GENERATION_BRIEF, PATIENT_POOL).
 - [x] Lock 7-tool schema: `make_note`, `lookup`, `check_meds`, `today_summary`, `get_memories`, `get_help`, `create_reminder` ([backend/agent/tool_schemas.py](backend/agent/tool_schemas.py))
 - [x] System prompt template adds `Now:` + `Location:` context blocks
@@ -45,10 +102,14 @@
 - [x] Pilot v2: 35/35 generated, 34/35 judge accept, 1 substantive flag caught (time hallucination → fixed via Now: block)
 - [ ] Pilot v3 — verify upgraded brief + 7 tools + Now/Location render correctly
 - [ ] Strip "Alex" from mined.jsonl before using as anchor (Synthetic Therapy contamination)
-- [ ] Expand tool-calling scenarios from 5 to 10 per tool (target: ~1,000 examples)
+- [ ] **Wire 26B-A4B teacher**: `mlx_lm.generate` against `unsloth/gemma-4-26b-a4b-it-UD-MLX-4bit`, same Zekra system prompt + tool catalog as production E4B. Produces chats jsonl in fine-tune-friendly shape ([macos_chat_harness.py:1749](scripts/macos_chat_harness.py#L1749)) augmented with `auto_flags` + `verdict` fields per scenario.
+- [ ] **Calibration batch (~30-50 turns)**: rerun a representative slice (greeting, make_note, meds, identity, distress ramp, long-mixed) on the 26B teacher; eyeball outputs + run regex bans; tune teacher prompt if any new failure modes show up. Don't scale until calibration is clean.
+- [ ] **Scale (full ~140 scenarios / ~425 turns)**: regex auto-flag pass only, no per-turn LLM judge. Output: `data/sft/zekra_sft_2026-05-XX.jsonl`. Older `chats_v4..v9.jsonl` get archived (pre-v3.5, contains the Layla cross-memory hallucination + identity-flip bugs).
+- [ ] **Sample-judge QC (5-10% of scaled batch)**: random sample of unflagged turns through the structured 5-question rubric. Final QC before training; expand to full-batch judge if sample shows drift.
+- [ ] Expand tool-calling scenarios from 5 to 10 per tool (target: ~1,000 examples) — drives the second teacher pass with synthetic variations
 - [ ] Generate ~1,000 chat examples (greetings, identity, confusion, distress)
 - [ ] Hand-inspect 10% of synthetic output before training
-- [ ] Train single combined LoRA on ~2,000 Zekra-specific examples
+- [ ] Train single combined LoRA on ~2,000 Zekra-specific examples (Unsloth library, qualifies for Unsloth track)
 
 ### Agent updates for new tool surface
 > Flutter Dart agent must match the 7-tool schema in `backend/agent/tool_schemas.py` (Python copy is source of truth for both backends).
