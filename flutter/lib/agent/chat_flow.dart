@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
-import '../services/gemma_service.dart';
+import '../services/llm_service.dart';
 import 'tools.dart';
 import 'validation.dart';
 
@@ -66,7 +66,7 @@ const _emptyReplyFallback =
 /// turns within the session. Call [resetSession] when the chat is restarted.
 class ChatAgent {
   final ZekraStore store;
-  final GemmaService gemma;
+  final LlmService gemma;
   final HelpProtocolState helpState;
 
   /// Caregiver phone read into `get_help` step 3. Pull from

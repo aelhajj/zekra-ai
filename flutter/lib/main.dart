@@ -27,6 +27,8 @@ import 'data/zekra_store.dart';
 import 'models/entities.dart'; // ignore: unused_import
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
+import 'services/hf_remote_service.dart';
+import 'services/llm_service.dart';
 import 'services/notification_service.dart';
 import 'ui/patient/dose_due_screen.dart';
 import 'ui/shared/theme.dart';
@@ -38,8 +40,45 @@ import 'vision/face_embedder.dart';
 // These could be Riverpod providers but that adds ceremony for singletons
 // that never change after startup.
 
+/// Selects the LLM backend at compile time:
+///   `--dart-define ZEKRA_LLM=hf` → cloud Gemma 4 31B via HF Inference
+///   anything else (default)       → on-device flutter_gemma + LiteRT-LM
+///
+/// HF mode also reads `--dart-define HF_TOKEN=...` (compile-time secret per
+/// `project_flutter_dart_define_secrets`). Optional overrides:
+/// `ZEKRA_HF_MODEL`, `ZEKRA_HF_PROVIDER`.
+const _llmBackend = String.fromEnvironment('ZEKRA_LLM', defaultValue: 'local');
+const _hfToken = String.fromEnvironment('HF_TOKEN', defaultValue: '');
+const _hfModel = String.fromEnvironment(
+  'ZEKRA_HF_MODEL',
+  defaultValue: 'google/gemma-4-31B-it',
+);
+const _hfProvider = String.fromEnvironment(
+  'ZEKRA_HF_PROVIDER',
+  defaultValue: 'deepinfra',
+);
+
+LlmService _buildLlmService() {
+  if (_llmBackend == 'hf') {
+    if (_hfToken.isEmpty) {
+      throw StateError(
+        'ZEKRA_LLM=hf requires --dart-define HF_TOKEN=<token>. '
+        'Add HF_TOKEN to flutter/dart_defines.env or pass via deploy_pixel.sh.',
+      );
+    }
+    debugPrint('LLM backend: HF Inference ($_hfModel via $_hfProvider)');
+    return HfRemoteService(
+      token: _hfToken,
+      model: _hfModel,
+      provider: _hfProvider,
+    );
+  }
+  debugPrint('LLM backend: on-device flutter_gemma');
+  return GemmaService();
+}
+
 late final Store objectboxStore;
-final gemmaService = GemmaService();
+final LlmService gemmaService = _buildLlmService();
 final faceEmbedder = FaceEmbedder();
 
 /// Process-wide [ChatAgent]. One instance shared by the patient chat tab and
@@ -131,12 +170,20 @@ Future<void> main() async {
     debugPrint('Then copy from Downloads in the app.');
   }
 
-  // Load Gemma if present (non-blocking failure — patient mode can still run
-  // without the LLM; chat tile will surface an error then).
+  // Load the LLM. On-device needs the .litertlm; HF mode is a no-op init +
+  // straight to warm-up. Failure is non-blocking — patient mode can still
+  // run without the LLM; chat tile will surface an error then.
   final gemmaPath = '${dir.path}/$gemmaModelFilename';
   final skipGemma = Platform.environment['ZEKRA_NO_GEMMA'] == '1';
   if (skipGemma) {
-    debugPrint('ZEKRA_NO_GEMMA=1 → skipping Gemma load (HF harness mode)');
+    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (HF harness mode)');
+  } else if (gemmaService is HfRemoteService) {
+    try {
+      await gemmaService.initialize();
+      await _warmUpGemma();
+    } catch (e) {
+      debugPrint('HF init/warm-up failed: $e');
+    }
   } else if (File(gemmaPath).existsSync()) {
     try {
       await gemmaService.initialize(modelPath: gemmaPath);

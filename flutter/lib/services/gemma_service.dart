@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 
+import 'llm_service.dart';
+
 /// Owns the on-device Gemma model and the current `InferenceChat`.
 ///
 /// flutter_gemma expects one `InferenceChat` per conversation, reused across
@@ -20,19 +22,23 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 /// was exported at 4096 (the litert-torch default), so 4096 is the right
 /// runtime cap. Asking for more silently corrupts decoding when the cache
 /// wraps; asking for less just leaves headroom on the floor.
-class GemmaService {
+class GemmaService implements LlmService {
   InferenceModel? _model;
   InferenceChat? _chat;
   bool _initialized = false;
   bool _installing = false;
 
+  @override
   bool get isReady => _initialized && _model != null;
+
+  @override
   bool get hasSession => _chat != null;
 
   /// Load the Gemma model from disk. Idempotent.
   ///
   /// [modelPath] is a local file path to a `.litertlm` file. If omitted,
   /// uses the previously installed model (if any).
+  @override
   Future<void> initialize({
     String? modelPath,
     void Function(double progress)? onProgress,
@@ -72,6 +78,7 @@ class GemmaService {
 
   /// Start a fresh chat session. Closes any prior session first to release
   /// native resources and clear flutter_gemma's cached `_createCompleter`.
+  @override
   Future<void> startSession({
     required String systemInstruction,
     required List<Tool> tools,
@@ -113,6 +120,7 @@ class GemmaService {
   /// KV cache around turn 8 of a tool-using conversation and produces
   /// garbage tokens (`**`, `Catal`, `RAFT`, etc — see v7 LL2 collapse in
   /// docs/macos-agent-behavior-2026-05-08.md).
+  @override
   Future<ModelResponse> send(String userText) async {
     final chat = _requireChat();
     await chat.addQueryChunk(Message.text(text: userText, isUser: true));
@@ -148,6 +156,7 @@ class GemmaService {
   }
 
   /// Send a tool result back to the model and generate its follow-up.
+  @override
   Future<ModelResponse> sendToolResponse(
     String toolName,
     Map<String, dynamic> result,
@@ -168,6 +177,7 @@ class GemmaService {
   /// flutter_gemma's `clearHistory` resets `_toolsInstructionSent`, so the
   /// tools prompt re-injects on the next real user turn. That's correct: the
   /// new session has no tool prompt yet, and we want the slim catalog there.
+  @override
   Future<void> compactHistory(List<Message> replayHistory) async {
     final chat = _requireChat();
     await chat.clearHistory(replayHistory: replayHistory);
@@ -175,10 +185,12 @@ class GemmaService {
   }
 
   /// Close the current chat. Callers can then `startSession()` again.
+  @override
   Future<void> reset() async {
     await _closeChat();
   }
 
+  @override
   Future<void> dispose() async {
     await _closeChat();
     _model = null;

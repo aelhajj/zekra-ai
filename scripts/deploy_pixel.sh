@@ -40,6 +40,21 @@ DART_DEFINES=()
 if [[ -n "${MAPBOX_PUBLIC_TOKEN:-}" ]]; then
   DART_DEFINES+=("--dart-define=MAPBOX_PUBLIC_TOKEN=${MAPBOX_PUBLIC_TOKEN}")
 fi
+# LLM backend selection — set ZEKRA_LLM=hf in .env to ship the HF Inference
+# build instead of on-device flutter_gemma. HF_TOKEN is the cloud secret;
+# baked into the APK, so this build is for our demo phones only.
+if [[ -n "${ZEKRA_LLM:-}" ]]; then
+  DART_DEFINES+=("--dart-define=ZEKRA_LLM=${ZEKRA_LLM}")
+fi
+if [[ -n "${HF_TOKEN:-}" ]]; then
+  DART_DEFINES+=("--dart-define=HF_TOKEN=${HF_TOKEN}")
+fi
+if [[ -n "${ZEKRA_HF_MODEL:-}" ]]; then
+  DART_DEFINES+=("--dart-define=ZEKRA_HF_MODEL=${ZEKRA_HF_MODEL}")
+fi
+if [[ -n "${ZEKRA_HF_PROVIDER:-}" ]]; then
+  DART_DEFINES+=("--dart-define=ZEKRA_HF_PROVIDER=${ZEKRA_HF_PROVIDER}")
+fi
 
 flutter build apk --release "${DART_DEFINES[@]}"
 
