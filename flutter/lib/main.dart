@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'agent/chat_flow.dart';
 import 'agent/prompts.dart';
 import 'agent/tools.dart';
 import 'auth/app_mode.dart';
@@ -41,11 +42,27 @@ late final Store objectboxStore;
 final gemmaService = GemmaService();
 final faceEmbedder = FaceEmbedder();
 
+/// Process-wide [ChatAgent]. One instance shared by the patient chat tab and
+/// the macOS DDS harness in `scripts/macos_chat_harness.py`, so harness runs
+/// exercise the production code path (compact, timeout, validation) instead
+/// of bypassing it via direct `gemmaService.send` calls.
+///
+/// Per-session context — `identifyFromCamera`, `caregiverPhone`,
+/// `currentLocation`, `distanceFromHomeKm`, `toolOverrides` — is set on this
+/// instance by whoever's driving it (chat tab on initState, harness per
+/// scenario). The agent itself stays UI-agnostic.
+///
+/// Initialized in [main] right after the ObjectBox store opens so anything
+/// importing [chatAgent] can rely on it being non-null. Until first
+/// [ChatAgent.send], the underlying Gemma session may not exist yet — chat
+/// tab calls `gemmaService.startSession` lazily.
+late final ChatAgent chatAgent;
+
 /// Test-only `HelpProtocolState` reachable from the macOS DDS harness in
-/// `scripts/macos_chat_harness.py`. Production `ChatAgent` owns its own
-/// state; this exists so the harness can validate the 3-step ramp without
-/// instantiating a `ChatAgent` from outside the chat tab. Reset between
-/// scenarios via `testHelpState.reset()`.
+/// `scripts/macos_chat_harness.py`. Pre-dates the global [chatAgent] and is
+/// kept for scenarios that drive `dispatchTool` directly (the unmigrated
+/// path). New scenarios should drive `chatAgent.send` and reset its
+/// `helpState` field instead.
 final HelpProtocolState testHelpState = HelpProtocolState();
 
 /// App documents directory path, set in main().
@@ -62,10 +79,24 @@ const gemmaModelFilename = 'model.litertlm';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Open ObjectBox store
+  // Open ObjectBox store. ZEKRA_OBJECTBOX_DIR env var lets the harness pool
+  // run multiple Flutter instances side-by-side, each with its own store dir
+  // (otherwise they all hit ~/Documents/zekra-objectbox/ and corrupt each
+  // other's lock files). ZEKRA_NO_GEMMA=1 skips the slow Gemma load when the
+  // harness only needs ObjectBox + dispatchTool (e.g. the HF teacher path).
   final dir = await getApplicationDocumentsDirectory();
   appDocumentsPath = dir.path;
-  objectboxStore = await openStore(directory: '${dir.path}/zekra-objectbox');
+  final objectboxDirOverride = Platform.environment['ZEKRA_OBJECTBOX_DIR'];
+  final storeDir = objectboxDirOverride ?? '${dir.path}/zekra-objectbox';
+  objectboxStore = await openStore(directory: storeDir);
+  debugPrint('ObjectBox store opened at $storeDir');
+
+  // Process-wide ChatAgent. UI + harness share this instance so harness runs
+  // exercise the production compact/timeout/validation path.
+  chatAgent = ChatAgent(
+    store: ZekraStore(objectboxStore),
+    gemma: gemmaService,
+  );
 
   // Timezone — required by flutter_local_notifications.zonedSchedule. Default
   // for the timezone package is UTC, which would skew dose times by the local
@@ -103,7 +134,10 @@ Future<void> main() async {
   // Load Gemma if present (non-blocking failure — patient mode can still run
   // without the LLM; chat tile will surface an error then).
   final gemmaPath = '${dir.path}/$gemmaModelFilename';
-  if (File(gemmaPath).existsSync()) {
+  final skipGemma = Platform.environment['ZEKRA_NO_GEMMA'] == '1';
+  if (skipGemma) {
+    debugPrint('ZEKRA_NO_GEMMA=1 → skipping Gemma load (HF harness mode)');
+  } else if (File(gemmaPath).existsSync()) {
     try {
       await gemmaService.initialize(modelPath: gemmaPath);
       // Boot-time warm-up: start the real session with the patient's prompt

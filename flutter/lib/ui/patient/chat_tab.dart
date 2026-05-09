@@ -54,12 +54,13 @@ class _ChatTabState extends State<ChatTab> {
     _store = ZekraStore(objectboxStore);
     _profileRepo = PatientProfileRepository(_store);
     _locationService = LocationService(_store);
-    _agent = ChatAgent(
-      store: _store,
-      gemma: gemmaService,
-      caregiverPhone: _profileRepo.get()?.caregiverPhone ?? '',
-      identifyFromCamera: _identifyFromCamera,
-    );
+    // Wire per-session context onto the process-wide ChatAgent. We don't
+    // create a fresh agent here so the macOS DDS harness can drive the same
+    // instance the UI uses — keeps compact/timeout/validation in the
+    // production path under test.
+    _agent = chatAgent
+      ..caregiverPhone = _profileRepo.get()?.caregiverPhone ?? ''
+      ..identifyFromCamera = _identifyFromCamera;
 
     if (widget.initialMessage != null && widget.initialMessage!.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -129,11 +130,13 @@ class _ChatTabState extends State<ChatTab> {
           ),
         );
       }
-    } catch (e) {
+    } catch (e, s) {
+      debugPrint('chat_tab: send failed: $e\n$s');
+      final reason = _gentleReasonFor(e);
       setState(() {
-        _messages.add(const _DisplayMessage(
+        _messages.add(_DisplayMessage(
           role: 'assistant',
-          text: 'Sorry, something went wrong. Please try again.',
+          text: 'Sorry — $reason. Please try again.',
         ));
       });
     } finally {
@@ -225,7 +228,21 @@ class _ChatTabState extends State<ChatTab> {
     });
     _scrollToBottom();
 
-    final embedding = await faceEmbedder.embed(imagePath);
+    final List<double>? embedding;
+    try {
+      embedding = await faceEmbedder.embed(imagePath);
+    } catch (e, s) {
+      debugPrint('chat_tab: faceEmbedder.embed failed: $e\n$s');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Couldn't read this photo, try another."),
+            duration: Duration(seconds: 3),
+          ),
+        );
+      }
+      return const IdentificationOutcome.unavailable();
+    }
     if (embedding == null) return const IdentificationOutcome.noFace();
 
     final candidates = searchByVector(_store, embedding, topK: 1);
@@ -235,6 +252,14 @@ class _ChatTabState extends State<ChatTab> {
     if (contexts.isEmpty) return const IdentificationOutcome.noMatch();
 
     return IdentificationOutcome.matched(contexts.first);
+  }
+
+  /// Map a thrown error from the chat send pipeline to a short, patient-safe
+  /// reason. Anything we can't classify gets the generic gentle copy.
+  String _gentleReasonFor(Object error) {
+    if (error is TimeoutException) return 'that took too long';
+    if (error is StateError) return 'my session was reset';
+    return 'I had trouble with that one';
   }
 
   void _scrollToBottom() {

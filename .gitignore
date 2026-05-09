@@ -241,3 +241,4 @@ models/
 merged_lora_faces/
 
 .claude/*.lock
+/data/probe_runs/

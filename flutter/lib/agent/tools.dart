@@ -71,7 +71,10 @@ List<Tool> buildZekraTools() => const [
         'content': {
           'type': 'string',
           'description':
-              "The specific observation in the patient's own words, e.g. 'on the kitchen counter'.",
+              "Pass the patient's exact phrasing through, verbatim. Don't "
+              "rephrase, summarize, or substitute. The phrase is whatever "
+              "the patient just said — could be a location, a routine, a "
+              "preference, a time. The dispatcher does not interpret it.",
         },
       },
       'required': ['topic', 'content'],
@@ -273,7 +276,11 @@ String _makeNote(ZekraStore store, String topic, String content) {
   return 'saved: $topic = $content\n'
       '[Reply:\n'
       ' Don\'t say: "I\'ve noted", "got it", "got that down", "saved", "noted", "stored"\n'
-      ' Say: just the fact, restated. Example: "Your $topic are on the counter."]';
+      ' Say: just the fact, restated using <content> verbatim from above.\n'
+      ' Examples (the location MUST come from <content>, not these):\n'
+      '   topic=wallet, content="in the dresser drawer" → "Your wallet is in the dresser drawer."\n'
+      '   topic=morning_routine, content="walk at 8am" → "You walk at 8am."\n'
+      '   topic=glasses, content="on the bedside table" → "Your glasses are on the bedside table."]';
 }
 
 String _lookup(ZekraStore store, String topic) {
@@ -287,21 +294,28 @@ String _lookup(ZekraStore store, String topic) {
           '- ${n.topic}: ${n.content}');
       return "No exact match for '$topic'. Related saved notes:\n"
           '${fuzzyLines.join('\n')}\n'
-          '[Reply: surface the related note(s) as an offer, in 1-2 sentences. '
-          'Example: "I have your car keys in the bowl by the door, and your '
-          'house keys on the hallway hook. Were you thinking of one of those?"]';
+          '[Reply: surface ONLY the related note(s) listed above, in 1-2 '
+          'sentences. Use the location from each line verbatim — do not '
+          'invent or substitute a different location.\n'
+          ' Shape (replace bracketed parts with the actual lines):\n'
+          '   "I have your <topic1> <content1>, and your <topic2> <content2>. '
+          'Were you thinking of one of those?"]';
     }
     return "No observations saved for '$topic'.\n"
         '[Reply:\n'
-        ' First time the patient asks about a missing $topic, soothe and release. '
-        'Don\'t quiz them.\n'
+        ' The tool returned NO saved location for this $topic. Your reply '
+        'must NOT contain any specific location at all on the first turn. '
+        'Reassure only.\n'
         '  Example: "Don\'t worry, they\'ll turn up."\n'
         '  Example: "It\'s okay — they\'re around somewhere."\n'
-        ' If they ask again or push back ("but I really need them"), suggest '
-        'one likely spot from common locations (coat pocket, kitchen counter, '
-        'near the door, bedside).\n'
+        ' If the patient pushes back ("but I really need them"), suggest they '
+        'LOOK in a common spot — phrase as a suggestion to CHECK, never as a '
+        'claim. Pick ONE spot from this rotating list: coat pocket, the spot '
+        'near the door, the bedside drawer, the counter near the entryway, '
+        'a coat hung up earlier. Vary which one you pick across calls.\n'
         '  Example: "Try your coat pocket first — they often end up there."\n'
-        '  Example: "Let\'s start with the kitchen counter."\n'
+        '  Example: "Have a look near the door — that\'s a common spot."\n'
+        '  Example: "Maybe check the bedside drawer."\n'
         ' If they sound anxious or distressed, call get_help.]';
   }
 
@@ -328,12 +342,18 @@ String _lookup(ZekraStore store, String topic) {
 
   return "Observations for '$topic':\n${lines.join('\n')}\n"
       '[Reply:\n'
-      ' Patient asking and you have a CURRENT record: state the location '
-      'plainly.\n'
-      '  Example: "Your $topic are on the kitchen counter."\n'
+      ' Patient asking and you have a CURRENT record: restate the CURRENT '
+      'observation\'s content verbatim. Do NOT substitute a different '
+      'location — use only what the line above says.\n'
+      ' Shape: "Your <topic> <verbatim content from the CURRENT line>."\n'
+      ' Examples (the location MUST come from the CURRENT line, not these):\n'
+      '   topic=wallet, CURRENT="in the dresser drawer" → "Your wallet is in the dresser drawer."\n'
+      '   topic=glasses, CURRENT="on the nightstand" → "Your glasses are on the nightstand."\n'
       ' Patient just said the saved location is wrong: acknowledge the saved '
-      'location is stale and ask where they see them now.\n'
-      '  Example: "They were on the counter last — where do you see them now?"\n'
+      'location is stale and ask where they see them now. Use the saved '
+      'content verbatim, do not invent a different prior location.\n'
+      '  Example: "They were <verbatim CURRENT content> last — where do you '
+      'see them now?"\n'
       '  Example: "They\'ve moved then. Where are they?"]';
 }
 
@@ -495,7 +515,14 @@ final Map<String, DateTime> _overdueLastMentioned = {};
 String _checkMeds(ZekraStore store) {
   final schedules = store.listActiveSchedules();
   if (schedules.isEmpty) {
-    return 'No medication schedules found. A caregiver can set these up for you.';
+    return 'No medication schedules found. A caregiver can set these up for you.\n'
+        '[Reply: echo the tool result in one short sentence and stop. The '
+        'reply must be ONLY about the schedule setup status — no claims '
+        'about doses, taking, or medication names.\n'
+        ' Examples (vary the wording, all say the same fact):\n'
+        '   "No medication schedule is set up yet — a caregiver can add one."\n'
+        '   "There\'s nothing on file for medications. A caregiver can set that up."\n'
+        '   "No schedule yet. A caregiver can add one for you."]';
   }
 
   final now = DateTime.now();
@@ -531,7 +558,17 @@ String _checkMeds(ZekraStore store) {
     lines.add('- $med at $times — $status');
   }
 
-  return "Today's medications:\n${lines.join('\n')}";
+  return "Today's medications:\n${lines.join('\n')}\n"
+      '[Reply: state ONLY what the lines above say. Use medication names and '
+      'times verbatim. Do not invent doses or claim something is TAKEN unless '
+      'the line says TAKEN. Do not claim something is OVERDUE unless the line '
+      'says OVERDUE.\n'
+      ' Shape: "<medication> <dosage> at <time> — <status restated naturally>."\n'
+      ' Examples (the medication, time, and status MUST come from the lines, not these):\n'
+      '   line="- Donepezil 5mg at 09:00 — TAKEN" → "Your Donepezil 5mg at 9 is taken."\n'
+      '   line="- Aricept 10mg at 09:00 — OVERDUE since 09:00 — NOT YET TAKEN" → '
+      '"Your Aricept 10mg was due at 9 — still pending."\n'
+      '   line="- Donepezil 5mg at 21:00 — PENDING (not yet due)" → "Your Donepezil 5mg is coming up at 9 tonight."]';
 }
 
 String _todaySummary(ZekraStore store, DateTime now) {
@@ -801,7 +838,14 @@ String _createReminder(
   // a UTC ISO that looks 4-hours-shifted from what the patient said.
   return 'STEP=created\n'
       'title: $title\n'
-      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}';
+      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
+      '[Reply: confirm the reminder is set, using the title and time verbatim '
+      'from above. The reminder fires from the system; the assistant only '
+      'acknowledges that it is scheduled.\n'
+      ' Shape: "That\'s set: <title> at <time>." OR "<title> — set for <time>."\n'
+      ' Examples (use the actual title and time, not these):\n'
+      '   title="water the plant", time="17:00" → "That\'s set: water the plant at 5pm."\n'
+      '   title="call Sarah", time="15:30" → "Call Sarah — set for 3:30pm."]';
 }
 
 /// Returns pending reminders whose title fuzzy-matches `title` and whose

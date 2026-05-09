@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -23,6 +24,30 @@ const compactEveryTurns = 8;
 /// tokens each = ~3000 tokens, well under the 4096 cache. A patient session
 /// long enough to overflow this is itself an exception; older turns drop.
 const slimHistoryCap = 60;
+
+/// Per-tool wall-clock budget. Pure-data tools (`make_note`, `lookup`,
+/// `today_summary`, `check_meds`, `tell_me_about`, `where_am_i`, `get_help`,
+/// `create_reminder`) are ObjectBox queries and pure dispatchers — sub-100ms
+/// in practice; 5 s is generous and bounds a misbehaving query.
+///
+/// `whos_with_me` is the outlier: it waits on a human (camera capture) plus
+/// runs the face embedder, so realistically takes 5–40 s. 90 s caps the
+/// "patient walked away with the camera open" failure mode without cancelling
+/// a slow-but-honest tap.
+const _toolDispatchTimeoutDefault = Duration(seconds: 5);
+const _toolDispatchTimeoutCamera = Duration(seconds: 90);
+
+Duration _timeoutFor(String toolName) =>
+    toolName == 'whos_with_me'
+        ? _toolDispatchTimeoutCamera
+        : _toolDispatchTimeoutDefault;
+
+/// Friendly fallback when the model returns no usable prose for a turn —
+/// hits the hop cap, drops only tool-call envelopes, or streams an empty
+/// reply. Phrased as a gentle re-prompt so the patient just tries again
+/// rather than seeing a blank assistant bubble.
+const _emptyReplyFallback =
+    "Let me think on that one — could you say it again?";
 
 /// On-device chat agent. Owns the function-calling loop against `GemmaService`.
 ///
@@ -65,6 +90,14 @@ class ChatAgent {
   /// Null in non-UI contexts (warm-up turn, tests) — dispatcher returns
   /// `STEP=unavailable` rather than crashing.
   Future<IdentificationOutcome> Function()? identifyFromCamera;
+
+  /// Test-only short-circuit map. When `toolOverrides[name]` exists, the
+  /// dispatcher returns that literal string instead of running the real tool.
+  /// Drives the macOS DDS harness in `scripts/macos_chat_harness.py` through
+  /// the agent's full pipeline (compact + timeout + validation) without
+  /// invoking camera/GPS/notification side effects. Always null in
+  /// production — set explicitly per-scenario.
+  Map<String, String>? toolOverrides;
 
   /// User messages + final assistant prose, in order — the slim history
   /// replayed on compact. Tool-call envelopes and tool responses are
@@ -118,7 +151,7 @@ class ChatAgent {
     _recordTurn(userText, text);
     _maybeScheduleCompact();
 
-    return text;
+    return text.isEmpty ? _emptyReplyFallback : text;
   }
 
   void _recordTurn(String userText, String assistantText) {
@@ -163,16 +196,31 @@ class ChatAgent {
 
       ModelResponse? next;
       for (final call in calls) {
-        final raw = await dispatchTool(
-          call.name,
-          Map<String, dynamic>.from(call.args),
-          store,
-          helpState: helpState,
-          caregiverPhone: caregiverPhone,
-          distanceFromHomeKm: distanceFromHomeKm,
-          currentLocation: currentLocation,
-          identifyFromCamera: identifyFromCamera,
-        );
+        String raw;
+        final override = toolOverrides?[call.name];
+        if (override != null) {
+          raw = override;
+        } else {
+          try {
+            raw = await dispatchTool(
+              call.name,
+              Map<String, dynamic>.from(call.args),
+              store,
+              helpState: helpState,
+              caregiverPhone: caregiverPhone,
+              distanceFromHomeKm: distanceFromHomeKm,
+              currentLocation: currentLocation,
+              identifyFromCamera: identifyFromCamera,
+            ).timeout(_timeoutFor(call.name));
+          } on TimeoutException {
+            debugPrint(
+              'chat_flow: tool ${call.name} timed out after '
+              '${_timeoutFor(call.name).inSeconds}s',
+            );
+            raw = "Tool '${call.name}' didn't finish in time. "
+                'Reply briefly and ask the patient to try again.';
+          }
+        }
         final sanitized = sanitizeToolResult(raw);
         next = await gemma.sendToolResponse(call.name, {'result': sanitized});
       }
@@ -225,6 +273,14 @@ final _gemma4ToolCallPattern = RegExp(
 /// Gemma 4's string-quote token. Both opens and closes a string literal —
 /// `<|"|>foo<|"|>` is the analogue of `"foo"`.
 const _gemma4StringQuote = '<|"|>';
+
+@visibleForTesting
+List<FunctionCallResponse> parseGemma4ToolCallsForTesting(String text) =>
+    _parseGemma4ToolCalls(text);
+
+@visibleForTesting
+Map<String, dynamic> gemma4ArgsToMapForTesting(String raw) =>
+    _gemma4ArgsToMap(raw);
 
 /// Parse every `<|tool_call>...<tool_call|>` occurrence in `text` into
 /// `FunctionCallResponse`s. Returns an empty list when no matches.

@@ -89,8 +89,12 @@ class Vm:
         return self.call("evaluate", params)
 
 
-def connect() -> Vm:
-    url = find_dds_ws()
+def connect(ws_url: str | None = None) -> Vm:
+    """Connect to a Dart VM Service via DDS WebSocket. With no `ws_url`, auto-
+    detects from the canonical `/tmp/zekra_macos_run.log` (single-instance
+    flutter run). Pass `ws_url` explicitly when running a Flutter pool with
+    multiple instances on different DDS ports."""
+    url = ws_url if ws_url else find_dds_ws()
     print(f"[harness] DDS WebSocket: {url}", flush=True)
     ws = websocket.create_connection(url, timeout=120)
     vm = Vm(ws=ws, iso_id="", lib_id="")
