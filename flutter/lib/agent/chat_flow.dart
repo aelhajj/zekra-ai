@@ -11,6 +11,19 @@ import 'validation.dart';
 /// Max consecutive function calls per patient turn.
 const maxHops = 3;
 
+/// Compact the KV cache every N completed patient turns. Each tool-using turn
+/// adds 4 messages to flutter_gemma's `_modelHistory` (user + tool-call
+/// envelope + tool response + assistant text), worth ~200-300 tokens of
+/// plumbing. Compacting every 8 turns keeps the recent window full-fidelity
+/// (tool calls visible to the model for follow-up coherence) while older
+/// turns get trimmed to user + final-assistant prose only.
+const compactEveryTurns = 8;
+
+/// Cap on slim history we replay. ~30 turns of user+assistant prose at ~50
+/// tokens each = ~3000 tokens, well under the 4096 cache. A patient session
+/// long enough to overflow this is itself an exception; older turns drop.
+const slimHistoryCap = 60;
+
 /// On-device chat agent. Owns the function-calling loop against `GemmaService`.
 ///
 /// One patient turn:
@@ -53,6 +66,20 @@ class ChatAgent {
   /// `STEP=unavailable` rather than crashing.
   Future<IdentificationOutcome> Function()? identifyFromCamera;
 
+  /// User messages + final assistant prose, in order — the slim history
+  /// replayed on compact. Tool-call envelopes and tool responses are
+  /// deliberately omitted (recent ones live in `gemma._chat._modelHistory`
+  /// for the next few turns; on compact, they're trimmed entirely).
+  final List<Message> _slimHistory = [];
+
+  /// Completed patient turns since session start. Drives the compact trigger.
+  int _turnCount = 0;
+
+  /// In-flight compact, if any. Awaited at the start of the next [send] so a
+  /// fast-typing patient doesn't race `addQueryChunk` against the recreate-
+  /// session path inside `clearHistory`. Null when no compact is pending.
+  Future<void>? _pendingCompact;
+
   ChatAgent({
     required this.store,
     required this.gemma,
@@ -67,13 +94,60 @@ class ChatAgent {
   /// so a returning patient gets the gentle help ramp again.
   void resetSession({String? caregiverPhone}) {
     helpState.reset();
+    _slimHistory.clear();
+    _turnCount = 0;
+    _pendingCompact = null;
     if (caregiverPhone != null) this.caregiverPhone = caregiverPhone;
   }
 
   Future<String> send(String userText) async {
+    // If a compact from the previous turn is still running, wait for it.
+    // clearHistory recreates the native session and replays messages via
+    // addQueryChunk; running that concurrently with our own addQueryChunk
+    // would corrupt session state.
+    final pending = _pendingCompact;
+    if (pending != null) {
+      await pending;
+      _pendingCompact = null;
+    }
+
     var response = await gemma.send(userText);
     response = await _resolveToolCalls(response);
-    return validateResponse(_textOf(response)).sanitizedText;
+    final text = validateResponse(_textOf(response)).sanitizedText;
+
+    _recordTurn(userText, text);
+    _maybeScheduleCompact();
+
+    return text;
+  }
+
+  void _recordTurn(String userText, String assistantText) {
+    // Skip half-turns: if the model didn't converge on prose (empty text),
+    // recording just the user message would put two user messages in a row
+    // on replay, breaking the gemma chat template. Skipping also means the
+    // failed turn doesn't count toward the compact interval — fine, we'd
+    // rather skew toward fewer compacts than malformed replays.
+    if (assistantText.isEmpty) return;
+    _slimHistory.add(Message.text(text: userText, isUser: true));
+    _slimHistory.add(Message(text: assistantText, isUser: false));
+    if (_slimHistory.length > slimHistoryCap) {
+      _slimHistory.removeRange(0, _slimHistory.length - slimHistoryCap);
+    }
+    _turnCount++;
+  }
+
+  /// Kick off a compact in the background if we just hit the interval.
+  /// Doesn't await: the response is already produced and returned to the
+  /// patient — the next [send] awaits the in-flight compact at its top.
+  void _maybeScheduleCompact() {
+    if (_turnCount == 0 || _turnCount % compactEveryTurns != 0) return;
+    final replay = List<Message>.from(_slimHistory);
+    _pendingCompact = gemma.compactHistory(replay).catchError((Object e) {
+      // A failed compact leaves the previous session intact (clearHistory
+      // either succeeds or throws before mutating state we depend on).
+      // Log + continue; the next interval will try again.
+      debugPrint('chat_flow: compact failed (continuing): $e');
+    });
   }
 
   /// Drain any FunctionCallResponse / ParallelFunctionCallResponse by

@@ -91,6 +91,12 @@ class GemmaService {
       tools: tools,
       supportsFunctionCalls: tools.isNotEmpty,
       toolChoice: ToolChoice.auto,
+      // tokenBuffer reserves headroom for the response. Default 2000 is
+      // wasteful — Zekra replies are typically 30-100 tokens, never close
+      // to 2000. Lowering frees ~1000 tokens for conversation history
+      // before flutter_gemma's internal trim fires (`_currentTokens >=
+      // maxTokens - tokenBuffer`).
+      tokenBuffer: 1024,
     );
     debugPrint('GemmaService: session started (${tools.length} tools)');
   }
@@ -99,10 +105,46 @@ class GemmaService {
   ///
   /// Returns a `TextResponse` for prose, or `FunctionCallResponse` /
   /// `ParallelFunctionCallResponse` when the model wants to invoke a tool.
+  ///
+  /// **Uses the async path** — `chat.generateChatResponseAsync` is the only
+  /// flutter_gemma entry point that updates `_currentTokens` and fires
+  /// `_recreateSessionWithReducedChunks` when the cache fills. The sync
+  /// `generateChatResponse` skips both, which silently overflows the native
+  /// KV cache around turn 8 of a tool-using conversation and produces
+  /// garbage tokens (`**`, `Catal`, `RAFT`, etc — see v7 LL2 collapse in
+  /// docs/macos-agent-behavior-2026-05-08.md).
   Future<ModelResponse> send(String userText) async {
     final chat = _requireChat();
     await chat.addQueryChunk(Message.text(text: userText, isUser: true));
-    return chat.generateChatResponse();
+    return _drainAsync(chat.generateChatResponseAsync());
+  }
+
+  /// Collapse flutter_gemma's async stream into a single ModelResponse
+  /// matching what the sync API used to return. Text tokens concatenate;
+  /// FunctionCallResponses are surfaced as-is (single) or wrapped in
+  /// `ParallelFunctionCallResponse` (multiple).
+  ///
+  /// flutter_gemma's parser doesn't recognize Gemma 4's
+  /// `<|tool_call>...<tool_call|>` wire format, so for our model the stream
+  /// is always pure TextResponse tokens — `chat_flow.dart`'s
+  /// `_parseGemma4ToolCalls` then catches the envelope in the assembled
+  /// text. The function-call branches here are kept for portability if we
+  /// ever switch to a JSON-tool-call model.
+  Future<ModelResponse> _drainAsync(Stream<ModelResponse> stream) async {
+    final text = StringBuffer();
+    final calls = <FunctionCallResponse>[];
+    await for (final r in stream) {
+      if (r is TextResponse) {
+        text.write(r.token);
+      } else if (r is FunctionCallResponse) {
+        calls.add(r);
+      } else if (r is ParallelFunctionCallResponse) {
+        calls.addAll(r.calls);
+      }
+    }
+    if (calls.length == 1) return calls.first;
+    if (calls.length > 1) return ParallelFunctionCallResponse(calls: calls);
+    return TextResponse(text.toString());
   }
 
   /// Send a tool result back to the model and generate its follow-up.
@@ -114,7 +156,22 @@ class GemmaService {
     await chat.addQueryChunk(
       Message.toolResponse(toolName: toolName, response: result),
     );
-    return chat.generateChatResponse();
+    return _drainAsync(chat.generateChatResponseAsync());
+  }
+
+  /// Replace the chat's history with [replayHistory] and recreate the
+  /// underlying native session. Used by `ChatAgent` for periodic compaction:
+  /// drop tool-call envelopes + tool responses from older turns to keep the
+  /// KV cache narrow and prevent stale-tool-result contamination across
+  /// non-adjacent turns (LL2_t13 "Layla was your first baby" class).
+  ///
+  /// flutter_gemma's `clearHistory` resets `_toolsInstructionSent`, so the
+  /// tools prompt re-injects on the next real user turn. That's correct: the
+  /// new session has no tool prompt yet, and we want the slim catalog there.
+  Future<void> compactHistory(List<Message> replayHistory) async {
+    final chat = _requireChat();
+    await chat.clearHistory(replayHistory: replayHistory);
+    debugPrint('GemmaService: compacted (${replayHistory.length} replayed)');
   }
 
   /// Close the current chat. Callers can then `startSession()` again.

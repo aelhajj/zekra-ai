@@ -12,7 +12,19 @@ class PersonEntity {
   String uid;
 
   String name;
+
+  /// Legacy free-text relationship label used by the caregiver-side picker and
+  /// the older identify / face-search call sites. Kept while the migration to
+  /// canonical [RelationshipEntity] edges + [RelationRole] is in flight; new
+  /// code should prefer the graph helpers in `ZekraStore` over this field.
   String relationship;
+
+  /// True for the singleton SELF row (the patient themselves). One per install,
+  /// created at onboarding and kept in sync with [PatientProfileEntity]. Face
+  /// search and `tell_me_about` filter `isSelf == true` out so the patient
+  /// never matches herself and the agent never narrates her back to herself.
+  bool isSelf;
+
   String? dateOfBirth;
   String? description;
   String? notes;
@@ -29,7 +41,8 @@ class PersonEntity {
   PersonEntity({
     required this.uid,
     required this.name,
-    required this.relationship,
+    this.relationship = '',
+    this.isSelf = false,
     this.dateOfBirth,
     this.description,
     this.notes,

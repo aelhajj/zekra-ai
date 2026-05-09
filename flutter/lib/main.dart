@@ -1,6 +1,12 @@
+import 'dart:convert'; // ignore: unused_import — exposed for DDS test harness
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+// Re-exposed for scripts/macos_chat_harness.py — the harness needs `Message`
+// in main.dart's library scope to construct the replay list for
+// `gemmaService.compactHistory`. Production code goes through ChatAgent,
+// which imports flutter_gemma directly.
+import 'package:flutter_gemma/flutter_gemma.dart' show Message; // ignore: unused_import
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:path_provider/path_provider.dart';
@@ -10,8 +16,14 @@ import 'package:timezone/timezone.dart' as tz;
 import 'agent/prompts.dart';
 import 'agent/tools.dart';
 import 'auth/app_mode.dart';
+// Both of these imports exist to expose symbols (seedDemoFamily, MedLogEntity,
+// EventEntity, ...) to the macOS DDS test harness in
+// scripts/macos_chat_harness.py via the package:zekra/main.dart library scope.
+// Production code in main.dart doesn't reference them directly.
+import 'data/demo_seed.dart'; // ignore: unused_import
 import 'data/patient_profile_repository.dart';
 import 'data/zekra_store.dart';
+import 'models/entities.dart'; // ignore: unused_import
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
 import 'services/notification_service.dart';
@@ -28,6 +40,13 @@ import 'vision/face_embedder.dart';
 late final Store objectboxStore;
 final gemmaService = GemmaService();
 final faceEmbedder = FaceEmbedder();
+
+/// Test-only `HelpProtocolState` reachable from the macOS DDS harness in
+/// `scripts/macos_chat_harness.py`. Production `ChatAgent` owns its own
+/// state; this exists so the harness can validate the 3-step ramp without
+/// instantiating a `ChatAgent` from outside the chat tab. Reset between
+/// scenarios via `testHelpState.reset()`.
+final HelpProtocolState testHelpState = HelpProtocolState();
 
 /// App documents directory path, set in main().
 late final String appDocumentsPath;

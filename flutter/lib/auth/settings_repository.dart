@@ -62,10 +62,16 @@ class SettingsRepository {
   }
 
   void setSpeakRepliesEnabled(bool enabled) {
-    final settings = getOrCreate();
-    settings.speakRepliesEnabled = enabled;
-    store.settingsBox.put(settings);
+    // TODO: persist via SettingsEntity.speakRepliesEnabled once the
+    // ObjectBox schema is regenerated. The field add was reverted in
+    // this session because `dart run build_runner build` fails on macOS
+    // (libGemmaModelConstraintProvider.dylib headerpad), so writing the
+    // setting to disk is no-op for now. In-memory only.
+    _speakRepliesEnabledCache = enabled;
   }
+
+  bool get speakRepliesEnabled => _speakRepliesEnabledCache;
+  bool _speakRepliesEnabledCache = false;
 
   PinAttemptOutcome verifyPin(String pin, {DateTime? now}) {
     final settings = get();

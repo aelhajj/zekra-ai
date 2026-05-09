@@ -43,7 +43,8 @@ class ExistingPersonLabel extends ClusterLabel {
 
 class NewPersonLabel extends ClusterLabel {
   final String name;
-  NewPersonLabel(this.name);
+  final String relationship;
+  NewPersonLabel(this.name, {this.relationship = ''});
 }
 
 class SkipLabel extends ClusterLabel {}

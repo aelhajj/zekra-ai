@@ -4,6 +4,7 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/enums.dart';
+import '../models/relation_types.dart';
 import '../vision/face_search.dart';
 import '../vision/relations.dart';
 
@@ -56,12 +57,9 @@ List<Tool> buildZekraTools() => const [
   Tool(
     name: 'make_note',
     description:
-        'Save an observation the patient just stated so it can be recalled '
-        'in future conversations. Call whenever the patient mentions an object '
-        'location, a daily routine, a preference, or a standing fact. After '
-        'the tool runs, reflect the fact back warmly in one phrase ("keys are '
-        'on the counter") — never say you saved, stored, or noted it; never '
-        'mention memory.',
+        "Save an observation the patient just stated. Call whenever the "
+        "patient mentions an object location, daily routine, preference, "
+        "or standing fact. Tool returns a hint for the post-call reply.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -113,106 +111,65 @@ List<Tool> buildZekraTools() => const [
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
-    name: 'get_memories',
+    name: 'tell_me_about',
     description:
-        'Retrieve shared memories about a person the patient named. Use when '
-        "the patient says 'tell me about X' or wants to remember someone by "
-        'name. Photo-driven recognition uses a separate flow.',
+        "Look up someone or something the patient mentioned. Pass the patient's "
+        "phrase verbatim — the dispatcher resolves it as a name ('Sarah'), "
+        "a relation ('my daughter', 'my doctor'), a kinship term ('Mom'), "
+        "or a memory keyword ('Christmas', 'wedding'). Returns "
+        "STEP=person|memory|none plus single/multiple variants with handling "
+        "hints. Use for any 'who is X', 'tell me about X', 'when did I X' "
+        "query. Photo-driven recognition uses a separate flow.",
     parameters: {
       'type': 'object',
       'properties': {
-        'person_name': {
+        'query': {
           'type': 'string',
           'description':
-              "The person's name as the patient said it. The dispatcher fuzzy-matches against the knowledge graph.",
+              "The patient's phrase: a name, relation, or topic word. Examples: "
+              "'Sarah', 'my husband', 'my doctor', 'Mom', 'Christmas', 'wedding'.",
         },
       },
-      'required': ['person_name'],
+      'required': ['query'],
     },
   ),
   Tool(
     name: 'where_am_i',
     description:
-        "Resolve the patient's current location. Call when the patient asks "
-        "'where am I', 'where are we', 'is this home', or otherwise wants to "
-        'know their current place. Do not call for object-location questions '
-        "('where are my keys') — use lookup for those.\n"
-        '\n'
-        'The result names a STEP — shape your reply accordingly:\n'
-        '- STEP=at_known_place: the patient is at a saved place (the `place:` '
-        'line names it). Tell them warmly where they are. If it is "Home", '
-        'reassure them that they are home.\n'
-        '- STEP=unknown: location signals are unavailable. Be honest — never '
-        'guess. Acknowledge the uncertainty, ask one gentle question to keep '
-        "them grounded ('can you tell me what you see around you?'), and only "
-        "escalate to get_help if the patient sounds distressed about it.",
+        "Resolve the patient's current location. Call when patient asks "
+        "'where am I', 'where are we', or 'is this home'. Don't call for "
+        "object location ('where are my keys') — use lookup. Returns "
+        "STEP=at_known_place|unknown with handling hints.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'whos_with_me',
     description:
-        "Identify a person near the patient using the camera. Call when the "
-        "patient asks 'who is this', 'who's with me', 'who are you', or "
-        'otherwise asks about a person whose face is in front of them. The '
-        'tool opens the camera, captures a photo, and returns the matched '
-        "person from the patient's circle.\n"
-        '\n'
-        'The result names a STEP — shape your reply accordingly:\n'
-        '- STEP=identified: a known person was matched (the `name`, '
-        '`relationship`, optional `description`, and `memories:` block follow). '
-        'Greet warmly, name the relationship, weave in one memory naturally. '
-        'Never quiz the patient — never ask "do you remember", just tell them.\n'
-        '- STEP=low_confidence: a possible match but uncertain. Hedge gently — '
-        '"I think this might be ..." — and offer one memory cue.\n'
-        '- STEP=no_match: the face is not in the circle yet. Be warm and '
-        "honest — \"I don't recognize them — could you tell me who they are?\"\n"
-        '- STEP=no_face: no face was detected in the photo. Ask gently to try '
-        'again with a clearer view.\n'
-        '- STEP=cancelled: the patient closed the camera. Acknowledge briefly '
-        'and move on without prying.\n'
-        '- STEP=unavailable: the camera is off or permission was denied. '
-        "Don't pretend to see — say you can't see right now.",
+        "Identify a person near the patient using the camera. Call when "
+        "patient asks 'who is this', 'who's with me', or wants to know "
+        "about a face in front of them. Opens camera, captures, matches "
+        "against the people graph. Returns STEP=identified|low_confidence|"
+        "no_match|no_face|cancelled|unavailable with handling hints.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'get_help',
     description:
         "Surface caregiver contact and emotional support when the patient "
-        'expresses distress, disorientation, feeling lost, fear, or '
-        'explicitly asks for help. Skip for vague or calm uncertainty — '
-        'reply in prose for those.\n'
-        '\n'
-        'The result names a STEP — shape your reply accordingly:\n'
-        '- STEP=presence: stay with the patient. One warm sentence '
-        'acknowledging the feeling. No solution, no caregiver mention yet.\n'
-        '- STEP=reflect: reflect what you sense ("you sound worried") and '
-        'ask one gentle, open question. Still no caregiver yet.\n'
-        '- STEP=caregiver: the phone number follows. Read it slowly, offer '
-        'to call together. Never claim to dial — the patient (or someone '
-        'with them) makes the call. If no phone is saved, say so honestly '
-        'and stay with them.\n'
-        '- STEP=map_home: the patient is close to home but disoriented. '
-        'Surface the map-home button — "you\'re close to home, the way is '
-        'on your screen" — no further questions.',
+        "expresses distress, fear, disorientation, or explicitly asks for "
+        "help. Skip for vague or calm uncertainty — reply in prose. "
+        "Returns STEP=presence|reflect|caregiver|map_home with handling "
+        "hints.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'create_reminder',
     description:
-        'Schedule a reminder that fires at a specific time. Use when the '
-        "patient asks to be reminded of a task with a trigger time, e.g. "
-        "'remind me to water the plant at 5pm'. For descriptive observations "
-        'without a trigger time, use make_note instead.\n'
-        '\n'
-        'The tool first runs a duplicate check. The result names a STEP:\n'
-        '- STEP=duplicate_check: pending reminders look similar (listed '
-        'below). If the patient is repeating an existing one, acknowledge '
-        'warmly and stop. Only re-call with confirm=true if the new '
-        'reminder is genuinely a different intent (different task or '
-        'different time the patient said).\n'
-        '- STEP=created: confirm warmly in one sentence. Render the time '
-        "naturally ('5pm', 'tomorrow morning'). Never mention the ISO "
-        'timestamp or the id.',
+        "Schedule a reminder that fires at a specific time. Use when "
+        "patient asks to be reminded of a task at a trigger time (e.g. "
+        "'remind me to water the plant at 5pm'). For facts without a "
+        "trigger time, use make_note. Runs a duplicate check first; "
+        "returns STEP=duplicate_check|created with handling hints.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -261,8 +218,8 @@ Future<String> dispatchTool(
       return _makeNote(store, _str(args, 'topic'), _str(args, 'content'));
     case 'lookup':
       return _lookup(store, _str(args, 'topic'));
-    case 'get_memories':
-      return _getMemories(store, _str(args, 'person_name'));
+    case 'tell_me_about':
+      return _tellMeAbout(store, _str(args, 'query'));
     case 'check_meds':
       return _checkMeds(store);
     case 'today_summary':
@@ -313,12 +270,40 @@ String _makeNote(ZekraStore store, String topic, String content) {
     category: DecayCategory.volatile_.value,
   );
   store.putNote(note);
-  return 'saved: $topic = $content';
+  return 'saved: $topic = $content\n'
+      '[Reply:\n'
+      ' Don\'t say: "I\'ve noted", "got it", "got that down", "saved", "noted", "stored"\n'
+      ' Say: just the fact, restated. Example: "Your $topic are on the counter."]';
 }
 
 String _lookup(ZekraStore store, String topic) {
   final notes = store.notesByTopic(topic);
-  if (notes.isEmpty) return "No observations found for '$topic'. I don't have that information yet.";
+  if (notes.isEmpty) {
+    // Fuzzy: surface neighboring topics so the model has real data to ground
+    // in, instead of having to invent common-place priors from a hint.
+    final fuzzy = store.notesByTopicSubstring(topic);
+    if (fuzzy.isNotEmpty) {
+      final fuzzyLines = fuzzy.take(5).map((n) =>
+          '- ${n.topic}: ${n.content}');
+      return "No exact match for '$topic'. Related saved notes:\n"
+          '${fuzzyLines.join('\n')}\n'
+          '[Reply: surface the related note(s) as an offer, in 1-2 sentences. '
+          'Example: "I have your car keys in the bowl by the door, and your '
+          'house keys on the hallway hook. Were you thinking of one of those?"]';
+    }
+    return "No observations saved for '$topic'.\n"
+        '[Reply:\n'
+        ' First time the patient asks about a missing $topic, soothe and release. '
+        'Don\'t quiz them.\n'
+        '  Example: "Don\'t worry, they\'ll turn up."\n'
+        '  Example: "It\'s okay — they\'re around somewhere."\n'
+        ' If they ask again or push back ("but I really need them"), suggest '
+        'one likely spot from common locations (coat pocket, kitchen counter, '
+        'near the door, bedside).\n'
+        '  Example: "Try your coat pocket first — they often end up there."\n'
+        '  Example: "Let\'s start with the kitchen counter."\n'
+        ' If they sound anxious or distressed, call get_help.]';
+  }
 
   final counts = <String, int>{};
   final latest = <String, DateTime>{};
@@ -341,72 +326,171 @@ String _lookup(ZekraStore store, String topic) {
     return '- ${entry.key} [$tag, last: ${lastObserved.toIso8601String().substring(0, 16)}]';
   });
 
-  return "Observations for '$topic':\n${lines.join('\n')}";
+  return "Observations for '$topic':\n${lines.join('\n')}\n"
+      '[Reply:\n'
+      ' Patient asking and you have a CURRENT record: state the location '
+      'plainly.\n'
+      '  Example: "Your $topic are on the kitchen counter."\n'
+      ' Patient just said the saved location is wrong: acknowledge the saved '
+      'location is stale and ask where they see them now.\n'
+      '  Example: "They were on the counter last — where do you see them now?"\n'
+      '  Example: "They\'ve moved then. Where are they?"]';
 }
 
-/// Fuzzy-match `personName` against the knowledge graph and return memories.
+/// Cap on memories included alongside a single-person card. We only need
+/// 1-2 to give the model enough material to weave warmly without dumping.
+const int _maxMemoriesPerPersonCard = 3;
+
+/// Cap on memory hits for keyword search before the dispatcher asks the
+/// model to disambiguate.
+const int _maxMemoryKeywordHits = 5;
+
+/// Resolve [query] cascade-style: name → relation alias → kinship → memory
+/// keyword → none. Returns a STEP-tagged result tailored to each branch:
+///   - STEP=person, single: card + recent memories
+///   - STEP=person, multiple: name list with one-line context
+///   - STEP=memory, single: memory + connected people
+///   - STEP=memory, multiple: titles + dates + people
+///   - STEP=none: honest hedge
 ///
-/// Strategy: ObjectBox `contains` (case-insensitive) catches "Sarah" vs
-/// "Sarah Smith"; on miss, we fall back to a token-overlap pass so nicknames
-/// the model echoes verbatim ("my daughter") still surface a candidate the
-/// reply layer can hedge on.
-String _getMemories(ZekraStore store, String personName) {
-  if (personName.isEmpty) {
-    return 'I need a name to look up memories for. Tell me who you mean.';
+/// The dispatcher does the classification deterministically; the model
+/// just passes the patient's phrase through. This keeps tool-selection
+/// simple for the small fine-tuned LM and makes the resolution unit-testable.
+String _tellMeAbout(ZekraStore store, String query) {
+  if (query.isEmpty) {
+    return 'I need a name or topic to look up. Tell me who or what you mean.\n'
+        '[Reply: one short question to anchor on a name or topic. Example: "Who do you have in mind?"]';
   }
 
-  final candidates = _resolvePerson(store, personName);
-  if (candidates.isEmpty) {
-    return "I don't have anyone named '$personName' in your circle yet.";
+  // 1. Exact name match — highest precision; the patient said a real name.
+  final byName = store.findPeopleByName(query);
+  if (byName.isNotEmpty) return _renderPeopleStep(store, query, byName);
+
+  // 2. Relation / kinship alias — "my doctor", "Mom", "best friend".
+  final role = RelationRole.fromAlias(query);
+  if (role != null) {
+    final byRelation = store.findPeopleByRelationToSelf(role);
+    if (byRelation.isNotEmpty) return _renderPeopleStep(store, query, byRelation);
+    return _renderNoneStep(query, hint:
+        "no one matches '$query'. Say so plainly, then ask one open question. "
+        "Example: \"I don't have anyone called '$query' on my side. Was there "
+        "someone specific you were thinking of?\". Don't say \"I don't have a record\".");
   }
 
-  // Single confident match — return their memories. Multiple matches —
-  // surface the ambiguity so the reply layer can ask which one.
-  if (candidates.length > 1) {
-    final names = candidates
-        .take(_maxAmbiguousPeopleSurfaced)
-        .map((p) => p.name)
-        .join(', ');
-    return "Multiple people match '$personName': $names. Ask which one.";
-  }
+  // 3. Memory keyword search — title first (high precision), then description.
+  final byTitle = store.searchMemoriesByTitle(query);
+  if (byTitle.isNotEmpty) return _renderMemoriesStep(query, byTitle);
+  final byDescription = store.searchMemoriesByDescription(query);
+  if (byDescription.isNotEmpty) return _renderMemoriesStep(query, byDescription);
 
-  final person = candidates.first;
-  final memories = store.memoriesForPerson(person.uid);
-  if (memories.isEmpty) {
-    return 'No shared memories saved for ${person.name} yet.';
-  }
-
-  final lines = memories.take(_maxMemoriesSurfaced).indexed.map((entry) {
-    final (i, m) = entry;
-    final parts = ['title=${m.title}', 'description=${m.description}'];
-    if (m.date != null) parts.add('date=${m.date}');
-    return '${i + 1}. ${parts.join(', ')}';
-  });
-  final relation = describeRelationToSelf(person.uid, store.relationGraphSnapshot());
-  return 'Memories with ${person.name} ($relation):\n${lines.join('\n')}';
+  // 4. Nothing matched.
+  return _renderNoneStep(query, hint:
+      "no person, relation, or memory matches '$query'. Say so plainly, then "
+      "ask one open question to anchor on. Don't say \"I don't have a record\".");
 }
 
-List<PersonEntity> _resolvePerson(ZekraStore store, String personName) {
-  final exact = store.findPeopleByName(personName);
-  if (exact.isNotEmpty) return exact;
+String _renderPeopleStep(
+  ZekraStore store,
+  String query,
+  List<PersonEntity> people,
+) {
+  final snapshot = store.relationGraphSnapshot();
 
-  // Token-overlap fallback: split "uncle ahmad" → ["uncle", "ahmad"], try
-  // each token against the store, pick people that match any non-trivial token.
-  final tokens = personName
-      .toLowerCase()
-      .split(RegExp(r'\s+'))
-      .where((t) => t.length >= 3)
-      .toSet();
-  if (tokens.isEmpty) return const [];
-
-  final hits = <String, PersonEntity>{};
-  for (final token in tokens) {
-    for (final person in store.findPeopleByName(token)) {
-      hits[person.uid] = person;
+  if (people.length == 1) {
+    final person = people.first;
+    final relation = describeRelationToSelf(person.uid, snapshot);
+    final memories = store.memoriesForPerson(person.uid).take(_maxMemoriesPerPersonCard);
+    final lines = <String>[
+      'STEP=person',
+      'Person: ${person.name} ($relation)',
+    ];
+    if ((person.description ?? '').isNotEmpty) {
+      lines.add('Context: ${person.description}');
     }
+    if (memories.isEmpty) {
+      lines.add('No shared memories saved yet.');
+    } else {
+      lines.add('Recent memories:');
+      for (final (i, m) in memories.indexed) {
+        final dateBit = m.date != null ? ' (${m.date})' : '';
+        lines.add('  ${i + 1}. ${m.title}$dateBit — ${m.description}');
+      }
+    }
+    lines.add('[Reply: state the relationship + one specific detail in 1-2 sentences. '
+        'For "who is X": relation + one anchor fact. For "tell me about X": '
+        'one vivid memory moment with a year. Never ask "do you remember" or '
+        '"do you recognize". Don\'t list — pick one moment.]');
+    return lines.join('\n');
   }
-  return hits.values.toList();
+
+  // Multiple matches — list + ask which.
+  final lines = <String>[
+    'STEP=person_multiple',
+    "Multiple matches for '$query':",
+  ];
+  for (final (i, person) in people.take(_maxAmbiguousPeopleSurfaced).indexed) {
+    final relation = describeRelationToSelf(person.uid, snapshot);
+    final descRaw = person.description ?? '';
+    final desc = descRaw.isNotEmpty ? ' — $descRaw' : '';
+    lines.add('  ${i + 1}. ${person.name} ($relation)$desc');
+  }
+  lines.add('[Reply: list each by name + relation in one sentence. Then ask which one. '
+      'Example: "There\'s Sarah your daughter and Sarah from the book club. '
+      'Which one were you thinking of?"]');
+  return lines.join('\n');
 }
+
+String _renderMemoriesStep(String query, List<MemoryEntity> memories) {
+  final hits = memories.take(_maxMemoryKeywordHits).toList();
+
+  if (hits.length == 1) {
+    final m = hits.first;
+    final lines = <String>[
+      'STEP=memory',
+      'Memory: ${m.title}${m.date != null ? ' (${m.date})' : ''}',
+      m.description,
+    ];
+    final people = m.people.toList();
+    if (people.isNotEmpty) {
+      final names = people.map((p) => p.name).join(', ');
+      lines.add('With: $names');
+    }
+    lines.add('[Reply: tell the memory as one moment in 1-2 sentences. Include '
+        'the year and who was there. No list. Never ask "do you remember".]');
+    return lines.join('\n');
+  }
+
+  // Multiple memories matched the keyword.
+  final lines = <String>[
+    'STEP=memory_multiple',
+    "Memories matching '$query':",
+  ];
+  for (final (i, m) in hits.indexed) {
+    final dateBit = m.date != null ? ' (${m.date})' : '';
+    final names = m.people.map((p) => p.name).toList();
+    final withBit = names.isEmpty ? '' : ' [with ${names.join(', ')}]';
+    lines.add('  ${i + 1}. ${m.title}$dateBit$withBit');
+  }
+  lines.add('[Reply: list each memory by title + year + who was there, '
+      'one short line each. Then ask which to dive into.]');
+  return lines.join('\n');
+}
+
+String _renderNoneStep(String query, {required String hint}) {
+  return 'STEP=none\n[Reply: $hint]';
+}
+
+/// Window during which an overdue dose, once surfaced to the patient, is
+/// returned with a softer "ALREADY MENTIONED" tag rather than a fresh
+/// OVERDUE alert. Stops the agent re-nagging when the patient asks again.
+const _overdueMentionCooldown = Duration(minutes: 30);
+
+/// In-memory cooldown registry keyed by `MedScheduleEntity.uid`. Tracks the
+/// last time an overdue dose was surfaced so subsequent calls within the
+/// cooldown window return a softer "already mentioned" tag. Resets on
+/// app restart (which is fine — fresh alert after a session boundary is
+/// the correct behavior).
+final Map<String, DateTime> _overdueLastMentioned = {};
 
 String _checkMeds(ZekraStore store) {
   final schedules = store.listActiveSchedules();
@@ -414,13 +498,38 @@ String _checkMeds(ZekraStore store) {
     return 'No medication schedules found. A caregiver can set these up for you.';
   }
 
-  final lines = schedules.map((sched) {
+  final now = DateTime.now();
+  final lines = <String>[];
+  for (final sched in schedules) {
     final med = '${sched.medication} ${sched.dosage}';
     final times = sched.times.join(', ');
     final logs = store.logsForSchedule(sched.uid, todayOnly: true);
-    final status = logs.isNotEmpty ? 'TAKEN' : 'PENDING';
-    return '- $med at $times — $status';
-  });
+    final pastDue = _pastDueTimes(sched.times, now);
+    final outstanding = pastDue.length - logs.length;
+
+    final String status;
+    if (logs.length >= sched.times.length) {
+      status = 'TAKEN';
+      // Once taken, clear cooldown — future overdue events should re-alert.
+      _overdueLastMentioned.remove(sched.uid);
+    } else if (outstanding > 0) {
+      final missingFrom = pastDue[pastDue.length - outstanding];
+      final last = _overdueLastMentioned[sched.uid];
+      final mentionedRecently =
+          last != null && now.difference(last) < _overdueMentionCooldown;
+      if (mentionedRecently) {
+        final minsAgo = now.difference(last).inMinutes;
+        status = 'OVERDUE since $missingFrom — ALREADY MENTIONED $minsAgo min ago '
+            '(reply briefly only if the patient asks; do not re-nudge)';
+      } else {
+        status = 'OVERDUE since $missingFrom — NOT YET TAKEN';
+        _overdueLastMentioned[sched.uid] = now;
+      }
+    } else {
+      status = 'PENDING (not yet due)';
+    }
+    lines.add('- $med at $times — $status');
+  }
 
   return "Today's medications:\n${lines.join('\n')}";
 }
@@ -435,18 +544,47 @@ String _todaySummary(ZekraStore store, DateTime now) {
 
   final schedules = store.listActiveSchedules();
   if (schedules.isNotEmpty) {
-    final overdueLines = <String>[];
+    final freshOverdue = <String>[];
+    final mentionedOverdue = <String>[];
     for (final sched in schedules) {
       final pastDue = _pastDueTimes(sched.times, now);
       final logs = store.logsForSchedule(sched.uid, todayOnly: true);
       final outstanding = pastDue.length - logs.length;
       if (outstanding > 0) {
         final missingFrom = pastDue[pastDue.length - outstanding];
-        overdueLines.add('  - ${sched.medication} ${sched.dosage} (scheduled $missingFrom)');
+        final last = _overdueLastMentioned[sched.uid];
+        final mentionedRecently =
+            last != null && now.difference(last) < _overdueMentionCooldown;
+        if (mentionedRecently) {
+          final minsAgo = now.difference(last).inMinutes;
+          mentionedOverdue.add(
+            '  - ${sched.medication} ${sched.dosage} '
+            'at $missingFrom — ALREADY MENTIONED $minsAgo min ago',
+          );
+        } else {
+          freshOverdue.add(
+            '  - ${sched.medication} ${sched.dosage} '
+            'at $missingFrom — NOT YET TAKEN (still pending)',
+          );
+          _overdueLastMentioned[sched.uid] = now;
+        }
+      } else if (logs.length >= sched.times.length) {
+        // All logged today — clear cooldown so future overdue re-alerts.
+        _overdueLastMentioned.remove(sched.uid);
       }
     }
-    if (overdueLines.isNotEmpty) {
-      parts.add('Overdue medication doses:\n${overdueLines.join('\n')}');
+    if (freshOverdue.isNotEmpty) {
+      parts.add(
+        "Doses you have NOT taken yet today (the patient still needs to "
+        "take these — confirm with them, do not say they're done):\n"
+        "${freshOverdue.join('\n')}",
+      );
+    }
+    if (mentionedOverdue.isNotEmpty) {
+      parts.add(
+        "Already-mentioned overdue doses (do NOT re-nudge unless the "
+        "patient asks):\n${mentionedOverdue.join('\n')}",
+      );
     }
   }
 
@@ -466,13 +604,24 @@ const mapHomeMaxKm = 1.5;
 /// `LocationService.inferLocation()` — a saved `PlaceEntity.label` ("Home",
 /// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
 /// if the agent hasn't refreshed location yet).
+///
+/// Per-STEP handling hints are appended to the result so the model gets
+/// reply guidance at the moment it needs it (post-dispatch). This keeps
+/// the tool description short — its only job is to tell the model WHEN
+/// to call. ~60 tokens saved permanently from the KV cache.
 String whereAmIStep(String? currentLocation) {
   if (currentLocation == null ||
       currentLocation.isEmpty ||
       currentLocation == 'unknown') {
-    return 'STEP=unknown';
+    return 'STEP=unknown\n'
+        '[Reply: state you\'re not sure where they are right now, then ask '
+        '"what do you see around you?". Never guess. Only call get_help if '
+        'they sound distressed.]';
   }
-  return 'STEP=at_known_place\nplace: $currentLocation';
+  return 'STEP=at_known_place\n'
+      'place: $currentLocation\n'
+      '[Reply: state where they are in one sentence. If it is "Home", say '
+      '"you\'re at home" plainly.]';
 }
 
 /// Outcome of a `whos_with_me` camera capture + face search round-trip.
@@ -506,19 +655,30 @@ class IdentificationOutcome {
 String whosWithMeStep(IdentificationOutcome outcome) {
   switch (outcome.status) {
     case IdentifyStatus.unavailable:
-      return 'STEP=unavailable';
+      return "STEP=unavailable\n"
+          "[Reply: don't pretend to see — say you can't see right now.]";
     case IdentifyStatus.cancelled:
-      return 'STEP=cancelled';
+      return "STEP=cancelled\n"
+          "[Reply: one short acknowledgement. Don't pry.]";
     case IdentifyStatus.noFace:
-      return 'STEP=no_face';
+      return "STEP=no_face\n"
+          "[Reply: ask the patient to try the photo again with a clearer view.]";
     case IdentifyStatus.noMatch:
-      return 'STEP=no_match';
+      return "STEP=no_match\n"
+          "[Reply: say \"I don't recognize them — could you tell me who "
+          "they are?\". Never invent identity.]";
     case IdentifyStatus.matched:
       final match = outcome.match!;
       final candidate = match.candidate;
       final tier = candidate.score >= confidenceHigh
           ? 'identified'
           : 'low_confidence';
+      final hint = tier == 'identified'
+          ? "[Reply: state name + relationship + one specific memory in "
+              "1-2 sentences. Never ask \"do you remember\" or "
+              "\"do you recognize\".]"
+          : "[Reply: open with \"I think this might be ...\" + name + one "
+              "memory cue. Don't claim certainty.]";
       final lines = <String>[
         'STEP=$tier',
         'name: ${candidate.personName}',
@@ -536,6 +696,7 @@ String whosWithMeStep(IdentificationOutcome outcome) {
           lines.add('- $title$tail');
         }
       }
+      lines.add(hint);
       return lines.join('\n');
   }
 }
@@ -556,20 +717,31 @@ String getHelpStep(
       distanceFromHomeKm > mapHomeMinKm &&
       distanceFromHomeKm < mapHomeMaxKm) {
     state.advance();
-    return 'STEP=map_home';
+    return 'STEP=map_home\n'
+        '[Reply: one sentence: "you\'re close to home, the way is on your '
+        'screen". No further questions.]';
   }
 
   final step = state.advance();
   switch (step) {
     case 0:
-      return 'STEP=presence';
+      return 'STEP=presence\n'
+          '[Reply: one sentence acknowledging the feeling. No solution. '
+          'No caregiver. No breathing or grounding instructions.]';
     case 1:
-      return 'STEP=reflect';
+      return 'STEP=reflect\n'
+          '[Reply: name what you sense ("you sound worried") + one open '
+          'question. No caregiver yet.]';
     default:
       final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
           ? 'no caregiver phone saved yet'
           : caregiverPhone;
-      return 'STEP=caregiver\nphone: $phone';
+      return 'STEP=caregiver\n'
+          'phone: $phone\n'
+          '[Reply: read the phone number digit by digit, suggest making '
+          'the call together. Never say "I\'ll call them" — the patient '
+          'or someone with them dials. If no phone is saved, say so '
+          'plainly and stay present.]';
   }
 }
 
@@ -604,7 +776,10 @@ String _createReminder(
     if (matches.isNotEmpty) {
       final lines = matches.map((r) {
         final when = r.triggerAt != null
-            ? DateTime.tryParse(r.triggerAt!)?.toIso8601String().substring(0, 16) ??
+            ? DateTime.tryParse(r.triggerAt!)
+                    ?.toLocal()
+                    .toIso8601String()
+                    .substring(0, 16) ??
                 'anytime'
             : 'anytime';
         return '- ${r.title} at $when';
@@ -620,9 +795,13 @@ String _createReminder(
     category: 'todo',
   );
   store.putReminder(reminder);
+  // Show local wall-clock time in the tool result. `Chrono.parseDate` returns
+  // a UTC DateTime when given a UTC `ref` and a local one when given local —
+  // either way, `.toLocal()` normalizes for display so the model never echoes
+  // a UTC ISO that looks 4-hours-shifted from what the patient said.
   return 'STEP=created\n'
       'title: $title\n'
-      'at: ${parsed.toIso8601String().substring(0, 16)}';
+      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}';
 }
 
 /// Returns pending reminders whose title fuzzy-matches `title` and whose
@@ -695,7 +874,11 @@ String _normalizeTitle(String title) {
 
 String _formatReminder(ReminderEntity r) {
   final when = r.triggerAt != null
-      ? (DateTime.tryParse(r.triggerAt!)?.toIso8601String().substring(11, 16) ?? 'anytime')
+      ? (DateTime.tryParse(r.triggerAt!)
+              ?.toLocal()
+              .toIso8601String()
+              .substring(11, 16) ??
+          'anytime')
       : 'anytime';
   final body = r.content.isNotEmpty ? ' — ${r.content}' : '';
   var suffix = '';
