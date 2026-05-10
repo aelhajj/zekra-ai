@@ -115,21 +115,33 @@ class ZekraStore {
 
   /// HNSW nearest-neighbor search on face embeddings.
   /// Returns faces with scores, filtered to only labeled faces (have a person link).
+  ///
+  /// When `labeledOnly` is true we oversample (`topK * 10`) before filtering.
+  /// Otherwise the just-inserted unlabeled faces from the current ingest
+  /// batch always win the topK slots — they're literally closer to the query
+  /// than any labeled face — and the post-filter wipes everything, leaving
+  /// the cluster with no "Possible match" suggestion. Re-ingesting a photo
+  /// that's already in the library hit this every time.
   List<ObjectWithScore<FaceDetectionEntity>> searchFaces(
     List<double> queryEmbedding, {
     int topK = 3,
     bool labeledOnly = true,
   }) {
+    final searchK = labeledOnly ? topK * 10 : topK;
     final query = faceBox
-        .query(FaceDetectionEntity_.embedding.nearestNeighborsF32(queryEmbedding, topK))
+        .query(FaceDetectionEntity_.embedding.nearestNeighborsF32(queryEmbedding, searchK))
         .build();
     final results = query.findWithScores();
     query.close();
 
     if (!labeledOnly) return results;
 
-    // Filter to faces that have an OF_PERSON link (person.targetId != 0).
-    return results.where((r) => r.object.person.targetId != 0).toList();
+    // Filter to faces that have an OF_PERSON link (person.targetId != 0),
+    // then trim back to the requested topK.
+    return results
+        .where((r) => r.object.person.targetId != 0)
+        .take(topK)
+        .toList();
   }
 
   /// All face detections for a given photo.
@@ -249,13 +261,18 @@ class ZekraStore {
   /// Used by `lookup` when an exact-topic search returns nothing — surfaces
   /// neighboring saved facts ("keys" → finds `car_keys`, `house_keys`).
   /// Excludes exact matches since callers fall through from `notesByTopic`.
+  ///
+  /// Topics shorter than 3 chars are skipped — `q.contains(t)` is true for
+  /// every query when `t` is empty or a single common letter, which would
+  /// pull stub/orphan notes into every lookup.
   List<NoteEntity> notesByTopicSubstring(String query) {
     final q = query.toLowerCase();
+    if (q.length < 3) return const [];
     return noteBox
         .getAll()
         .where((note) {
           final t = note.topic.toLowerCase();
-          if (t == q) return false;
+          if (t.length < 3 || t == q) return false;
           return t.contains(q) || q.contains(t);
         })
         .toList();

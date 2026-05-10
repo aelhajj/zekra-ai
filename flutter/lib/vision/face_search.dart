@@ -30,24 +30,43 @@ class FaceCandidate {
 /// Search ObjectBox HNSW for face matches and resolve each to a Person.
 ///
 /// Hits below [confidenceLow] and unlabeled faces (no person link) are dropped.
+/// Self matches are NOT filtered — a patient pointing the camera at a mirror
+/// should get a "That's you" reply, and a caregiver bulk-uploading the
+/// patient's own photos should see them auto-attach to the patient's node.
+/// The agent layer handles the self-recognition wording.
 List<FaceCandidate> searchByVector(
   ZekraStore store,
   List<double> queryEmbedding, {
   int topK = 3,
 }) {
-  final results = store.searchFaces(queryEmbedding, topK: topK, labeledOnly: true);
+  // Oversample so dedup-per-person can collapse multiple labeled photos of
+  // the same person down to one candidate while still yielding `topK`
+  // *distinct* people. Without this, querying for the husband returns 3
+  // FaceCandidates all resolving to him because his 3 labeled photos own
+  // the top-3 nearest slots.
+  final results =
+      store.searchFaces(queryEmbedding, topK: topK * 5, labeledOnly: true);
   final candidates = <FaceCandidate>[];
+  final seenPersonUids = <String>{};
 
   for (final result in results) {
-    // ObjectBox HNSW returns distance; similarity = 1.0 - distance.
-    final score = 1.0 - result.score;
+    // ObjectBox HNSW with the default Euclidean metric returns squared L2
+    // distance. For L2-normalized embeddings (which ArcFace + the embedder
+    // produces), L2² and cosine similarity relate as:
+    //   ||a - b||² = 2 - 2·cos(θ)   ⇒   cos = 1 - L2²/2
+    // The previous formula treated the result as if it were cosine
+    // distance, squashing scores so hard that two angles of the same
+    // person (cos≈0.5, distance≈1.0) ended up at score 0.0 and fell
+    // below `confidenceLow` — no candidate was ever surfaced.
+    final score = 1.0 - (result.score / 2.0);
 
     if (score < confidenceLow) continue;
 
     final person = result.object.person.target;
     if (person == null) continue;
-    // Patient never matches herself in the "Who's with me?" flow.
-    if (person.isSelf) continue;
+    // Dedupe: results are sorted best-first so the first hit for each
+    // person is the strongest evidence — keep that, drop the rest.
+    if (!seenPersonUids.add(person.uid)) continue;
 
     candidates.add(FaceCandidate(
       personId: person.uid,
@@ -55,6 +74,7 @@ List<FaceCandidate> searchByVector(
       faceId: result.object.uid,
       score: score,
     ));
+    if (candidates.length >= topK) break;
   }
 
   return candidates;

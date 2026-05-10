@@ -2,11 +2,12 @@ import 'dart:math' as math;
 
 import '../models/enums.dart';
 
-/// Freshness thresholds per decay category: (freshLimit, hedgeLimit).
+/// Freshness thresholds per NoteKind: (freshLimit, hedgeLimit).
 /// Below freshLimit → FRESH, below hedgeLimit → HEDGE, else → STALE.
+/// Kinds not present here never go stale (preference, fact, event).
 const _thresholds = {
-  DecayCategory.volatile_: (Duration(hours: 6), Duration(hours: 24)),
-  DecayCategory.slowDecay: (Duration(days: 2), Duration(days: 7)),
+  NoteKind.object: (Duration(hours: 6), Duration(hours: 24)),
+  NoteKind.routine: (Duration(days: 2), Duration(days: 7)),
 };
 
 /// Determine how confidently the agent should present a note.
@@ -15,14 +16,15 @@ const _thresholds = {
 /// can compute a deterministic tier rather than rely on wall-clock time.
 FreshnessTier freshnessTier(
   DateTime observedAt,
-  DecayCategory category, {
+  NoteKind kind, {
   DateTime? now,
 }) {
-  if (category == DecayCategory.permanent || category == DecayCategory.event) {
+  // preference and fact are lasting; event uses its own eventExpires field.
+  if (kind == NoteKind.preference || kind == NoteKind.fact || kind == NoteKind.event) {
     return FreshnessTier.fresh;
   }
 
-  final threshold = _thresholds[category];
+  final threshold = _thresholds[kind];
   if (threshold == null) return FreshnessTier.fresh;
 
   final age = (now ?? DateTime.now()).difference(observedAt);

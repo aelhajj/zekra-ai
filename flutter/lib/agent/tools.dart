@@ -41,28 +41,64 @@ export 'tools/orientation.dart' show
 /// `whos_with_me` opens the camera mid-loop via the dispatcher's
 /// [identifyFromCamera] callback — awaiting a UI interaction is the one
 /// departure from the otherwise pure-data tool pattern.
-List<Tool> buildZekraTools() => const [
+///
+/// `verbose: false` (default) returns the lean runtime descriptions: just
+/// enough for the fine-tuned student to identify each tool by name and
+/// know its return shape. The when/why-to-call rules live in the SFT
+/// weights, not in the prompt.
+///
+/// `verbose: true` returns the defensive teacher descriptions with example
+/// phrases and DO-NOT-CALL guards. The probe (cold Gemma 31B-it teacher)
+/// uses these to produce clean training conversations. After fine-tune the
+/// student doesn't need them — burning ~440 KV-cache tokens on every
+/// inference for behavior that's already in weights is wasteful.
+List<Tool> buildZekraTools({bool verbose = false}) => [
   Tool(
     name: 'make_note',
-    description:
-        "Save an observation the patient just stated. Call whenever the "
-        "patient mentions an object location, daily routine, preference, "
-        "or standing fact. ",
+    description: verbose
+        // ── teacher (verbose) ──
+        ? "Save something the patient just stated for later recall. Pick `kind` "
+            "based on what the fact IS: `object` for placement of a thing "
+            "('keys on counter'), `routine` for a recurring pattern ('walk "
+            "Saturday mornings', 'tea at 4pm', 'book club Sundays at Helen's'), "
+            "`preference` for a like/dislike ('coffee black, two sugars'), "
+            "`fact` for standing relationship/identity info ('Lucas is six', "
+            "'Helen lives in Vermont'). "
+            "DO NOT CALL for medication confirmations — use `log_dose_taken` "
+            "for any 'I took my pills/meds/medication' message. "
+            "DO NOT CALL for reminder completions — use `mark_reminder_done` "
+            "for 'I called Sarah / drank water / went on my walk'. "
+            "DO NOT CALL for greetings, small talk, or one-off acknowledgements."
+        // ── runtime (lean) ──
+        : "Save a stated fact for later recall. `kind` picks "
+            "object|routine|preference|fact.",
     parameters: {
       'type': 'object',
       'properties': {
         'topic': {
           'type': 'string',
-          'description':
-              "Short slug for the subject of the note, e.g. 'keys', 'coffee_preference', 'morning_routine'.",
+          'description': verbose
+              ? "Short slug for the subject of the note, e.g. 'keys', "
+                  "'coffee_preference', 'book_club', 'morning_walk'."
+              : "Short slug, e.g. 'keys', 'morning_walk'.",
         },
         'content': {
           'type': 'string',
-          'description':
-              "Pass the patient's exact phrasing through, verbatim. Don't "
-              "rephrase, summarize, or substitute. The phrase is whatever "
-              "the patient just said — could be a location, a routine, a "
-              "preference, a time. The dispatcher does not interpret it.",
+          'description': verbose
+              ? "Pass the patient's exact phrasing through, verbatim. Don't "
+                  "rephrase, summarize, or substitute. The phrase is whatever "
+                  "the patient just said — could be a placement, a routine, a "
+                  "preference, a time. The dispatcher does not interpret it."
+              : "The patient's exact phrasing, verbatim.",
+        },
+        'kind': {
+          'type': 'string',
+          'enum': ['object', 'routine', 'preference', 'fact'],
+          'description': verbose
+              ? "What the note IS. `object` (placement of a thing — "
+                  "default). `routine` (recurring pattern). `preference` "
+                  "(like/dislike). `fact` (standing relationship/identity)."
+              : "object | routine | preference | fact.",
         },
       },
       'required': ['topic', 'content'],
@@ -70,17 +106,19 @@ List<Tool> buildZekraTools() => const [
   ),
   Tool(
     name: 'lookup',
-    description:
-        'Search stored observations for a topic. Use when the patient asks '
-        'where something is, what they usually do, or any question about '
-        'their daily life and habits.',
+    description: verbose
+        ? 'Search stored observations for a topic. Use when the patient asks '
+            'where something is, what they usually do, or any question about '
+            'their daily life and habits.'
+        : 'Search saved notes by topic. Returns content + kind + freshness.',
     parameters: {
       'type': 'object',
       'properties': {
         'topic': {
           'type': 'string',
-          'description':
-              "Subject to look up, e.g. 'keys', 'wallet', 'morning routine'.",
+          'description': verbose
+              ? "Subject to look up, e.g. 'keys', 'wallet', 'morning routine'."
+              : "Topic slug.",
         },
       },
       'required': ['topic'],
@@ -88,59 +126,77 @@ List<Tool> buildZekraTools() => const [
   ),
   Tool(
     name: 'check_meds',
-    description:
-        "Check today's medication status: what is due and what has been "
-        'taken. Use when the patient asks about their pills, medication, or '
-        'whether they have already taken a dose today.',
+    description: verbose
+        ? "Check today's medication status: what is due and what has been "
+            'taken. Use when the patient asks about their pills, medication, or '
+            'whether they have already taken a dose today.'
+        : "Today's medication status: due, taken, overdue.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'log_dose_taken',
-    description:
-        "Record that the patient just confirmed they took their medication. "
-        "Call when the patient says they took their meds (\"I took them\", "
-        "\"yes I took it\", \"already took my pills\"). Optional medication "
-        "name scopes the log to one prescription; without it, every overdue "
-        "dose today is logged. Returns STEP=logged|nothing_due|unknown_med.",
+    description: verbose
+        ? "ALWAYS call this when the patient says they took, had, or "
+            "swallowed their medication, meds, pills, tablet, dose, or names "
+            "a specific drug in past tense. This is the ONLY tool for "
+            "medication confirmations — never use `make_note` for these. "
+            "Examples that MUST trigger this tool: \"I just took my meds\", "
+            "\"I took them\", \"I took my pills\", \"yes I took it\", "
+            "\"already took my pills\", \"I had it this morning\", "
+            "\"I swallowed the tablet\", \"I took my Metformin\". "
+            "DO NOT CALL for future intent (no dose taken yet): \"I'll take "
+            "it in the morning\", \"I will\", \"I'm going to take it\", "
+            "\"remind me later\", \"in a minute\", \"after lunch\". For "
+            "those, reply in prose only — no tool. "
+            "Optional medication name scopes the log to one prescription; "
+            "without it, every overdue dose today is logged. "
+            "Returns STEP=logged|nothing_due|unknown_med."
+        : "Log a dose the patient took (past tense). Optional `medication` "
+            "scopes to one drug. STEP=logged|nothing_due|unknown_med.",
     parameters: {
       'type': 'object',
       'properties': {
         'medication': {
           'type': 'string',
-          'description':
-              "Name of the medication, if the patient mentioned a specific "
-              "one (e.g. 'Vyvanse'). Omit when the patient says 'meds' or "
-              "'them' generically.",
+          'description': verbose
+              ? "Name of the medication, if the patient mentioned a specific "
+                  "one (e.g. 'Vyvanse'). Omit when the patient says 'meds' or "
+                  "'them' generically."
+              : "Specific medication name, optional.",
         },
       },
     },
   ),
   Tool(
     name: 'today_summary',
-    description:
-        "Get today's agenda: due reminders, scheduled events, and any overdue "
-        'medication doses. Use when the patient asks what is happening today, '
-        'what they need to do, or as the opening when they greet the assistant.',
+    description: verbose
+        ? "Get today's agenda: due reminders, scheduled events, and any overdue "
+            'medication doses. Use when the patient asks what is happening today, '
+            'what they need to do, or as the opening when they greet the assistant.'
+        : "Today's agenda: events, reminders, due/upcoming meds.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'tell_me_about',
-    description:
-        "Look up someone or something the patient mentioned. Pass the patient's "
-        "phrase verbatim — the dispatcher resolves it as a name ('Sarah'), "
-        "a relation ('my daughter', 'my doctor'), a kinship term ('Mom'), "
-        "or a memory keyword ('Christmas', 'wedding'). Returns "
-        "STEP=person|memory|none plus single/multiple variants. Use for any "
-        "'who is X', 'tell me about X', 'when did I X' query. "
-        "Photo-driven recognition uses a separate flow.",
+    description: verbose
+        ? "Look up someone or something the patient mentioned. Pass the patient's "
+            "phrase verbatim — the dispatcher resolves it as a name ('Sarah'), "
+            "a relation ('my daughter', 'my doctor'), a kinship term ('Mom'), "
+            "or a memory keyword ('Christmas', 'wedding'). Returns "
+            "STEP=person|memory|none plus single/multiple variants. Use for any "
+            "'who is X', 'tell me about X', 'when did I X' query. "
+            "Photo-driven recognition uses a separate flow."
+        : "Look up a person, relation, or memory keyword. Pass the patient's "
+            "phrase verbatim. STEP=person|memory|none.",
     parameters: {
       'type': 'object',
       'properties': {
         'query': {
           'type': 'string',
-          'description':
-              "The patient's phrase: a name, relation, or topic word. Examples: "
-              "'Sarah', 'my husband', 'my doctor', 'Mom', 'Christmas', 'wedding'.",
+          'description': verbose
+              ? "The patient's phrase: a name, relation, or topic word. Examples: "
+                  "'Sarah', 'my husband', 'my doctor', 'Mom', 'Christmas', 'wedding'."
+              : "Name, relation, or topic word. Verbatim.",
         },
       },
       'required': ['query'],
@@ -148,81 +204,103 @@ List<Tool> buildZekraTools() => const [
   ),
   Tool(
     name: 'where_am_i',
-    description:
-        "Resolve the patient's current location. Call when patient asks "
-        "'where am I', 'where are we', or 'is this home'. Don't call for "
-        "object location ('where are my keys') — use lookup. Returns "
-        "STEP=at_known_place|unknown.",
+    description: verbose
+        ? "Resolve the patient's current location. Call when patient asks "
+            "'where am I', 'where are we', or 'is this home'. Don't call for "
+            "object location ('where are my keys') — use lookup. Returns "
+            "STEP=at_known_place|unknown."
+        : "Resolve current location. STEP=at_known_place|unknown.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'whos_with_me',
-    description:
-        "Identify a person near the patient using the camera. Call when "
-        "patient asks 'who is this', 'who's with me', or wants to know "
-        "about a face in front of them. Opens camera, captures, matches "
-        "against the people graph. Returns STEP=identified|low_confidence|"
-        "no_match|no_face|cancelled|unavailable|error.",
+    description: verbose
+        ? "Identify a person near the patient using the camera. Call when "
+            "patient asks 'who is this', 'who's with me', or wants to know "
+            "about a face in front of them. Opens camera, captures, matches "
+            "against the people graph. Returns STEP=identified|low_confidence|"
+            "self|no_match|no_face|cancelled|unavailable|error. "
+            "STEP=self means the camera caught the patient's own face — reply "
+            "warmly with \"That's you, <name>.\""
+        : "Identify a face via the camera. STEP=identified|low_confidence|"
+            "self|no_match|no_face|cancelled|unavailable|error.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'get_help',
-    description:
-        "Surface caregiver contact and emotional support when the patient "
-        "expresses distress, fear, disorientation, or explicitly asks for "
-        "help. Skip for vague or calm uncertainty — reply in prose. "
-        "Returns STEP=presence|reflect|caregiver|map_home.",
+    description: verbose
+        ? "Surface caregiver contact and emotional support when the patient "
+            "expresses distress, fear, disorientation, or explicitly asks for "
+            "help. Skip for vague or calm uncertainty — reply in prose. "
+            "Returns STEP=presence|reflect|caregiver|map_home."
+        : "Distress, fear, or explicit request for help. "
+            "STEP=presence|reflect|caregiver|map_home.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
     name: 'mark_reminder_done',
-    description:
-        "Mark a reminder as completed. Call when the patient says they did "
-        "the thing a reminder was for (\"I called my daughter\", \"I drank "
-        "my water\", \"already did that\"). Optional title scopes the mark "
-        "to one reminder; without it, every overdue reminder today is "
-        "marked done. Returns STEP=marked|nothing_due|unknown_reminder.",
+    description: verbose
+        ? "Mark a reminder as completed. Past tense only — patient confirmed "
+            "they ALREADY did the thing. "
+            "CALL: \"I called my daughter\", \"I drank my water\", \"already "
+            "did that\", \"I went on my walk\". "
+            "DO NOT CALL for future intent: \"I'll call her\", \"I'll do it "
+            "later\", \"in a bit\", \"after this\". For those, reply in prose "
+            "only — no tool. "
+            "Optional title scopes the mark to one reminder; without it, every "
+            "overdue reminder today is marked done. "
+            "Returns STEP=marked|nothing_due|unknown_reminder."
+        : "Mark a reminder completed (past tense). Optional `title` scopes "
+            "to one reminder. STEP=marked|nothing_due|unknown_reminder.",
     parameters: {
       'type': 'object',
       'properties': {
         'title': {
           'type': 'string',
-          'description':
-              "Substring of the reminder's title, if the patient mentioned "
-              "a specific one (e.g. 'water', 'daughter', 'walk'). Omit when "
-              "the patient says 'it' or 'that' generically.",
+          'description': verbose
+              ? "Substring of the reminder's title, if the patient mentioned "
+                  "a specific one (e.g. 'water', 'daughter', 'walk'). Omit when "
+                  "the patient says 'it' or 'that' generically."
+              : "Substring of the reminder title, optional.",
         },
       },
     },
   ),
   Tool(
     name: 'create_reminder',
-    description:
-        "Schedule a reminder that fires at a specific time. Use when "
-        "patient asks to be reminded of a task at a trigger time (e.g. "
-        "'remind me to water the plant at 5pm'). For facts without a "
-        "trigger time, use make_note. Runs a duplicate check first; "
-        "returns STEP=duplicate_check|created.",
+    description: verbose
+        ? "Schedule a reminder that fires at a specific time. Use when "
+            "patient asks to be reminded of a task at a trigger time (e.g. "
+            "'remind me to water the plant at 5pm'). For facts without a "
+            "trigger time, use make_note. Runs a duplicate check first; "
+            "returns STEP=duplicate_check|created."
+        : "Schedule a time-triggered reminder. "
+            "STEP=duplicate_check|created.",
     parameters: {
       'type': 'object',
       'properties': {
         'title': {
           'type': 'string',
-          'description': "Short label for the reminder, e.g. 'water the plant'.",
+          'description': verbose
+              ? "Short label for the reminder, e.g. 'water the plant'."
+              : "Short label.",
         },
         'trigger_at': {
           'type': 'string',
-          'description':
-              "When the reminder should fire, in the patient's natural language "
-              "— e.g. '5pm', 'tomorrow morning', 'in 2 hours'. Pass the words "
-              'through verbatim; the dispatcher parses them. Do not convert to ISO 8601.',
+          'description': verbose
+              ? "When the reminder should fire, in the patient's natural language "
+                  "— e.g. '5pm', 'tomorrow morning', 'in 2 hours'. Pass the words "
+                  'through verbatim; the dispatcher parses them. Do not convert to ISO 8601.'
+              : "Trigger time, natural language verbatim. "
+                  "Don't convert to ISO 8601.",
         },
         'confirm': {
           'type': 'boolean',
-          'description':
-              'Set true to skip the duplicate check and force-create. Use only '
-              'after the tool returned STEP=duplicate_check on a previous call '
-              "this turn AND you judge the new reminder is genuinely different.",
+          'description': verbose
+              ? 'Set true to skip the duplicate check and force-create. Use only '
+                  'after the tool returned STEP=duplicate_check on a previous call '
+                  "this turn AND you judge the new reminder is genuinely different."
+              : "Set true to force-create after a STEP=duplicate_check.",
         },
       },
       'required': ['title', 'trigger_at'],
@@ -254,7 +332,13 @@ Future<String> dispatchTool(
   final stamp = now ?? DateTime.now();
   switch (name) {
     case 'make_note':
-      return note.makeNote(store, _str(args, 'topic'), _str(args, 'content'), stamp);
+      return note.makeNote(
+        store,
+        _str(args, 'topic'),
+        _str(args, 'content'),
+        stamp,
+        kind: _str(args, 'kind').isEmpty ? 'object' : _str(args, 'kind'),
+      );
     case 'lookup':
       return note.lookup(store, _str(args, 'topic'));
     case 'tell_me_about':

@@ -44,6 +44,12 @@ class _ChatTabState extends State<ChatTab> {
   bool _listening = false;
   bool _speakReplies = false;
 
+  // Serializes consecutive _send() calls so a voice message that lands while
+  // a previous reply is still in flight gets queued instead of dropped.
+  // Replaces the old `if (_sending) return` short-circuit, which made the
+  // mic feel locked until the prior reply finished.
+  Future<void> _sendChain = Future.value();
+
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
   late final SettingsRepository _settingsRepo;
@@ -124,11 +130,21 @@ class _ChatTabState extends State<ChatTab> {
   /// Callback handed to [ChatAgent] for automatic KV cache crash recovery.
   Future<void> _recreateSession() => _startFreshSession();
 
-  Future<void> _send() async {
+  /// Queue a turn. Concurrent calls (e.g. mic onFinal landing while a prior
+  /// reply is still in flight) are chained, so each runs to completion in
+  /// the order it was triggered. The single-flight contract ChatAgent.send
+  /// also relies on lives one layer down; this wrapper just stops messages
+  /// from getting silently swallowed by the old `_sending` guard.
+  Future<void> _send() {
     final text = _controller.text.trim();
-    if (text.isEmpty || _sending) return;
-
+    if (text.isEmpty) return Future.value();
     _controller.clear();
+    final pending = _sendChain;
+    _sendChain = pending.then((_) => _sendOnce(text));
+    return _sendChain;
+  }
+
+  Future<void> _sendOnce(String text) async {
     setState(() {
       _messages.add(_DisplayMessage(role: 'user', text: text));
       _sending = true;
@@ -163,7 +179,7 @@ class _ChatTabState extends State<ChatTab> {
         ));
       });
     } finally {
-      setState(() => _sending = false);
+      if (mounted) setState(() => _sending = false);
       _scrollToBottom();
     }
   }
@@ -198,14 +214,23 @@ class _ChatTabState extends State<ChatTab> {
   /// doesn't have to find the Send button after speaking. Tapping mic
   /// again mid-listen cancels without sending.
   Future<void> _onMicTap() async {
-    if (_sending) return;
+    // Mic is intentionally NOT gated on `_sending` — patients should be able
+    // to start their next message while the model is still answering the
+    // previous one. The send queue (`_sendChain`) handles ordering.
     if (_listening) {
+      // Reset the icon immediately so the patient sees the tap landed, even
+      // if the platform recognizer takes a beat to release the mic.
+      setState(() => _listening = false);
       await _speech.cancel();
-      if (mounted) setState(() => _listening = false);
       return;
     }
     setState(() => _listening = true);
     await _speech.start(
+      // Patients with Alzheimer's pause mid-thought to gather words —
+      // a 1.2s silence threshold cuts them off mid-sentence. 3s is the
+      // dementia-care UX rule of thumb (long enough for word-finding,
+      // short enough that a finished sentence still feels snappy to send).
+      pauseFor: const Duration(seconds: 3),
       onPartial: (partial) {
         _controller.value = TextEditingValue(
           text: partial,

@@ -14,7 +14,9 @@ import '../../vision/face_embedder.dart';
 import '../../vision/face_search.dart';
 import '../../vision/ingest_pipeline.dart';
 import '../../vision/relations.dart';
+import '../shared/photo_source_picker.dart';
 import '../shared/theme.dart';
+import 'memories_screen.dart';
 
 // ─── FSM states ─────────────────────────────────────────────────────────────
 
@@ -1519,6 +1521,14 @@ class _DoneView extends StatelessWidget {
             ),
             gapLarge,
             FilledButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const MemoryFormPage()),
+              ),
+              icon: const Icon(Icons.favorite_outline),
+              label: const Text('Create a Memory'),
+            ),
+            gapSmall,
+            OutlinedButton.icon(
               onPressed: onReset,
               icon: const Icon(Icons.add_photo_alternate),
               label: const Text('Upload More Photos'),
@@ -2010,13 +2020,13 @@ class _MemoryFormPage extends StatefulWidget {
 
 class _MemoryFormPageState extends State<_MemoryFormPage> {
   final _formKey = GlobalKey<FormState>();
-  final _picker = ImagePicker();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _dateController = TextEditingController();
 
   String? _photoPath;
   PhotoMetadata? _photoMetadata;
+  PhotoEntity? _existingPhoto;
 
   @override
   void dispose() {
@@ -2027,14 +2037,15 @@ class _MemoryFormPageState extends State<_MemoryFormPage> {
   }
 
   Future<void> _pickPhoto() async {
-    final picked = await _picker.pickImage(source: ImageSource.gallery);
-    if (picked == null) return;
-    final metadata = await extractMetadata(picked.path);
+    final result = await pickPhotoSource(context, widget.store);
+    if (result == null) return;
     setState(() {
-      _photoPath = picked.path;
-      _photoMetadata = metadata;
-      if (metadata.dateTaken != null && _dateController.text.trim().isEmpty) {
-        _dateController.text = metadata.dateTaken!;
+      _photoPath = result.filePath;
+      _photoMetadata = result.metadata;
+      _existingPhoto = result.existingPhoto;
+      final dateTaken = result.metadata?.dateTaken;
+      if (dateTaken != null && _dateController.text.trim().isEmpty) {
+        _dateController.text = dateTaken;
       }
     });
   }
@@ -2043,6 +2054,7 @@ class _MemoryFormPageState extends State<_MemoryFormPage> {
     setState(() {
       _photoPath = null;
       _photoMetadata = null;
+      _existingPhoto = null;
     });
   }
 
@@ -2057,7 +2069,10 @@ class _MemoryFormPageState extends State<_MemoryFormPage> {
       date: _dateController.text.trim().isNotEmpty ? _dateController.text.trim() : null,
     );
 
-    if (_photoPath != null) {
+    if (_existingPhoto != null) {
+      // Reuse the in-app PhotoEntity instead of inserting a duplicate row.
+      memory.photo.target = _existingPhoto;
+    } else if (_photoPath != null) {
       final metadata = _photoMetadata ?? await extractMetadata(_photoPath!);
       final photo = PhotoEntity(
         uid: 'ph_${uuid.v4().substring(0, 12)}',

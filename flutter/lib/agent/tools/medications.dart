@@ -63,7 +63,19 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     parts.add('On your calendar today:\n${lines.join('\n')}');
   }
 
-  final reminders = store.listReminders(pendingOnly: true);
+  // Only surface reminders triggering today — `listReminders(pendingOnly: true)`
+  // returns the full pending tail, including the 14-day materialized window for
+  // medication-linked reminders, which would otherwise repeat the same dose 15x
+  // under "Due today".
+  final dayStart = DateTime(now.year, now.month, now.day);
+  final dayEnd = dayStart.add(const Duration(days: 1));
+  final reminders = store.listReminders(pendingOnly: true).where((r) {
+    final triggerAt = r.triggerAt;
+    if (triggerAt == null) return true; // anytime → always today
+    final trigger = DateTime.tryParse(triggerAt)?.toLocal();
+    if (trigger == null) return false;
+    return !trigger.isBefore(dayStart) && trigger.isBefore(dayEnd);
+  }).toList();
   if (reminders.isNotEmpty) {
     parts.add(
         'Due today:\n${reminders.map((r) => '  - ${formatReminder(r)}').join('\n')}');
@@ -72,10 +84,20 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   final schedules = dedupedActiveSchedules(store);
   final freshOverdue = <String>[];
   final mentionedOverdue = <String>[];
+  final upcomingToday = <String>[];
   for (final sched in schedules) {
     final pastDue = pastDueTimes(sched.times, now);
     final logs = store.logsForSchedule(sched.uid, todayOnly: true);
     final outstanding = pastDue.length - logs.length;
+
+    final upcomingTimes = sched.times.where((t) => !pastDue.contains(t)).toList();
+    if (upcomingTimes.isNotEmpty) {
+      upcomingToday.add(
+        '  - ${sched.medication} ${sched.dosage} '
+        'at ${upcomingTimes.join(', ')}',
+      );
+    }
+
     if (outstanding <= 0) {
       // All past-due slots covered → clear the cooldown so a *next* missed
       // dose alerts fresh rather than under the previous mention's shadow.
@@ -108,6 +130,13 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     parts.add(
       "Already-mentioned overdue doses (do NOT re-nudge unless the "
       "patient asks):\n${mentionedOverdue.join('\n')}",
+    );
+  }
+  if (upcomingToday.isNotEmpty) {
+    parts.add(
+      "Doses still upcoming today (not yet due — do NOT claim they were "
+      "taken; mention only if asked about today's plan):\n"
+      "${upcomingToday.join('\n')}",
     );
   }
 
@@ -143,12 +172,21 @@ String logDoseTaken(
 
   final logged = <String>[];
   for (final schedule in targets) {
-    final unverified = store.unverifiedDosesToday(schedule);
-    final due = unverified.where((d) => !d.isAfter(now)).toList()..sort();
-    if (due.isEmpty) continue;
-    // Most-recent overdue slot wins — typical patient says "I took them"
-    // shortly after the dose was due, not days later.
-    final scheduledFor = due.last;
+    final unverified = store.unverifiedDosesToday(schedule)..sort();
+    if (unverified.isEmpty) continue;
+    // Pick the slot the patient most likely meant:
+    //   - If any dose is past-due → most-recent past slot. Typical case:
+    //     patient says "I took them" shortly after the dose was due.
+    //   - Otherwise → next upcoming slot today. Catches the early-dose case
+    //     ("just took my 9am at 8:45") which previously returned
+    //     STEP=nothing_due even though the patient explicitly confirmed it.
+    final pastDue = unverified.where((d) => !d.isAfter(now)).toList();
+    final DateTime scheduledFor;
+    if (pastDue.isNotEmpty) {
+      scheduledFor = pastDue.last;
+    } else {
+      scheduledFor = unverified.first;
+    }
     store.putMedLog(
       MedLogEntity(
         uid: 'ml_${now.millisecondsSinceEpoch}_${schedule.uid}',

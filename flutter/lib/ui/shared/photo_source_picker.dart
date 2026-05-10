@@ -1,0 +1,200 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../../data/zekra_store.dart';
+import '../../models/entities.dart';
+import '../../vision/exif.dart';
+
+/// Result of a unified photo pick — either a fresh file from the OS gallery,
+/// or an in-app [PhotoEntity] the caregiver already ingested.
+///
+/// When [existingPhoto] is non-null, the form should re-use that entity
+/// (preserving uid, EXIF, place, faces) instead of inserting a new row.
+class PhotoPickResult {
+  final String filePath;
+  final PhotoMetadata? metadata;
+  final PhotoEntity? existingPhoto;
+
+  const PhotoPickResult({
+    required this.filePath,
+    this.metadata,
+    this.existingPhoto,
+  });
+}
+
+/// Show a sheet that lets the caregiver pick from the OS gallery OR from
+/// photos already saved in Zekra's photo library. Returns null if the
+/// caregiver dismisses the sheet.
+///
+/// Centralised because every memory form needs both paths — the prior
+/// gallery-only flow forced caregivers to re-pick a photo they had just
+/// uploaded in the ingest tab, and silently spawned a duplicate
+/// [PhotoEntity] each time.
+Future<PhotoPickResult?> pickPhotoSource(
+  BuildContext context,
+  ZekraStore store,
+) async {
+  return showModalBottomSheet<PhotoPickResult>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheetCtx) => _PhotoSourceSheet(store: store),
+  );
+}
+
+class _PhotoSourceSheet extends StatelessWidget {
+  final ZekraStore store;
+
+  const _PhotoSourceSheet({required this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final inAppCount = store.listPhotos().length;
+
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Row(
+              children: [
+                Text('Choose a photo', style: theme.textTheme.titleMedium),
+              ],
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('From phone gallery'),
+            subtitle: const Text('Pick a new photo from your camera roll'),
+            onTap: () async {
+              final picked = await ImagePicker()
+                  .pickImage(source: ImageSource.gallery);
+              if (picked == null) {
+                if (context.mounted) Navigator.of(context).pop();
+                return;
+              }
+              final metadata = await extractMetadata(picked.path);
+              if (!context.mounted) return;
+              Navigator.of(context).pop(
+                PhotoPickResult(filePath: picked.path, metadata: metadata),
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.collections_outlined),
+            title: const Text('From Zekra photos'),
+            subtitle: Text(
+              inAppCount == 0
+                  ? 'No photos uploaded yet'
+                  : '$inAppCount already in your library',
+            ),
+            enabled: inAppCount > 0,
+            onTap: () async {
+              final chosen = await Navigator.of(context).push<PhotoEntity>(
+                MaterialPageRoute(
+                  builder: (_) => _ZekraPhotoGridPage(store: store),
+                ),
+              );
+              if (chosen == null) {
+                if (context.mounted) Navigator.of(context).pop();
+                return;
+              }
+              if (!context.mounted) return;
+              Navigator.of(context).pop(PhotoPickResult(
+                filePath: chosen.filePath,
+                metadata: PhotoMetadata(
+                  dateTaken: chosen.dateTaken,
+                  gpsLatitude: chosen.gpsLatitude,
+                  gpsLongitude: chosen.gpsLongitude,
+                  orientation: chosen.orientation,
+                ),
+                existingPhoto: chosen,
+              ));
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+}
+
+/// Grid view of every [PhotoEntity] in the store. Tapping one returns it via
+/// `Navigator.pop`. Photos missing from disk (a deleted file but a stale row)
+/// are surfaced as a broken-image placeholder so the caregiver can still see
+/// — and avoid — them.
+class _ZekraPhotoGridPage extends StatelessWidget {
+  final ZekraStore store;
+
+  const _ZekraPhotoGridPage({required this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final photos = store.listPhotos()
+      ..sort((a, b) => b.uploadedAt.compareTo(a.uploadedAt));
+    final theme = Theme.of(context);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pick a photo')),
+      body: SafeArea(
+        top: false,
+        child: photos.isEmpty
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Text(
+                    'No photos in your library yet. Upload some from the '
+                    'People tab first.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ),
+              )
+            : GridView.builder(
+                padding: const EdgeInsets.all(8),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  crossAxisSpacing: 6,
+                  mainAxisSpacing: 6,
+                ),
+                itemCount: photos.length,
+                itemBuilder: (_, i) {
+                  final photo = photos[i];
+                  final file = File(photo.filePath);
+                  return InkWell(
+                    onTap: () => Navigator.of(context).pop(photo),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: file.existsSync()
+                          ? Image.file(
+                              file,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) =>
+                                  const _MissingPhotoTile(),
+                            )
+                          : const _MissingPhotoTile(),
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+}
+
+class _MissingPhotoTile extends StatelessWidget {
+  const _MissingPhotoTile();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      color: colors.surfaceContainerHighest,
+      alignment: Alignment.center,
+      child: Icon(Icons.broken_image_outlined, color: colors.onSurfaceVariant),
+    );
+  }
+}
