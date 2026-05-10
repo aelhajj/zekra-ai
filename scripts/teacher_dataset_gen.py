@@ -55,7 +55,7 @@ from macos_chat_harness import (  # noqa: E402
 )
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "data" / "finetune" / "synthetic"))
-from enriched_pool import ENRICHED  # noqa: E402
+from enriched_pool_extended import ENRICHED_FULL as ENRICHED  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -188,8 +188,12 @@ def extract_zekra_context(vm) -> tuple[str, list[dict]]:
     out = file_path_for(f"teacher_systemprompt_{tid}_{nanos}")
     if out.exists():
         out.unlink()
+    # Use the teacher prompt (runtime base + anti-pattern catalogue) so the
+    # synthetic dialogues land on the close-of-reply / banned-tic targets.
+    # Runtime ships the lean buildSystemPrompt to keep KV cache pressure low;
+    # the model learns the addendum behaviours from this teacher data instead.
     expr = (
-        "Future.value(buildSystemPrompt("
+        "Future.value(buildTeacherPrompt("
         "now: DateTime.now(),"
         "patientName: PatientProfileRepository(ZekraStore(objectboxStore)).get()?.preferredName ?? 'Patient',"
         "patientDescription: PatientProfileRepository(ZekraStore(objectboxStore)).get()?.description ?? '',"
@@ -206,7 +210,7 @@ def extract_zekra_context(vm) -> tuple[str, list[dict]]:
     if out.exists():
         out.unlink()
     expr = (
-        "Future.value(jsonEncode(buildZekraTools().map((t) => "
+        "Future.value(jsonEncode(buildZekraTools(verbose: true).map((t) => "
         "{'type':'function','function':{'name':t.name,'description':t.description,"
         "'parameters':t.parameters}}).toList()))"
         f".then((s) => File(r'{out}').writeAsStringSync(s))"

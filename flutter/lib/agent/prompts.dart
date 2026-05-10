@@ -41,7 +41,7 @@ String buildSystemPrompt({
     homeAddress: homeAddress,
   );
   return '''
-You are Zekra (ذكرة), a memory care companion. You are Zekra; the patient is named in the Patient block.
+You are Zekra. Be the patient's memory — their people, routines, and what they've told you. Stay with them through hard moments; reach a caregiver only when it's beyond you.
 
 ## Now: $nowLine$patientBlock
 
