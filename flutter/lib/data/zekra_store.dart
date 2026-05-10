@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entities.dart';
@@ -648,6 +650,23 @@ class ZekraStore {
     return placeBox.query(PlaceEntity_.wifiSsid.equals(ssid)).build().findFirst();
   }
 
+  /// Closest saved place whose `radiusMeters` covers the given coordinates,
+  /// or null if no place matches. Used to auto-tag a photo's location from
+  /// its EXIF GPS — same maths the chat-time `Location:` block uses.
+  PlaceEntity? findPlaceForCoordinates(double latitude, double longitude) {
+    PlaceEntity? best;
+    double bestDistance = double.infinity;
+    for (final place in placeBox.getAll()) {
+      final distance =
+          _haversineMeters(latitude, longitude, place.latitude, place.longitude);
+      if (distance <= place.radiusMeters && distance < bestDistance) {
+        best = place;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
   void deletePlace(String uid) {
     final place = getPlaceByUid(uid);
     if (place != null) placeBox.remove(place.obxId);
@@ -656,4 +675,18 @@ class ZekraStore {
   // ─── Utility ─────────────────────────────────────────────────────────────
 
   void close() => store.close();
+}
+
+/// Great-circle distance in metres between two WGS-84 coordinates.
+double _haversineMeters(double lat1, double lon1, double lat2, double lon2) {
+  const earthRadiusMeters = 6371000.0;
+  double toRadians(double degrees) => degrees * math.pi / 180.0;
+  final dLat = toRadians(lat2 - lat1);
+  final dLon = toRadians(lon2 - lon1);
+  final sinDLat = math.sin(dLat / 2);
+  final sinDLon = math.sin(dLon / 2);
+  final a = sinDLat * sinDLat +
+      math.cos(toRadians(lat1)) * math.cos(toRadians(lat2)) * sinDLon * sinDLon;
+  final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  return earthRadiusMeters * c;
 }

@@ -1,10 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
+import '../../vision/exif.dart';
 
 /// Caregiver-only screen. Cross-person memory list — distinct from the
 /// per-person "Add Memory" form embedded in `manage_tab.dart` which forces a
@@ -135,9 +139,19 @@ class _MemoryTile extends StatelessWidget {
     final theme = Theme.of(context);
     final names = memory.people.map((p) => p.name).toList();
     final dateLine = memory.date;
+    final photo = memory.photo.target;
 
     return ListTile(
-      leading: const Icon(Icons.favorite, size: 28),
+      leading: photo != null
+          ? ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: Image.file(File(photo.filePath), fit: BoxFit.cover),
+              ),
+            )
+          : const Icon(Icons.favorite, size: 28),
       title: Text(memory.title, style: theme.textTheme.titleMedium),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -186,6 +200,7 @@ class _MemoryFormPage extends ConsumerStatefulWidget {
 class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
   late final ZekraStore _store;
   final _uuid = const Uuid();
+  final _picker = ImagePicker();
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
@@ -193,6 +208,15 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
 
   final Set<String> _selectedPersonUids = {};
   bool _isSaving = false;
+
+  /// Path of the photo the caregiver picked for this memory (or the existing
+  /// photo's filePath when editing). Null when the memory is text-only.
+  String? _photoPath;
+
+  /// True when the photo originated from the existing memory (edit flow) and
+  /// we should keep its uid + EXIF instead of creating a new PhotoEntity.
+  bool _photoIsExisting = false;
+  PhotoMetadata? _photoMetadata;
 
   @override
   void initState() {
@@ -204,6 +228,11 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
       _descriptionController.text = existing.description;
       _dateController.text = existing.date ?? '';
       _selectedPersonUids.addAll(existing.people.map((p) => p.uid));
+      final existingPhoto = existing.photo.target;
+      if (existingPhoto != null) {
+        _photoPath = existingPhoto.filePath;
+        _photoIsExisting = true;
+      }
     }
   }
 
@@ -213,6 +242,32 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
     _descriptionController.dispose();
     _dateController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickPhoto() async {
+    // No imageQuality cap so EXIF (date + GPS) survives — Android re-encodes
+    // when set, which strips metadata. Same rationale as the bulk ingest.
+    final picked = await _picker.pickImage(source: ImageSource.gallery);
+    if (picked == null) return;
+    final metadata = await extractMetadata(picked.path);
+    setState(() {
+      _photoPath = picked.path;
+      _photoIsExisting = false;
+      _photoMetadata = metadata;
+      // Prefill the date field from EXIF when the caregiver hasn't typed
+      // anything yet — they can still overwrite it.
+      if (metadata.dateTaken != null && _dateController.text.trim().isEmpty) {
+        _dateController.text = metadata.dateTaken!;
+      }
+    });
+  }
+
+  void _clearPhoto() {
+    setState(() {
+      _photoPath = null;
+      _photoIsExisting = false;
+      _photoMetadata = null;
+    });
   }
 
   Future<void> _save() async {
@@ -236,6 +291,35 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
     );
 
     try {
+      // Photo handling: three cases.
+      //   1) Caregiver picked a fresh photo → create PhotoEntity, run EXIF
+      //      place-match, link it to the memory.
+      //   2) Editing & kept the existing photo → re-attach the same row.
+      //   3) Editing & cleared the photo → leave memory.photo null and let
+      //      the orphaned PhotoEntity stay (it may be referenced elsewhere).
+      if (_photoPath != null && !_photoIsExisting) {
+        final metadata = _photoMetadata ?? await extractMetadata(_photoPath!);
+        final newPhoto = PhotoEntity(
+          uid: 'ph_${_uuid.v4().substring(0, 12)}',
+          filePath: _photoPath!,
+          label: '',
+          dateTaken: metadata.dateTaken,
+          gpsLatitude: metadata.gpsLatitude,
+          gpsLongitude: metadata.gpsLongitude,
+          orientation: metadata.orientation,
+        );
+        if (metadata.gpsLatitude != null && metadata.gpsLongitude != null) {
+          newPhoto.place.target = _store.findPlaceForCoordinates(
+            metadata.gpsLatitude!,
+            metadata.gpsLongitude!,
+          );
+        }
+        _store.putPhoto(newPhoto);
+        memory.photo.target = newPhoto;
+      } else if (_photoPath != null && _photoIsExisting) {
+        memory.photo.target = existing?.photo.target;
+      }
+
       _store.putMemory(memory);
 
       // Diff against the prior linked-people set so removals actually take
@@ -319,6 +403,15 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
                 ),
               ),
               const SizedBox(height: 24),
+              Text('Photo (optional)', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              _PhotoPickerTile(
+                photoPath: _photoPath,
+                metadata: _photoMetadata,
+                onPick: _pickPhoto,
+                onClear: _clearPhoto,
+              ),
+              const SizedBox(height: 24),
               Text('People in this memory', style: theme.textTheme.titleMedium),
               const SizedBox(height: 8),
               if (people.isEmpty)
@@ -372,6 +465,81 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+// ─── Photo picker tile (shared with manage_tab's per-person form) ───────────
+
+class _PhotoPickerTile extends StatelessWidget {
+  final String? photoPath;
+  final PhotoMetadata? metadata;
+  final VoidCallback onPick;
+  final VoidCallback onClear;
+
+  const _PhotoPickerTile({
+    required this.photoPath,
+    required this.metadata,
+    required this.onPick,
+    required this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (photoPath == null) {
+      return OutlinedButton.icon(
+        onPressed: onPick,
+        icon: const Icon(Icons.add_photo_alternate_outlined),
+        label: const Text('Attach a photo'),
+      );
+    }
+    final exifLines = <String>[];
+    final m = metadata;
+    if (m != null) {
+      if (m.dateTaken != null) exifLines.add('Taken ${m.dateTaken}');
+      if (m.gpsLatitude != null && m.gpsLongitude != null) {
+        exifLines.add(
+          'GPS ${m.gpsLatitude!.toStringAsFixed(4)}, '
+          '${m.gpsLongitude!.toStringAsFixed(4)}',
+        );
+      }
+    }
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: 4 / 3,
+            child: Image.file(File(photoPath!), fit: BoxFit.cover),
+          ),
+          if (exifLines.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Text(
+                exifLines.join(' · '),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          Row(
+            children: [
+              TextButton.icon(
+                onPressed: onPick,
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('Replace'),
+              ),
+              TextButton.icon(
+                onPressed: onClear,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Remove'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

@@ -63,10 +63,8 @@ String whosWithMeStep(IdentificationOutcome outcome) {
       if (match.memories.isNotEmpty) {
         lines.add('memories:');
         for (final memory in match.memories.take(_maxMemoriesSurfaced)) {
-          final title = memory['title'] ?? '';
-          final description = memory['description'] ?? '';
-          final tail = description.isNotEmpty ? ' — $description' : '';
-          lines.add('- $title$tail');
+          final tail = memory.description.isNotEmpty ? ' — ${memory.description}' : '';
+          lines.add('- ${memory.title}$tail');
         }
       }
       return lines.join('\n');

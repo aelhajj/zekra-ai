@@ -256,7 +256,7 @@ void main() {
       String relationship = 'daughter',
       String description = '',
       double score = 0.85,
-      List<Map<String, String>> memories = const [],
+      List<MemoryDisplay> memories = const [],
     }) {
       return CandidateContext(
         candidate: FaceCandidate(
@@ -339,8 +339,8 @@ void main() {
     test('memories list each render as bullet with em-dash separator', () {
       final out = whosWithMeStep(IdentificationOutcome.matched(fixture(
         memories: const [
-          {'title': 'Wedding', 'description': '1985 in Tyre'},
-          {'title': 'Beirut visit', 'description': 'summer 2010'},
+          MemoryDisplay(title: 'Wedding', description: '1985 in Tyre'),
+          MemoryDisplay(title: 'Beirut visit', description: 'summer 2010'),
         ],
       )));
       expect(out, contains('memories:'));
@@ -351,7 +351,7 @@ void main() {
     test('memory with empty description omits the em-dash tail', () {
       final out = whosWithMeStep(IdentificationOutcome.matched(fixture(
         memories: const [
-          {'title': 'Wedding', 'description': ''},
+          MemoryDisplay(title: 'Wedding', description: ''),
         ],
       )));
       expect(out, contains('- Wedding'));

@@ -295,7 +295,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(5, 4572274960163416638),
     name: 'MemoryEntity',
-    lastPropertyId: const obx_int.IdUid(7, 6087319241638416046),
+    lastPropertyId: const obx_int.IdUid(8, 4859334829532717346),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -340,6 +340,15 @@ final _entities = <obx_int.ModelEntity>[
         name: 'updatedAt',
         type: 9,
         flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(8, 4859334829532717346),
+        name: 'photoId',
+        type: 11,
+        flags: 520,
+        indexId: const obx_int.IdUid(21, 6789493849928154044),
+        relationField: 'photo',
+        relationTarget: 'PhotoEntity',
       ),
     ],
     relations: <obx_int.ModelRelation>[],
@@ -407,7 +416,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(7, 1589612987192252504),
     name: 'PersonEntity',
-    lastPropertyId: const obx_int.IdUid(7, 6311678853697921597),
+    lastPropertyId: const obx_int.IdUid(8, 5759842738994894624),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -453,6 +462,12 @@ final _entities = <obx_int.ModelEntity>[
         type: 9,
         flags: 0,
       ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(8, 5759842738994894624),
+        name: 'relationship',
+        type: 9,
+        flags: 0,
+      ),
     ],
     relations: <obx_int.ModelRelation>[
       obx_int.ModelRelation(
@@ -482,7 +497,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(8, 1851892889920979361),
     name: 'PhotoEntity',
-    lastPropertyId: const obx_int.IdUid(9, 4100141588538439152),
+    lastPropertyId: const obx_int.IdUid(13, 374508662981057414),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -539,6 +554,33 @@ final _entities = <obx_int.ModelEntity>[
         name: 'occasion',
         type: 9,
         flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(10, 1134623511561319729),
+        name: 'gpsLatitude',
+        type: 8,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(11, 838758772451357037),
+        name: 'gpsLongitude',
+        type: 8,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(12, 5005535819724135176),
+        name: 'orientation',
+        type: 6,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(13, 374508662981057414),
+        name: 'placeId',
+        type: 11,
+        flags: 520,
+        indexId: const obx_int.IdUid(22, 4236118542578863254),
+        relationField: 'place',
+        relationTarget: 'PlaceEntity',
       ),
     ],
     relations: <obx_int.ModelRelation>[],
@@ -921,7 +963,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
     generatorVersion: obx_int.GeneratorVersion.v2025_12_16,
     entities: _entities,
     lastEntityId: const obx_int.IdUid(13, 4943840796135580862),
-    lastIndexId: const obx_int.IdUid(20, 5516479725041545707),
+    lastIndexId: const obx_int.IdUid(22, 4236118542578863254),
     lastRelationId: const obx_int.IdUid(2, 2551181964063274592),
     lastSequenceId: const obx_int.IdUid(0, 0),
     retiredEntityUids: const [],
@@ -1281,7 +1323,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
     ),
     MemoryEntity: obx_int.EntityDefinition<MemoryEntity>(
       model: _entities[4],
-      toOneRelations: (MemoryEntity object) => [],
+      toOneRelations: (MemoryEntity object) => [object.photo],
       toManyRelations: (MemoryEntity object) => {
         obx_int.RelInfo<PersonEntity>.toManyBacklink(1, object.obxId):
             object.people,
@@ -1299,7 +1341,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
             : fbb.writeString(object.date!);
         final createdAtOffset = fbb.writeString(object.createdAt);
         final updatedAtOffset = fbb.writeString(object.updatedAt);
-        fbb.startTable(8);
+        fbb.startTable(9);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, titleOffset);
@@ -1307,6 +1349,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(4, dateOffset);
         fbb.addOffset(5, createdAtOffset);
         fbb.addOffset(6, updatedAtOffset);
+        fbb.addInt64(7, object.photo.targetId);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1339,6 +1382,13 @@ obx_int.ModelDefinition getObjectBoxModel() {
           createdAt: createdAtParam,
           updatedAt: updatedAtParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
+        object.photo.targetId = const fb.Int64Reader().vTableGet(
+          buffer,
+          rootOffset,
+          18,
+          0,
+        );
+        object.photo.attach(store);
         obx_int.InternalToManyAccess.setRelInfo<MemoryEntity>(
           object.people,
           store,
@@ -1441,7 +1491,8 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final notesOffset = object.notes == null
             ? null
             : fbb.writeString(object.notes!);
-        fbb.startTable(8);
+        final relationshipOffset = fbb.writeString(object.relationship);
+        fbb.startTable(9);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, nameOffset);
@@ -1449,6 +1500,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(4, dateOfBirthOffset);
         fbb.addOffset(5, descriptionOffset);
         fbb.addOffset(6, notesOffset);
+        fbb.addOffset(7, relationshipOffset);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1461,6 +1513,9 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final nameParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 8, '');
+        final relationshipParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGet(buffer, rootOffset, 18, '');
         final isSelfParam = const fb.BoolReader().vTableGet(
           buffer,
           rootOffset,
@@ -1479,6 +1534,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final object = PersonEntity(
           uid: uidParam,
           name: nameParam,
+          relationship: relationshipParam,
           isSelf: isSelfParam,
           dateOfBirth: dateOfBirthParam,
           description: descriptionParam,
@@ -1517,7 +1573,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
     ),
     PhotoEntity: obx_int.EntityDefinition<PhotoEntity>(
       model: _entities[7],
-      toOneRelations: (PhotoEntity object) => [],
+      toOneRelations: (PhotoEntity object) => [object.place],
       toManyRelations: (PhotoEntity object) => {
         obx_int.RelInfo<FaceDetectionEntity>.toOneBacklink(
           9,
@@ -1540,7 +1596,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final captionOffset = fbb.writeString(object.caption);
         final locationOffset = fbb.writeString(object.location);
         final occasionOffset = fbb.writeString(object.occasion);
-        fbb.startTable(10);
+        fbb.startTable(14);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, filePathOffset);
@@ -1550,6 +1606,10 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(6, captionOffset);
         fbb.addOffset(7, locationOffset);
         fbb.addOffset(8, occasionOffset);
+        fbb.addFloat64(9, object.gpsLatitude);
+        fbb.addFloat64(10, object.gpsLongitude);
+        fbb.addInt64(11, object.orientation);
+        fbb.addInt64(12, object.place.targetId);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1580,6 +1640,21 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final occasionParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 20, '');
+        final gpsLatitudeParam = const fb.Float64Reader().vTableGetNullable(
+          buffer,
+          rootOffset,
+          22,
+        );
+        final gpsLongitudeParam = const fb.Float64Reader().vTableGetNullable(
+          buffer,
+          rootOffset,
+          24,
+        );
+        final orientationParam = const fb.Int64Reader().vTableGetNullable(
+          buffer,
+          rootOffset,
+          26,
+        );
         final object = PhotoEntity(
           uid: uidParam,
           filePath: filePathParam,
@@ -1589,7 +1664,17 @@ obx_int.ModelDefinition getObjectBoxModel() {
           caption: captionParam,
           location: locationParam,
           occasion: occasionParam,
+          gpsLatitude: gpsLatitudeParam,
+          gpsLongitude: gpsLongitudeParam,
+          orientation: orientationParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
+        object.place.targetId = const fb.Int64Reader().vTableGet(
+          buffer,
+          rootOffset,
+          28,
+          0,
+        );
+        object.place.attach(store);
         obx_int.InternalToManyAccess.setRelInfo<PhotoEntity>(
           object.faces,
           store,
@@ -2222,6 +2307,11 @@ class MemoryEntity_ {
   static final updatedAt = obx.QueryStringProperty<MemoryEntity>(
     _entities[4].properties[6],
   );
+
+  /// See [MemoryEntity.photo].
+  static final photo = obx.QueryRelationToOne<MemoryEntity, PhotoEntity>(
+    _entities[4].properties[7],
+  );
 }
 
 /// [NoteEntity] entity fields to define ObjectBox queries.
@@ -2299,6 +2389,11 @@ class PersonEntity_ {
     _entities[6].properties[6],
   );
 
+  /// See [PersonEntity.relationship].
+  static final relationship = obx.QueryStringProperty<PersonEntity>(
+    _entities[6].properties[7],
+  );
+
   /// see [PersonEntity.memories]
   static final memories = obx.QueryRelationToMany<PersonEntity, MemoryEntity>(
     _entities[6].relations[0],
@@ -2367,6 +2462,26 @@ class PhotoEntity_ {
   /// See [PhotoEntity.occasion].
   static final occasion = obx.QueryStringProperty<PhotoEntity>(
     _entities[7].properties[8],
+  );
+
+  /// See [PhotoEntity.gpsLatitude].
+  static final gpsLatitude = obx.QueryDoubleProperty<PhotoEntity>(
+    _entities[7].properties[9],
+  );
+
+  /// See [PhotoEntity.gpsLongitude].
+  static final gpsLongitude = obx.QueryDoubleProperty<PhotoEntity>(
+    _entities[7].properties[10],
+  );
+
+  /// See [PhotoEntity.orientation].
+  static final orientation = obx.QueryIntegerProperty<PhotoEntity>(
+    _entities[7].properties[11],
+  );
+
+  /// See [PhotoEntity.place].
+  static final place = obx.QueryRelationToOne<PhotoEntity, PlaceEntity>(
+    _entities[7].properties[12],
   );
 
   /// see [PhotoEntity.faces]

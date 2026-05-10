@@ -233,7 +233,7 @@
     },
     {
       "id": "5:4572274960163416638",
-      "lastPropertyId": "7:6087319241638416046",
+      "lastPropertyId": "8:4859334829532717346",
       "name": "MemoryEntity",
       "properties": [
         {
@@ -273,6 +273,14 @@
           "id": "7:6087319241638416046",
           "name": "updatedAt",
           "type": 9
+        },
+        {
+          "id": "8:4859334829532717346",
+          "name": "photoId",
+          "indexId": "21:6789493849928154044",
+          "type": 11,
+          "flags": 520,
+          "relationTarget": "PhotoEntity"
         }
       ],
       "relations": []
@@ -325,7 +333,7 @@
     },
     {
       "id": "7:1589612987192252504",
-      "lastPropertyId": "7:6311678853697921597",
+      "lastPropertyId": "8:5759842738994894624",
       "name": "PersonEntity",
       "properties": [
         {
@@ -365,6 +373,11 @@
           "id": "7:6311678853697921597",
           "name": "notes",
           "type": 9
+        },
+        {
+          "id": "8:5759842738994894624",
+          "name": "relationship",
+          "type": 9
         }
       ],
       "relations": [
@@ -382,7 +395,7 @@
     },
     {
       "id": "8:1851892889920979361",
-      "lastPropertyId": "9:4100141588538439152",
+      "lastPropertyId": "13:374508662981057414",
       "name": "PhotoEntity",
       "properties": [
         {
@@ -432,6 +445,29 @@
           "id": "9:4100141588538439152",
           "name": "occasion",
           "type": 9
+        },
+        {
+          "id": "10:1134623511561319729",
+          "name": "gpsLatitude",
+          "type": 8
+        },
+        {
+          "id": "11:838758772451357037",
+          "name": "gpsLongitude",
+          "type": 8
+        },
+        {
+          "id": "12:5005535819724135176",
+          "name": "orientation",
+          "type": 6
+        },
+        {
+          "id": "13:374508662981057414",
+          "name": "placeId",
+          "indexId": "22:4236118542578863254",
+          "type": 11,
+          "flags": 520,
+          "relationTarget": "PlaceEntity"
         }
       ],
       "relations": []
@@ -717,7 +753,7 @@
     }
   ],
   "lastEntityId": "13:4943840796135580862",
-  "lastIndexId": "20:5516479725041545707",
+  "lastIndexId": "22:4236118542578863254",
   "lastRelationId": "2:2551181964063274592",
   "lastSequenceId": "0:0",
   "modelVersion": 5,

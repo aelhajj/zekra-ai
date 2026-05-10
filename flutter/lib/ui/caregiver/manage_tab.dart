@@ -9,6 +9,7 @@ import '../../main.dart';
 import '../../models/entities.dart';
 import '../../models/relation_types.dart';
 import '../../vision/clustering.dart';
+import '../../vision/exif.dart';
 import '../../vision/face_embedder.dart';
 import '../../vision/face_search.dart';
 import '../../vision/ingest_pipeline.dart';
@@ -2009,9 +2010,13 @@ class _MemoryFormPage extends StatefulWidget {
 
 class _MemoryFormPageState extends State<_MemoryFormPage> {
   final _formKey = GlobalKey<FormState>();
+  final _picker = ImagePicker();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _dateController = TextEditingController();
+
+  String? _photoPath;
+  PhotoMetadata? _photoMetadata;
 
   @override
   void dispose() {
@@ -2021,7 +2026,27 @@ class _MemoryFormPageState extends State<_MemoryFormPage> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _pickPhoto() async {
+    final picked = await _picker.pickImage(source: ImageSource.gallery);
+    if (picked == null) return;
+    final metadata = await extractMetadata(picked.path);
+    setState(() {
+      _photoPath = picked.path;
+      _photoMetadata = metadata;
+      if (metadata.dateTaken != null && _dateController.text.trim().isEmpty) {
+        _dateController.text = metadata.dateTaken!;
+      }
+    });
+  }
+
+  void _clearPhoto() {
+    setState(() {
+      _photoPath = null;
+      _photoMetadata = null;
+    });
+  }
+
+  Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
 
     const uuid = Uuid();
@@ -2031,11 +2056,34 @@ class _MemoryFormPageState extends State<_MemoryFormPage> {
       description: _descriptionController.text.trim(),
       date: _dateController.text.trim().isNotEmpty ? _dateController.text.trim() : null,
     );
+
+    if (_photoPath != null) {
+      final metadata = _photoMetadata ?? await extractMetadata(_photoPath!);
+      final photo = PhotoEntity(
+        uid: 'ph_${uuid.v4().substring(0, 12)}',
+        filePath: _photoPath!,
+        label: '',
+        dateTaken: metadata.dateTaken,
+        gpsLatitude: metadata.gpsLatitude,
+        gpsLongitude: metadata.gpsLongitude,
+        orientation: metadata.orientation,
+      );
+      if (metadata.gpsLatitude != null && metadata.gpsLongitude != null) {
+        photo.place.target = widget.store.findPlaceForCoordinates(
+          metadata.gpsLatitude!,
+          metadata.gpsLongitude!,
+        );
+      }
+      widget.store.putPhoto(photo);
+      memory.photo.target = photo;
+    }
+
     widget.store.putMemory(memory);
 
     widget.person.memories.add(memory);
     widget.store.putPerson(widget.person);
 
+    if (!mounted) return;
     Navigator.pop(context, true);
   }
 
@@ -2077,6 +2125,13 @@ class _MemoryFormPageState extends State<_MemoryFormPage> {
                 hintText: 'e.g. 1985, Summer 2003',
               ),
             ),
+            gapMedium,
+            _PerPersonPhotoTile(
+              photoPath: _photoPath,
+              metadata: _photoMetadata,
+              onPick: _pickPhoto,
+              onClear: _clearPhoto,
+            ),
             gapLarge,
             FilledButton(
               onPressed: _save,
@@ -2084,6 +2139,81 @@ class _MemoryFormPageState extends State<_MemoryFormPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ─── Per-person photo picker tile ───────────────────────────────────────────
+
+class _PerPersonPhotoTile extends StatelessWidget {
+  final String? photoPath;
+  final PhotoMetadata? metadata;
+  final VoidCallback onPick;
+  final VoidCallback onClear;
+
+  const _PerPersonPhotoTile({
+    required this.photoPath,
+    required this.metadata,
+    required this.onPick,
+    required this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (photoPath == null) {
+      return OutlinedButton.icon(
+        onPressed: onPick,
+        icon: const Icon(Icons.add_photo_alternate_outlined),
+        label: const Text("Attach a photo"),
+      );
+    }
+    final exifLines = <String>[];
+    final m = metadata;
+    if (m != null) {
+      if (m.dateTaken != null) exifLines.add("Taken ${m.dateTaken}");
+      if (m.gpsLatitude != null && m.gpsLongitude != null) {
+        exifLines.add(
+          "GPS ${m.gpsLatitude!.toStringAsFixed(4)}, "
+          "${m.gpsLongitude!.toStringAsFixed(4)}",
+        );
+      }
+    }
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: 4 / 3,
+            child: Image.file(File(photoPath!), fit: BoxFit.cover),
+          ),
+          if (exifLines.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Text(
+                exifLines.join(" · "),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          Row(
+            children: [
+              TextButton.icon(
+                onPressed: onPick,
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text("Replace"),
+              ),
+              TextButton.icon(
+                onPressed: onClear,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text("Remove"),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

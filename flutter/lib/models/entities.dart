@@ -67,8 +67,24 @@ class PhotoEntity {
   String location;
   String occasion;
 
+  /// WGS-84 latitude/longitude pulled from EXIF GPSLatitude/GPSLongitude at
+  /// ingest time. Null when the photo has no GPS (screenshots, scrubbed
+  /// uploads, HEIC on a platform native_exif can't read). Used to auto-link
+  /// the photo to a caregiver-onboarded [PlaceEntity] via [place].
+  double? gpsLatitude;
+  double? gpsLongitude;
+
+  /// EXIF orientation (1–8). Renderer can rotate without re-encoding so the
+  /// original file stays untouched on disk.
+  int? orientation;
+
   @Backlink('photo')
   final faces = ToMany<FaceDetectionEntity>();
+
+  /// Auto-resolved during ingest: the [PlaceEntity] the photo was taken at,
+  /// inferred by checking [gpsLatitude]/[gpsLongitude] against each saved
+  /// place's `radiusMeters`. Null when GPS is missing or no place matches.
+  final place = ToOne<PlaceEntity>();
 
   PhotoEntity({
     required this.uid,
@@ -79,6 +95,9 @@ class PhotoEntity {
     this.caption = '',
     this.location = '',
     this.occasion = '',
+    this.gpsLatitude,
+    this.gpsLongitude,
+    this.orientation,
   }) : uploadedAt = uploadedAt ?? DateTime.now().toIso8601String();
 }
 
@@ -141,6 +160,12 @@ class MemoryEntity {
   /// People involved in this memory. Backlinked via PersonEntity.memories.
   @Backlink('memories')
   final people = ToMany<PersonEntity>();
+
+  /// Optional photo this memory is built around — the wedding photo for
+  /// "Wedding 1985", a snapshot for "Trip to the lake". 1:1: each memory
+  /// has at most one photo, each photo belongs to at most one memory.
+  /// Memories without a photo (e.g. "Mom's apple pie story") leave this null.
+  final photo = ToOne<PhotoEntity>();
 
   MemoryEntity({
     required this.uid,

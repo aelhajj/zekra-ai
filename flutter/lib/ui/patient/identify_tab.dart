@@ -62,8 +62,15 @@ class _IdentifyTabState extends State<IdentifyTab> {
 
       final person = people.first;
       final memories = store.memoriesForPerson(person.uid);
-      final memoryMaps = memories.take(5).map((m) {
-        return <String, String>{'title': m.title, 'description': m.description};
+      final memoryDisplays = memories.take(5).map((m) {
+        final photo = m.photo.target;
+        return MemoryDisplay(
+          title: m.title,
+          description: m.description,
+          date: m.date,
+          photoFilePath: photo?.filePath,
+          placeLabel: photo?.place.target?.label,
+        );
       }).toList();
 
       final relation = describeRelationToSelf(person.uid, store.relationGraphSnapshot());
@@ -78,7 +85,7 @@ class _IdentifyTabState extends State<IdentifyTab> {
             ),
             relationship: relation,
             description: person.description ?? '',
-            memories: memoryMaps,
+            memories: memoryDisplays,
           ),
         ];
         _errorMessage = 'Face model not loaded — showing demo result.';
@@ -301,10 +308,7 @@ class _PersonResultCard extends StatelessWidget {
               Text('Shared memories', style: theme.textTheme.titleMedium),
               gapSmall,
               for (final memory in context.memories) ...[
-                _MemoryTile(
-                  title: memory['title'] ?? '',
-                  description: memory['description'] ?? '',
-                ),
+                _MemoryTile(memory: memory),
               ],
             ],
           ],
@@ -315,33 +319,62 @@ class _PersonResultCard extends StatelessWidget {
 }
 
 class _MemoryTile extends StatelessWidget {
-  final String title;
-  final String description;
-  const _MemoryTile({required this.title, required this.description});
+  final MemoryDisplay memory;
+  const _MemoryTile({required this.memory});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final placeLabel = memory.placeLabel;
+    final date = memory.date;
+    final photoFilePath = memory.photoFilePath;
+
+    final subtitleParts = <String>[
+      if (date != null && date.isNotEmpty) date,
+      if (placeLabel != null && placeLabel.isNotEmpty) placeLabel,
+    ];
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Semantics(
-        label: 'Memory: $title. $description',
+        label: 'Memory: ${memory.title}. ${memory.description}',
         child: Container(
-          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: colors.surfaceContainerHighest,
             borderRadius: BorderRadius.circular(12),
           ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: theme.textTheme.titleMedium),
-              if (description.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(description, style: theme.textTheme.bodyMedium),
-              ],
+              if (photoFilePath != null)
+                AspectRatio(
+                  aspectRatio: 4 / 3,
+                  child: Image.file(File(photoFilePath), fit: BoxFit.cover),
+                ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(memory.title, style: theme.textTheme.titleMedium),
+                    if (subtitleParts.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitleParts.join(' · '),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    if (memory.description.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(memory.description, style: theme.textTheme.bodyMedium),
+                    ],
+                  ],
+                ),
+              ),
             ],
           ),
         ),

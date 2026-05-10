@@ -84,15 +84,29 @@ Future<IngestResult> runIngestPipeline(
 
   for (final path in imagePaths) {
     final photoUid = 'ph_${uuid.v4().substring(0, 12)}';
-    final metadata = extractMetadata(path);
-    final dateTaken = metadata['date_taken'] as String?;
+    final metadata = await extractMetadata(path);
+    final dateTaken = metadata.dateTaken;
 
     final photo = PhotoEntity(
       uid: photoUid,
       filePath: path,
       label: batchLabel ?? '',
       dateTaken: dateTaken,
+      gpsLatitude: metadata.gpsLatitude,
+      gpsLongitude: metadata.gpsLongitude,
+      orientation: metadata.orientation,
     );
+
+    // GPS-driven place inference: if EXIF carries coordinates and they fall
+    // inside a saved place's radius, auto-link.
+    if (metadata.gpsLatitude != null && metadata.gpsLongitude != null) {
+      final matched = store.findPlaceForCoordinates(
+        metadata.gpsLatitude!,
+        metadata.gpsLongitude!,
+      );
+      if (matched != null) photo.place.target = matched;
+    }
+
     store.putPhoto(photo);
     photos.add(photo);
     photoDates[photoUid] = dateTaken;
