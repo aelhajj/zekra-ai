@@ -50,6 +50,13 @@ String whosWithMeStep(IdentificationOutcome outcome) {
     case IdentifyStatus.matched:
       final match = outcome.match!;
       final candidate = match.candidate;
+      // `relationship: you` comes back when the matched face is the
+      // patient's own profile (mirror selfie, photo of themselves). Tag a
+      // dedicated step so the model can reply "That's you, <name>" instead
+      // of treating it as a third-party identification.
+      if (match.relationship == 'you') {
+        return 'STEP=self\nname: ${candidate.personName}';
+      }
       final tier =
           candidate.score >= confidenceHigh ? 'identified' : 'low_confidence';
       final lines = <String>[

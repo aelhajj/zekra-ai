@@ -2,13 +2,13 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../vision/exif.dart';
+import '../shared/photo_source_picker.dart';
 
 /// Caregiver-only screen. Cross-person memory list — distinct from the
 /// per-person "Add Memory" form embedded in `manage_tab.dart` which forces a
@@ -32,13 +32,13 @@ class _MemoriesScreenState extends ConsumerState<MemoriesScreen> {
 
   Future<void> _addMemory() async {
     await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const _MemoryFormPage()),
+      MaterialPageRoute(builder: (_) => const MemoryFormPage()),
     );
   }
 
   Future<void> _editMemory(MemoryEntity memory) async {
     await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => _MemoryFormPage(existing: memory)),
+      MaterialPageRoute(builder: (_) => MemoryFormPage(existing: memory)),
     );
   }
 
@@ -188,19 +188,18 @@ class _MemoryTile extends StatelessWidget {
 
 // ─── Form page (create + edit) ──────────────────────────────────────────────
 
-class _MemoryFormPage extends ConsumerStatefulWidget {
+class MemoryFormPage extends ConsumerStatefulWidget {
   final MemoryEntity? existing;
 
-  const _MemoryFormPage({this.existing});
+  const MemoryFormPage({super.key, this.existing});
 
   @override
-  ConsumerState<_MemoryFormPage> createState() => _MemoryFormPageState();
+  ConsumerState<MemoryFormPage> createState() => _MemoryFormPageState();
 }
 
-class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
+class _MemoryFormPageState extends ConsumerState<MemoryFormPage> {
   late final ZekraStore _store;
   final _uuid = const Uuid();
-  final _picker = ImagePicker();
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
@@ -209,13 +208,16 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
   final Set<String> _selectedPersonUids = {};
   bool _isSaving = false;
 
-  /// Path of the photo the caregiver picked for this memory (or the existing
-  /// photo's filePath when editing). Null when the memory is text-only.
+  /// Path of the photo the caregiver picked for this memory (the in-app
+  /// PhotoEntity's path when [_existingPhoto] is set, or a fresh gallery file
+  /// when the caregiver picked from the camera roll). Null when the memory
+  /// is text-only.
   String? _photoPath;
 
-  /// True when the photo originated from the existing memory (edit flow) and
-  /// we should keep its uid + EXIF instead of creating a new PhotoEntity.
-  bool _photoIsExisting = false;
+  /// Set when the picked photo is already in Zekra's library (the edit
+  /// flow's prior memory.photo, OR a row chosen from "From Zekra photos").
+  /// When non-null, save() reuses this entity instead of inserting a new row.
+  PhotoEntity? _existingPhoto;
   PhotoMetadata? _photoMetadata;
 
   @override
@@ -228,10 +230,16 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
       _descriptionController.text = existing.description;
       _dateController.text = existing.date ?? '';
       _selectedPersonUids.addAll(existing.people.map((p) => p.uid));
-      final existingPhoto = existing.photo.target;
-      if (existingPhoto != null) {
-        _photoPath = existingPhoto.filePath;
-        _photoIsExisting = true;
+      final priorPhoto = existing.photo.target;
+      if (priorPhoto != null) {
+        _photoPath = priorPhoto.filePath;
+        _existingPhoto = priorPhoto;
+        _photoMetadata = PhotoMetadata(
+          dateTaken: priorPhoto.dateTaken,
+          gpsLatitude: priorPhoto.gpsLatitude,
+          gpsLongitude: priorPhoto.gpsLongitude,
+          orientation: priorPhoto.orientation,
+        );
       }
     }
   }
@@ -245,19 +253,17 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
   }
 
   Future<void> _pickPhoto() async {
-    // No imageQuality cap so EXIF (date + GPS) survives — Android re-encodes
-    // when set, which strips metadata. Same rationale as the bulk ingest.
-    final picked = await _picker.pickImage(source: ImageSource.gallery);
-    if (picked == null) return;
-    final metadata = await extractMetadata(picked.path);
+    final result = await pickPhotoSource(context, _store);
+    if (result == null) return;
     setState(() {
-      _photoPath = picked.path;
-      _photoIsExisting = false;
-      _photoMetadata = metadata;
+      _photoPath = result.filePath;
+      _existingPhoto = result.existingPhoto;
+      _photoMetadata = result.metadata;
       // Prefill the date field from EXIF when the caregiver hasn't typed
       // anything yet — they can still overwrite it.
-      if (metadata.dateTaken != null && _dateController.text.trim().isEmpty) {
-        _dateController.text = metadata.dateTaken!;
+      final dateTaken = result.metadata?.dateTaken;
+      if (dateTaken != null && _dateController.text.trim().isEmpty) {
+        _dateController.text = dateTaken;
       }
     });
   }
@@ -265,7 +271,7 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
   void _clearPhoto() {
     setState(() {
       _photoPath = null;
-      _photoIsExisting = false;
+      _existingPhoto = null;
       _photoMetadata = null;
     });
   }
@@ -292,12 +298,16 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
 
     try {
       // Photo handling: three cases.
-      //   1) Caregiver picked a fresh photo → create PhotoEntity, run EXIF
-      //      place-match, link it to the memory.
-      //   2) Editing & kept the existing photo → re-attach the same row.
-      //   3) Editing & cleared the photo → leave memory.photo null and let
-      //      the orphaned PhotoEntity stay (it may be referenced elsewhere).
-      if (_photoPath != null && !_photoIsExisting) {
+      //   1) Caregiver picked an in-app PhotoEntity (edit-flow re-attach OR
+      //      "From Zekra photos") → reuse the entity so we don't duplicate
+      //      rows, EXIF, faces, or place links.
+      //   2) Caregiver picked a fresh gallery photo → create PhotoEntity,
+      //      run EXIF place-match, link it.
+      //   3) Cleared the photo → leave memory.photo null. The prior
+      //      PhotoEntity (if any) stays — it may be referenced elsewhere.
+      if (_existingPhoto != null) {
+        memory.photo.target = _existingPhoto;
+      } else if (_photoPath != null) {
         final metadata = _photoMetadata ?? await extractMetadata(_photoPath!);
         final newPhoto = PhotoEntity(
           uid: 'ph_${_uuid.v4().substring(0, 12)}',
@@ -316,8 +326,6 @@ class _MemoryFormPageState extends ConsumerState<_MemoryFormPage> {
         }
         _store.putPhoto(newPhoto);
         memory.photo.target = newPhoto;
-      } else if (_photoPath != null && _photoIsExisting) {
-        memory.photo.target = existing?.photo.target;
       }
 
       _store.putMemory(memory);

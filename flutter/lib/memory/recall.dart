@@ -40,12 +40,12 @@ int pruneExpiredNotes(ZekraStore store, {DateTime? now}) {
   return pruned;
 }
 
-/// Delete notes whose [DecayCategory] has crossed the STALE threshold.
+/// Delete notes whose [NoteKind] has crossed the STALE threshold.
 ///
-/// Volatile notes (object locations, ad-hoc observations) go stale at 24h;
-/// slow-decay notes (routines, habits) at 7 days. Permanent + event notes
-/// are never stale by category — `event` notes use [pruneExpiredNotes]
-/// against their explicit `eventExpires` field instead.
+/// `object` notes (placements, ad-hoc observations) go stale at 24h;
+/// `routine` notes (recurring patterns) at 7 days. `preference`, `fact`,
+/// and `event` are never stale by kind — `event` notes use
+/// [pruneExpiredNotes] against their explicit `eventExpires` field instead.
 ///
 /// Returns the number of notes deleted. Idempotent — a second call within
 /// the same wall-clock minute is a no-op.
@@ -53,9 +53,9 @@ int pruneStaleNotes(ZekraStore store, {DateTime? now}) {
   final stamp = now ?? DateTime.now();
   var pruned = 0;
   for (final note in store.listNotes()) {
-    final category = DecayCategory.fromValue(note.category);
+    final kind = NoteKind.fromValue(note.category);
     final observed = DateTime.tryParse(note.observedAt) ?? stamp;
-    if (freshnessTier(observed, category, now: stamp) == FreshnessTier.stale) {
+    if (freshnessTier(observed, kind, now: stamp) == FreshnessTier.stale) {
       store.deleteNote(note.obxId);
       pruned++;
     }
@@ -79,11 +79,11 @@ List<RecallResult> recallTopic(ZekraStore store, String topic) {
   final groups = <String, _NoteGroup>{};
   for (final note in notes) {
     final observed = DateTime.tryParse(note.observedAt) ?? now;
-    final category = DecayCategory.fromValue(note.category);
+    final kind = NoteKind.fromValue(note.category);
 
     final group = groups.putIfAbsent(
       note.content,
-      () => _NoteGroup(count: 0, lastObserved: observed, category: category),
+      () => _NoteGroup(count: 0, lastObserved: observed, kind: kind),
     );
     group.count++;
     if (observed.isAfter(group.lastObserved)) {
@@ -101,7 +101,7 @@ List<RecallResult> recallTopic(ZekraStore store, String topic) {
       content: entry.key,
       count: group.count,
       lastObserved: group.lastObserved,
-      freshness: freshnessTier(group.lastObserved, group.category),
+      freshness: freshnessTier(group.lastObserved, group.kind),
       score: recallScore(group.count, group.lastObserved),
       isCurrent: entry.key == mostRecentContent,
     );
@@ -119,11 +119,11 @@ List<RecallResult> recallTopic(ZekraStore store, String topic) {
 class _NoteGroup {
   int count;
   DateTime lastObserved;
-  DecayCategory category;
+  NoteKind kind;
 
   _NoteGroup({
     required this.count,
     required this.lastObserved,
-    required this.category,
+    required this.kind,
   });
 }

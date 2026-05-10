@@ -1,26 +1,46 @@
-/// How quickly a Note goes stale.
-enum DecayCategory {
-  volatile_,   // location observations, <24h (trailing _ avoids Dart keyword)
-  slowDecay,   // routines, habits, <7d
-  permanent,   // identity facts, never expires
-  event;       // expires after a specific date
+/// Semantic kind of a Note, which also determines decay behaviour.
+///
+/// The model picks one of these when calling `make_note`. Decay rates are
+/// derived from the kind (see `memory/decay.dart` for the mapping).
+///
+/// Backwards compatibility: `fromValue` accepts both the new semantic
+/// strings (`object`, `routine`, `preference`, `fact`, `event`) and the
+/// legacy decay-rate strings (`volatile`, `slow_decay`, `permanent`,
+/// `event`) that earlier ObjectBox rows may carry.
+enum NoteKind {
+  object,      // placement of a thing — "keys on counter" — decays in ~24h
+  routine,     // recurring patterns ("walk Sundays", "tea 4pm") — decays in ~7d
+  preference,  // likes / dislikes / lasting taste — never decays
+  fact,        // relationships, identity, standing info — never decays
+  event;       // date-bound — expires by `eventExpires`
 
-  /// Serialization name matching the Python StrEnum values.
+  /// Serialization name. Stored in `NoteEntity.category`.
   String get value => switch (this) {
-    volatile_ => 'volatile',
-    slowDecay => 'slow_decay',
-    permanent => 'permanent',
+    object => 'object',
+    routine => 'routine',
+    preference => 'preference',
+    fact => 'fact',
     event => 'event',
   };
 
-  static DecayCategory fromValue(String v) => switch (v) {
-    'volatile' => volatile_,
-    'slow_decay' => slowDecay,
-    'permanent' => permanent,
+  static NoteKind fromValue(String v) => switch (v) {
+    // New semantic values
+    'object' => object,
+    'routine' => routine,
+    'preference' => preference,
+    'fact' => fact,
     'event' => event,
-    _ => volatile_,
+    // Legacy decay-rate values that older rows may still carry
+    'volatile' => object,
+    'slow_decay' => routine,
+    'permanent' => fact,
+    _ => object,
   };
 }
+
+/// Legacy alias kept for any external code that referenced the old name.
+/// New code should use [NoteKind] directly.
+typedef DecayCategory = NoteKind;
 
 /// How confidently the agent should present a note.
 enum FreshnessTier {

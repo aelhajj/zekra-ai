@@ -259,7 +259,11 @@ class NoteEntity {
   String topic;
   String content;
 
-  /// Stored as DecayCategory.value string.
+  /// Stored as `NoteKind.value` (e.g. `'object'`, `'routine'`,
+  /// `'preference'`, `'fact'`, `'event'`). Field name is kept as `category`
+  /// for ObjectBox schema stability — historic rows may still hold the
+  /// legacy strings (`volatile`, `slow_decay`, `permanent`) which
+  /// `NoteKind.fromValue` maps to the modern kinds at read time.
   String category;
 
   String? eventExpires;
@@ -269,7 +273,7 @@ class NoteEntity {
     required this.uid,
     required this.topic,
     required this.content,
-    this.category = 'volatile',
+    this.category = 'object',
     this.eventExpires,
     String? observedAt,
   }) : observedAt = observedAt ?? DateTime.now().toIso8601String();

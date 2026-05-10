@@ -26,6 +26,14 @@ class SpeechService {
   // tapping the mic has begun to speak).
   _SpeechSession? _session;
 
+  // Bumped on every start / stop / cancel so a start() that's still awaiting
+  // initialization or a stale-cancel can detect that a stop()/cancel() came
+  // in while it was suspended, and bail before actually firing the recorder.
+  // Without this, press-and-hold tiles race: pointerDown→start (suspended on
+  // an await), pointerUp→stop (no-op because plugin.isListening is still
+  // false), then start resumes and the recorder turns on after release.
+  int _generation = 0;
+
   SpeechService({SpeechToText? speech}) : _speech = speech ?? SpeechToText();
 
   /// True when the recognizer is currently capturing audio. Mirrors
@@ -55,14 +63,31 @@ class SpeechService {
     Duration pauseFor = const Duration(milliseconds: 1200),
     Duration listenFor = const Duration(seconds: 30),
   }) async {
+    final myGen = ++_generation;
     final ready = await _ensureInitialized();
+    if (myGen != _generation) return; // raced with stop()/cancel()
     if (!ready) {
       onError('Voice input is not available on this device.');
       return;
     }
-    if (_speech.isListening) return;
 
-    _session = _SpeechSession(
+    // Proactively drop any lingering recognizer state. After a few taps the
+    // platform plugin can leave `isListening=true` because cancel()/stop()
+    // resolves before the underlying recognizer fully releases the mic. The
+    // old guard (`if (isListening) return;`) silently no-op'd here, leaving
+    // the caller's UI stuck in "listening" forever waiting for callbacks
+    // that no session could fire.
+    _session = null;
+    if (_speech.isListening) {
+      try {
+        await _speech.cancel();
+      } catch (e) {
+        debugPrint('SpeechService: stale-cancel threw: $e');
+      }
+      if (myGen != _generation) return; // raced
+    }
+
+    final session = _SpeechSession(
       onPartial: onPartial,
       onFinal: onFinal,
       onError: onError,
@@ -70,23 +95,45 @@ class SpeechService {
       pauseFor: pauseFor,
       deadline: DateTime.now().add(listenFor),
     );
-    await _listen();
+    _session = session;
+    try {
+      await _listen();
+    } catch (e) {
+      // Same contract as a platform error: clear the session so the next tap
+      // starts clean, and surface a friendly message so the caller's mic
+      // state doesn't stay frozen.
+      debugPrint('SpeechService: listen() threw: $e');
+      if (_session == session) _session = null;
+      onError("I couldn't start the mic — try again.");
+    }
   }
 
   /// Stop listening and let the recognizer emit one last final result.
   /// Use after a deliberate user tap on the mic. Use [cancel] to drop the
   /// in-flight transcript instead.
   Future<void> stop() async {
+    ++_generation; // invalidate any in-flight start() that's still suspended
     _session = null;
-    if (!_speech.isListening) return;
-    await _speech.stop();
+    // Don't gate on `isListening` — the press-and-hold UX races with platform
+    // status callbacks, and an early `stop()` would silently no-op while
+    // `start()` quietly proceeds to engage the recognizer after release.
+    // Calling `_speech.stop()` when nothing is listening is a safe no-op.
+    try {
+      await _speech.stop();
+    } catch (e) {
+      debugPrint('SpeechService: stop() threw: $e');
+    }
   }
 
   /// Drop the in-flight transcript without emitting a final result.
   Future<void> cancel() async {
+    ++_generation; // invalidate any in-flight start() that's still suspended
     _session = null;
-    if (!_speech.isListening) return;
-    await _speech.cancel();
+    try {
+      await _speech.cancel();
+    } catch (e) {
+      debugPrint('SpeechService: cancel() threw: $e');
+    }
   }
 
   Future<void> _listen() async {
