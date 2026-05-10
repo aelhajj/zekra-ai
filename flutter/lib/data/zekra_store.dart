@@ -315,7 +315,31 @@ class ZekraStore {
         return recent.firstWhere((l) => !l.skipped).obxId;
       }
     }
-    return medLogBox.put(log);
+    final obxId = medLogBox.put(log);
+    // Close out the per-dose reminder for the same calendar day so it
+    // stops appearing in `today_summary`'s "Due today" list. Skipped
+    // logs also close the reminder — the patient shouldn't be re-nudged
+    // for a dose the caregiver explicitly recorded as missed.
+    final takenAt = DateTime.tryParse(log.takenAt);
+    if (takenAt != null) {
+      _closeMedRemindersFor(schedule, takenAt);
+    }
+    return obxId;
+  }
+
+  void _closeMedRemindersFor(MedScheduleEntity schedule, DateTime when) {
+    final dayStart = DateTime(when.year, when.month, when.day);
+    final dayEnd = dayStart.add(const Duration(days: 1));
+    for (final reminder in schedule.reminders) {
+      if (reminder.done) continue;
+      final triggerAt = reminder.triggerAt;
+      if (triggerAt == null) continue;
+      final dt = DateTime.tryParse(triggerAt);
+      if (dt == null) continue;
+      if (!dt.isBefore(dayStart) && dt.isBefore(dayEnd)) {
+        markReminderDone(reminder.uid);
+      }
+    }
   }
 
   static const Duration _medLogDedupeWindow = Duration(seconds: 60);

@@ -67,13 +67,13 @@ class TtsService {
         // Force Google TTS when present — Samsung's default ships without an
         // English voice pack on some Pixels, which makes speak() silently
         // succeed with zero audio.
-        final engines = (await _tts.getEngines) as List?;
+        final engines = _stringList(await _tts.getEngines);
         debugPrint('TtsService: engines=$engines');
-        if (engines != null && engines.contains('com.google.android.tts')) {
+        if (engines.contains('com.google.android.tts')) {
           await _tts.setEngine('com.google.android.tts');
         }
       }
-      final languages = (await _tts.getLanguages) as List?;
+      final languages = _stringList(await _tts.getLanguages);
       debugPrint('TtsService: languages=$languages');
       await _tts.setLanguage('en-US');
       await _tts.setSpeechRate(0.45);
@@ -86,4 +86,12 @@ class TtsService {
 
   String _preview(String text) =>
       text.length <= 40 ? text : '${text.substring(0, 40)}…';
+
+  /// `flutter_tts` returns `dynamic` from its platform-channel calls; coerce
+  /// to a string list defensively so a platform that returns `null` or a
+  /// surprise type doesn't crash the warm-up path.
+  List<String> _stringList(Object? raw) {
+    if (raw is! List) return const [];
+    return [for (final item in raw) if (item is String) item];
+  }
 }

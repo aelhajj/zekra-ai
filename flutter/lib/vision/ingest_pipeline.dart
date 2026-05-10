@@ -103,6 +103,13 @@ Future<IngestResult> runIngestPipeline(
   // Step 2: Detect faces in each photo (one at a time to manage memory)
   final allDetections = <DetectedFace>[];
 
+  // Bail out the whole ingest run after this many consecutive failures —
+  // one bad image is normal (corrupt/unsupported), but a streak almost
+  // always means the detector itself is wedged (model not loaded, OOM,
+  // permission denied) and continuing just burns time silently.
+  const consecutiveFailureBail = 3;
+  var consecutiveFailures = 0;
+
   for (var i = 0; i < photos.length; i++) {
     final photo = photos[i];
     debugPrint('Ingest: detecting faces in photo ${i + 1}/${photos.length}');
@@ -128,9 +135,30 @@ Future<IngestResult> runIngestPipeline(
       }
 
       allDetections.addAll(detections);
-    } catch (e) {
-      debugPrint('Ingest: failed on photo ${i + 1}: $e');
-      // Continue with remaining photos instead of aborting
+      consecutiveFailures = 0;
+    } on FileSystemException catch (e, s) {
+      // Corrupt / unreadable photo. One-off, log and skip — caregiver will
+      // see the missing photo in the review payload.
+      debugPrint('Ingest: filesystem error on photo ${i + 1} (${photo.filePath}): $e\n$s');
+      consecutiveFailures += 1;
+    } on FormatException catch (e, s) {
+      // Image bytes parsed but didn't match what the detector wanted (HEIC
+      // payload, weird colorspace). Skip this one.
+      debugPrint('Ingest: format error on photo ${i + 1} (${photo.filePath}): $e\n$s');
+      consecutiveFailures += 1;
+    } catch (e, s) {
+      // Unknown failure — could be a per-photo bug or a stuck detector.
+      // Log with full stack so the cause is visible upstream.
+      debugPrint('Ingest: detector error on photo ${i + 1} (${photo.filePath}): $e\n$s');
+      consecutiveFailures += 1;
+    }
+
+    if (consecutiveFailures >= consecutiveFailureBail) {
+      throw StateError(
+        'Ingest aborted after $consecutiveFailures consecutive detector '
+        'failures (last photo: ${photo.filePath}). The face detector is '
+        'likely wedged — restart the app or reload the model.',
+      );
     }
 
     // Yield to allow GC between photos (large images use significant memory)

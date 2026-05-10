@@ -1,80 +1,105 @@
 import 'dart:io';
-import 'dart:typed_data';
 
-/// Extract EXIF metadata from an image file.
+import 'package:flutter/foundation.dart';
+import 'package:native_exif/native_exif.dart';
+
+/// EXIF metadata extracted from a photo. All fields are optional — the photo
+/// may be a screenshot, a downloaded image stripped of EXIF, or a HEIC on a
+/// platform without HEIC support.
+class PhotoMetadata {
+  /// ISO date 'YYYY-MM-DD' parsed from DateTimeOriginal.
+  final String? dateTaken;
+
+  /// WGS-84 latitude in decimal degrees, sign applied from GPSLatitudeRef.
+  final double? gpsLatitude;
+
+  /// WGS-84 longitude in decimal degrees, sign applied from GPSLongitudeRef.
+  final double? gpsLongitude;
+
+  /// EXIF orientation tag (1–8). Helpful when displaying the original file
+  /// without re-encoding — the renderer can rotate accordingly.
+  final int? orientation;
+
+  const PhotoMetadata({
+    this.dateTaken,
+    this.gpsLatitude,
+    this.gpsLongitude,
+    this.orientation,
+  });
+
+  bool get isEmpty =>
+      dateTaken == null &&
+      gpsLatitude == null &&
+      gpsLongitude == null &&
+      orientation == null;
+}
+
+/// Read EXIF from [imagePath] using the OS-native EXIF library (iOS / Android).
 ///
-/// Currently only `date_taken` is extracted (DateTimeOriginal tag).
-/// Returns an empty map if EXIF is missing or unreadable.
-Map<String, dynamic> extractMetadata(String imagePath) {
+/// Best-effort: returns an empty [PhotoMetadata] when EXIF is missing,
+/// unreadable, or the platform doesn't support the format. Never throws.
+///
+/// On desktop (macOS dev runs) `native_exif` throws on the platform channel;
+/// we catch and degrade to empty rather than failing the ingest pipeline.
+Future<PhotoMetadata> extractMetadata(String imagePath) async {
+  if (!File(imagePath).existsSync()) return const PhotoMetadata();
+
+  Exif? exif;
   try {
-    final bytes = File(imagePath).readAsBytesSync();
-    final dateTaken = _extractDateTimeOriginal(bytes);
-    if (dateTaken != null) return {'date_taken': dateTaken};
-  } catch (_) {
-    // Best-effort — no EXIF is not an error.
+    exif = await Exif.fromPath(imagePath);
+    final attrs = await exif.getAttributes() ?? <String, Object>{};
+
+    return PhotoMetadata(
+      dateTaken: _parseDateTaken(attrs['DateTimeOriginal'] as String?),
+      gpsLatitude: _parseGpsCoordinate(
+        attrs['GPSLatitude'] as String?,
+        attrs['GPSLatitudeRef'] as String?,
+      ),
+      gpsLongitude: _parseGpsCoordinate(
+        attrs['GPSLongitude'] as String?,
+        attrs['GPSLongitudeRef'] as String?,
+      ),
+      orientation: int.tryParse('${attrs['Orientation'] ?? ''}'),
+    );
+  } catch (e) {
+    debugPrint('exif: extract failed for $imagePath: $e');
+    return const PhotoMetadata();
+  } finally {
+    await exif?.close();
   }
-  return {};
 }
 
-/// Parse DateTimeOriginal from JPEG EXIF without pulling in a heavy package.
-///
-/// Scans for the Exif APP1 marker and reads the DateTimeOriginal tag (0x9003).
-/// Returns an ISO date string (YYYY-MM-DD) or null.
-String? _extractDateTimeOriginal(Uint8List bytes) {
-  // JPEG starts with FF D8, APP1 marker is FF E1
-  if (bytes.length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return null;
-
-  var offset = 2;
-  while (offset < bytes.length - 4) {
-    if (bytes[offset] != 0xFF) return null;
-
-    final marker = bytes[offset + 1];
-    final segmentLength = (bytes[offset + 2] << 8) | bytes[offset + 3];
-
-    // APP1 = 0xE1 (Exif data)
-    if (marker == 0xE1) {
-      final exifStart = offset + 4;
-      // Check "Exif\0\0" header
-      if (exifStart + 6 > bytes.length) return null;
-      if (bytes[exifStart] != 0x45 || // 'E'
-          bytes[exifStart + 1] != 0x78 || // 'x'
-          bytes[exifStart + 2] != 0x69 || // 'i'
-          bytes[exifStart + 3] != 0x66) { // 'f'
-        return null;
-      }
-
-      // Search for DateTimeOriginal tag value pattern: "YYYY:MM:DD HH:MM:SS"
-      final exifBytes = bytes.sublist(exifStart, (offset + 2 + segmentLength).clamp(0, bytes.length));
-      return _findDateTimeInExif(exifBytes);
-    }
-
-    offset += 2 + segmentLength;
-  }
-  return null;
+/// EXIF DateTimeOriginal is "YYYY:MM:DD HH:MM:SS". Strip to "YYYY-MM-DD".
+String? _parseDateTaken(String? raw) {
+  if (raw == null || raw.length < 10) return null;
+  final datePart = raw.substring(0, 10);
+  if (!datePart.contains(':')) return null;
+  return datePart.replaceAll(':', '-');
 }
 
-/// Scan raw EXIF bytes for a datetime string matching "YYYY:MM:DD HH:MM:SS".
-String? _findDateTimeInExif(Uint8List exifBytes) {
-  // Brute-force scan for the pattern — simpler than parsing full TIFF IFD structure.
-  // DateTimeOriginal is always 19 ASCII chars: "2024:01:15 14:30:00"
-  for (var i = 0; i < exifBytes.length - 19; i++) {
-    if (exifBytes[i] == 0x32 && // '2' (year starts with 2)
-        exifBytes[i + 4] == 0x3A && // ':'
-        exifBytes[i + 7] == 0x3A && // ':'
-        exifBytes[i + 10] == 0x20 && // ' '
-        exifBytes[i + 13] == 0x3A && // ':'
-        exifBytes[i + 16] == 0x3A) { // ':'
-      final raw = String.fromCharCodes(exifBytes.sublist(i, i + 19));
-      // Parse "YYYY:MM:DD HH:MM:SS" → "YYYY-MM-DD"
-      try {
-        final parts = raw.split(' ');
-        if (parts.length == 2) {
-          return parts[0].replaceAll(':', '-');
-        }
-      } catch (_) {
-        continue;
-      }
-    }
+/// Convert EXIF GPS rational ("deg/1,min/1,sec/100") + hemisphere ref to a
+/// signed decimal degree. Returns null if either input is missing/malformed.
+double? _parseGpsCoordinate(String? rational, String? ref) {
+  if (rational == null || ref == null) return null;
+  final parts = rational.split(',').map((s) => s.trim()).toList();
+  if (parts.length != 3) return null;
+
+  double? toDouble(String fraction) {
+    if (!fraction.contains('/')) return double.tryParse(fraction);
+    final pieces = fraction.split('/');
+    if (pieces.length != 2) return null;
+    final num = double.tryParse(pieces[0]);
+    final denom = double.tryParse(pieces[1]);
+    if (num == null || denom == null || denom == 0) return null;
+    return num / denom;
   }
-  return null;
+
+  final degrees = toDouble(parts[0]);
+  final minutes = toDouble(parts[1]);
+  final seconds = toDouble(parts[2]);
+  if (degrees == null || minutes == null || seconds == null) return null;
+
+  final magnitude = degrees + (minutes / 60) + (seconds / 3600);
+  final upper = ref.trim().toUpperCase();
+  return (upper == 'S' || upper == 'W') ? -magnitude : magnitude;
 }

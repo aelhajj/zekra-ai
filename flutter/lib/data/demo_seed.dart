@@ -262,6 +262,12 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   required ZekraStore store,
   required Map<String, dynamic> poolEntry,
 }) async {
+  // Parse the JSON shape once at the boundary into typed records — every
+  // downstream access is then statically checked. Raw `entry as Map<String,
+  // dynamic>` access inside the loops was the previous source of "looks fine
+  // until a single field is missing in production data" bugs.
+  final entry = PoolEntry.fromJson(poolEntry);
+
   const uuid = Uuid();
 
   // ─── Wipe transient graph ────────────────────────────────────────────────
@@ -276,26 +282,20 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   store.medLogBox.removeAll();
 
   // ─── Patient profile ─────────────────────────────────────────────────────
-  final patientName = poolEntry['name'] as String;
-  final description = (poolEntry['description'] as String?) ?? '';
-  final homeAddress = (poolEntry['home_address'] as String?) ?? '';
-  final caregiverPhone = (poolEntry['caregiver_phone'] as String?) ?? '';
-  final caregiverLabel = (poolEntry['caregiver'] as String?) ?? '';
-
   final repo = PatientProfileRepository(store);
   final existingProfile = repo.get();
   final profile = existingProfile == null
-      ? PatientProfileEntity(name: patientName)
+      ? PatientProfileEntity(name: entry.name)
       : (existingProfile
-        ..name = patientName
-        ..preferredName = patientName);
+        ..name = entry.name
+        ..preferredName = entry.name);
   profile
-    ..description = description
-    ..homeAddress = homeAddress
-    ..caregiverPhone = caregiverPhone
-    ..caregiverName = caregiverLabel;
+    ..description = entry.description
+    ..homeAddress = entry.homeAddress
+    ..caregiverPhone = entry.caregiverPhone
+    ..caregiverName = entry.caregiverLabel;
   if (existingProfile == null) {
-    profile.preferredName = patientName;
+    profile.preferredName = entry.name;
   }
   repo.save(profile);
 
@@ -309,39 +309,35 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   if (self == null) {
     self = PersonEntity(
       uid: 'self-${uuid.v4()}',
-      name: patientName,
+      name: entry.name,
       isSelf: true,
-      description: description,
+      description: entry.description,
     );
     store.putPerson(self);
   } else {
-    self.name = patientName;
-    self.description = description;
+    self.name = entry.name;
+    self.description = entry.description;
     store.putPerson(self);
   }
 
   // ─── People + relationship edges ────────────────────────────────────────
   final peopleByName = <String, PersonEntity>{};
   var relationshipCount = 0;
-  for (final entry in (poolEntry['people'] as List)) {
-    final personMap = entry as Map<String, dynamic>;
-    final personName = personMap['name'] as String;
-    final context = personMap['context'] as String?;
-    final isDeceased = personMap['deceased'] == true;
+  for (final pp in entry.people) {
     final descParts = <String>[
-      if (context != null && context.isNotEmpty) context,
-      if (isDeceased) '(deceased)',
+      if (pp.context.isNotEmpty) pp.context,
+      if (pp.deceased) '(deceased)',
     ];
 
     final person = PersonEntity(
       uid: uuid.v4(),
-      name: personName,
+      name: pp.name,
       description: descParts.isEmpty ? null : descParts.join(' '),
     );
     store.putPerson(person);
-    peopleByName[personName] = person;
+    peopleByName[pp.name] = person;
 
-    final role = _normalizePoolRelation(personMap['relation'] as String?);
+    final role = _normalizePoolRelation(pp.relation);
     if (role != null) {
       final (fromUid, toUid, type) = RelationRole.canonicalize(
         selfUid: self.uid,
@@ -358,22 +354,20 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   // ─── Memories ────────────────────────────────────────────────────────────
   final memoryEntities = <MemoryEntity>[];
   final personMemories = <PersonEntity, List<MemoryEntity>>{};
-  for (final entry in (poolEntry['memories'] as List)) {
-    final memoryMap = entry as Map<String, dynamic>;
+  for (final mm in entry.memories) {
     final memory = MemoryEntity(
       uid: uuid.v4(),
-      title: memoryMap['title'] as String,
-      description: memoryMap['description'] as String,
-      date: memoryMap['date'] as String?,
+      title: mm.title,
+      description: mm.description,
+      date: mm.date,
     );
     store.putMemory(memory);
     memoryEntities.add(memory);
 
     // Link via `with` — defensive against typos: skip if the named person
     // isn't in the people list (memory still searchable by keyword).
-    final withName = memoryMap['with'] as String?;
-    if (withName != null) {
-      final person = peopleByName[withName];
+    if (mm.withPerson != null) {
+      final person = peopleByName[mm.withPerson];
       if (person != null) {
         (personMemories[person] ??= []).add(memory);
       }
@@ -397,6 +391,96 @@ Future<DemoSeedSummary> seedFromPoolEntry({
     faces: 0,
   );
 }
+
+/// Typed view of one entry in `data/finetune/synthetic/enriched_pool.py
+/// ::ENRICHED[name]`. Built once at the JSON boundary so the seed code
+/// doesn't sprinkle `as String?` casts at every field access.
+class PoolEntry {
+  final String name;
+  final String description;
+  final String homeAddress;
+  final String caregiverPhone;
+  final String caregiverLabel;
+  final List<PoolPerson> people;
+  final List<PoolMemory> memories;
+
+  const PoolEntry({
+    required this.name,
+    required this.description,
+    required this.homeAddress,
+    required this.caregiverPhone,
+    required this.caregiverLabel,
+    required this.people,
+    required this.memories,
+  });
+
+  factory PoolEntry.fromJson(Map<String, dynamic> json) {
+    return PoolEntry(
+      name: json['name'] as String,
+      description: _str(json, 'description'),
+      homeAddress: _str(json, 'home_address'),
+      caregiverPhone: _str(json, 'caregiver_phone'),
+      caregiverLabel: _str(json, 'caregiver'),
+      people: ((json['people'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolPerson.fromJson)
+          .toList(),
+      memories: ((json['memories'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolMemory.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class PoolPerson {
+  final String name;
+  final String? relation;
+  final String context;
+  final bool deceased;
+
+  const PoolPerson({
+    required this.name,
+    required this.relation,
+    required this.context,
+    required this.deceased,
+  });
+
+  factory PoolPerson.fromJson(Map<String, dynamic> json) {
+    return PoolPerson(
+      name: json['name'] as String,
+      relation: json['relation'] as String?,
+      context: _str(json, 'context'),
+      deceased: json['deceased'] == true,
+    );
+  }
+}
+
+class PoolMemory {
+  final String title;
+  final String description;
+  final String? date;
+  final String? withPerson;
+
+  const PoolMemory({
+    required this.title,
+    required this.description,
+    required this.date,
+    required this.withPerson,
+  });
+
+  factory PoolMemory.fromJson(Map<String, dynamic> json) {
+    return PoolMemory(
+      title: json['title'] as String,
+      description: json['description'] as String,
+      date: json['date'] as String?,
+      withPerson: json['with'] as String?,
+    );
+  }
+}
+
+String _str(Map<String, dynamic> json, String key) =>
+    (json[key] as String?) ?? '';
 
 /// Normalize the pool's free-text relation strings into canonical
 /// [RelationRole] constants. Relations not in this map (grandchild,

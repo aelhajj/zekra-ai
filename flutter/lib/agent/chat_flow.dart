@@ -199,6 +199,12 @@ class ChatAgent {
   }
 
   Future<String> _sendOnce(String userText) async {
+    // Day-roll cleanup: a long-running session that crossed midnight
+    // would otherwise tag this morning's missed dose as "ALREADY MENTIONED
+    // 9 hours ago" because yesterday's mention is still in the registry.
+    // Cheap (typically a no-op).
+    overdueAlerts.dropEntriesOlderThanDay(DateTime.now());
+
     var response = await gemma.send(userText);
     response = await _resolveToolCalls(response);
     final text = validateResponse(_textOf(response)).sanitizedText;

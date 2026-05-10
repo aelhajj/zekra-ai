@@ -1,0 +1,219 @@
+import '../../data/zekra_store.dart';
+import '../../models/entities.dart';
+import '../tool_state.dart';
+
+/// `check_meds` — today's medication status, one line per active schedule.
+String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
+  final schedules = dedupedActiveSchedules(store);
+  if (schedules.isEmpty) {
+    return 'No medication schedules found. A caregiver can set these up for you.';
+  }
+
+  final lines = <String>[];
+  for (final sched in schedules) {
+    final logs = store.logsForSchedule(sched.uid, todayOnly: true);
+    final pastDue = pastDueTimes(sched.times, now);
+    final outstanding = pastDue.length - logs.length;
+
+    final String status;
+    if (logs.length >= sched.times.length) {
+      // Whole day's doses are accounted for. Clear the cooldown so a missed
+      // *next-day* dose re-alerts cleanly rather than carrying yesterday's
+      // mention forward.
+      alerts.clear(sched.uid);
+      status = 'TAKEN';
+    } else if (outstanding > 0) {
+      final missingFrom = pastDue[pastDue.length - outstanding];
+      final mins = alerts.minutesSinceMention(sched.uid, now);
+      if (mins != null) {
+        status = 'OVERDUE since $missingFrom — ALREADY MENTIONED $mins min ago '
+            '(reply briefly only if the patient asks; do not re-nudge)';
+      } else {
+        alerts.mark(sched.uid, now);
+        status = 'OVERDUE since $missingFrom — NOT YET TAKEN';
+      }
+    } else {
+      status = 'PENDING (not yet due)';
+    }
+    lines.add(
+        '- ${sched.medication} ${sched.dosage} at ${sched.times.join(', ')} — $status');
+  }
+
+  return "Today's medications:\n${lines.join('\n')}";
+}
+
+/// `today_summary` — events on the calendar, due reminders, overdue meds.
+String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
+  final parts = <String>[];
+
+  // Events on the calendar today — surface them so "what's on my calendar"
+  // and "what's on for today" hit real data instead of the model improvising.
+  final todayPrefix = now.toIso8601String().substring(0, 10);
+  final events = store.listEvents()
+      .where((e) => e.eventDate.startsWith(todayPrefix))
+      .toList()
+    ..sort((a, b) => a.eventDate.compareTo(b.eventDate));
+  if (events.isNotEmpty) {
+    final lines = events.map((e) {
+      final time = e.eventDate.length >= 16 ? e.eventDate.substring(11, 16) : '';
+      final who = e.person.target?.name;
+      final whoSuffix = who != null && who.isNotEmpty ? ' with $who' : '';
+      return '  - ${e.title}${time.isNotEmpty ? ' at $time' : ''}$whoSuffix';
+    });
+    parts.add('On your calendar today:\n${lines.join('\n')}');
+  }
+
+  final reminders = store.listReminders(pendingOnly: true);
+  if (reminders.isNotEmpty) {
+    parts.add(
+        'Due today:\n${reminders.map((r) => '  - ${formatReminder(r)}').join('\n')}');
+  }
+
+  final schedules = dedupedActiveSchedules(store);
+  final freshOverdue = <String>[];
+  final mentionedOverdue = <String>[];
+  for (final sched in schedules) {
+    final pastDue = pastDueTimes(sched.times, now);
+    final logs = store.logsForSchedule(sched.uid, todayOnly: true);
+    final outstanding = pastDue.length - logs.length;
+    if (outstanding <= 0) {
+      // All past-due slots covered → clear the cooldown so a *next* missed
+      // dose alerts fresh rather than under the previous mention's shadow.
+      if (logs.length >= sched.times.length) alerts.clear(sched.uid);
+      continue;
+    }
+    final missingFrom = pastDue[pastDue.length - outstanding];
+    final mins = alerts.minutesSinceMention(sched.uid, now);
+    if (mins != null) {
+      mentionedOverdue.add(
+        '  - ${sched.medication} ${sched.dosage} '
+        'at $missingFrom — ALREADY MENTIONED $mins min ago',
+      );
+    } else {
+      freshOverdue.add(
+        '  - ${sched.medication} ${sched.dosage} '
+        'at $missingFrom — NOT YET TAKEN (still pending)',
+      );
+      alerts.mark(sched.uid, now);
+    }
+  }
+  if (freshOverdue.isNotEmpty) {
+    parts.add(
+      "Doses you have NOT taken yet today (the patient still needs to "
+      "take these — confirm with them, do not say they're done):\n"
+      "${freshOverdue.join('\n')}",
+    );
+  }
+  if (mentionedOverdue.isNotEmpty) {
+    parts.add(
+      "Already-mentioned overdue doses (do NOT re-nudge unless the "
+      "patient asks):\n${mentionedOverdue.join('\n')}",
+    );
+  }
+
+  if (parts.isEmpty) return "Nothing scheduled for today. It's a quiet day!";
+  return parts.join('\n\n');
+}
+
+/// `log_dose_taken` — patient verbally confirmed taking their meds; treat as
+/// authoritative and write a MedLog row for every overdue dose today (or just
+/// the matching medication if a name was mentioned). Stamped with
+/// `confirmedBy: 'patient_verbal'` so caregiver adherence rollups can
+/// distinguish a tap-confirmed dose from a chat-confirmed one if they need
+/// to weight reliability differently later.
+String logDoseTaken(
+  ZekraStore store,
+  String medicationFilter,
+  OverdueAlertRegistry alerts,
+  DateTime now,
+) {
+  final allActive = dedupedActiveSchedules(store);
+  final List<MedScheduleEntity> targets;
+  if (medicationFilter.isEmpty) {
+    targets = allActive;
+  } else {
+    final needle = medicationFilter.toLowerCase();
+    targets = allActive
+        .where((s) => s.medication.toLowerCase().contains(needle))
+        .toList();
+    if (targets.isEmpty) {
+      return 'STEP=unknown_med\nmedication: $medicationFilter';
+    }
+  }
+
+  final logged = <String>[];
+  for (final schedule in targets) {
+    final unverified = store.unverifiedDosesToday(schedule);
+    final due = unverified.where((d) => !d.isAfter(now)).toList()..sort();
+    if (due.isEmpty) continue;
+    // Most-recent overdue slot wins — typical patient says "I took them"
+    // shortly after the dose was due, not days later.
+    final scheduledFor = due.last;
+    store.putMedLog(
+      MedLogEntity(
+        uid: 'ml_${now.millisecondsSinceEpoch}_${schedule.uid}',
+        takenAt: scheduledFor.toIso8601String(),
+        confirmedBy: 'patient_verbal',
+      ),
+      schedule: schedule,
+    );
+    alerts.clear(schedule.uid);
+    logged.add('${schedule.medication} ${schedule.dosage}');
+  }
+
+  if (logged.isEmpty) return 'STEP=nothing_due';
+  return 'STEP=logged\nmedications: ${logged.join('; ')}';
+}
+
+// ─── Helpers (also reused by ZekraStore.unverifiedDosesToday-style logic) ────
+
+/// Collapse identical (medication, dosage, times) active schedules into one
+/// entry so a caregiver-side dupe doesn't pump 8x the same line into the
+/// tool result and overflow the model's KV cache. Patient render does the
+/// same dedup; keeping them aligned matters because the model's view of
+/// "what's outstanding" must match the patient's home page.
+///
+/// Keys off `s.times` (the canonical list) rather than the persisted
+/// `timesJson` blob so a stale serialization can't cause the dedup hash to
+/// diverge from what gets rendered downstream.
+List<MedScheduleEntity> dedupedActiveSchedules(ZekraStore store) {
+  final seen = <String, MedScheduleEntity>{};
+  for (final s in store.listActiveSchedules()) {
+    final timesKey = (List<String>.from(s.times)..sort()).join(',');
+    final key =
+        '${s.medication.toLowerCase()}|${s.dosage.toLowerCase()}|$timesKey';
+    seen.putIfAbsent(key, () => s);
+  }
+  return seen.values.toList();
+}
+
+/// Return the `HH:MM` slots from [times] that are at or before [now].
+List<String> pastDueTimes(List<String> times, DateTime now) {
+  final past = <String>[];
+  for (final t in times) {
+    final parts = t.split(':');
+    if (parts.length < 2) continue;
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    if (hour == null || minute == null) continue;
+    final scheduled = DateTime(now.year, now.month, now.day, hour, minute);
+    if (!scheduled.isAfter(now)) past.add(t);
+  }
+  return past;
+}
+
+/// Render a reminder for the today_summary list.
+String formatReminder(ReminderEntity r) {
+  final when = r.triggerAt != null
+      ? (DateTime.tryParse(r.triggerAt!)
+              ?.toLocal()
+              .toIso8601String()
+              .substring(11, 16) ??
+          'anytime')
+      : 'anytime';
+  final body = r.content.isNotEmpty ? ' — ${r.content}' : '';
+  var suffix = '';
+  if (r.medSchedule.targetId != 0) suffix = ' (medication)';
+  if (r.event.targetId != 0) suffix = ' (event)';
+  return '$when: ${r.title}$body$suffix';
+}
