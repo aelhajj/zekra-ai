@@ -8,6 +8,55 @@ import '../objectbox_test_skip.dart';
 import '../test_store.dart';
 
 void main() {
+  group('OverdueAlertRegistry', () {
+    test('returns null minutes before any mention', () {
+      final alerts = OverdueAlertRegistry();
+      expect(alerts.minutesSinceMention('s_1', DateTime(2026)), isNull);
+    });
+
+    test('mark + minutesSinceMention reports elapsed minutes inside window', () {
+      final alerts = OverdueAlertRegistry();
+      final t0 = DateTime(2026, 1, 1, 12, 0);
+      alerts.mark('s_1', t0);
+      expect(
+        alerts.minutesSinceMention('s_1', t0.add(const Duration(minutes: 7))),
+        7,
+      );
+    });
+
+    test('returns null once the cooldown window has passed', () {
+      final alerts = OverdueAlertRegistry();
+      final t0 = DateTime(2026, 1, 1, 12, 0);
+      alerts.mark('s_1', t0);
+      expect(
+        alerts.minutesSinceMention('s_1', t0.add(const Duration(hours: 1))),
+        isNull,
+      );
+    });
+
+    test('clear forgets the prior mention', () {
+      final alerts = OverdueAlertRegistry();
+      final t0 = DateTime(2026, 1, 1, 12, 0);
+      alerts.mark('s_1', t0);
+      alerts.clear('s_1');
+      expect(
+        alerts.minutesSinceMention('s_1', t0.add(const Duration(minutes: 5))),
+        isNull,
+      );
+    });
+
+    test('treats a backward-clock-jump as expired (returns null)', () {
+      final alerts = OverdueAlertRegistry();
+      alerts.mark('s_1', DateTime(2026, 1, 1, 12, 0));
+      // System clock rolled back to before the mention — re-alerting is
+      // safer than echoing a future-dated cooldown tag.
+      expect(
+        alerts.minutesSinceMention('s_1', DateTime(2026, 1, 1, 11, 0)),
+        isNull,
+      );
+    });
+  });
+
   group('HelpProtocolState', () {
     test('starts at step 0', () {
       expect(HelpProtocolState().nextStep, 0);
@@ -207,7 +256,7 @@ void main() {
       String relationship = 'daughter',
       String description = '',
       double score = 0.85,
-      List<Map<String, String>> memories = const [],
+      List<MemoryDisplay> memories = const [],
     }) {
       return CandidateContext(
         candidate: FaceCandidate(
@@ -227,6 +276,12 @@ void main() {
         whosWithMeStep(const IdentificationOutcome.unavailable()),
         'STEP=unavailable',
       );
+    });
+
+    test('error maps to STEP=error with an apology hint', () {
+      final out = whosWithMeStep(const IdentificationOutcome.error());
+      expect(out, startsWith('STEP=error'));
+      expect(out, contains('apologise'));
     });
 
     test('cancelled maps to STEP=cancelled', () {
@@ -284,8 +339,8 @@ void main() {
     test('memories list each render as bullet with em-dash separator', () {
       final out = whosWithMeStep(IdentificationOutcome.matched(fixture(
         memories: const [
-          {'title': 'Wedding', 'description': '1985 in Tyre'},
-          {'title': 'Beirut visit', 'description': 'summer 2010'},
+          MemoryDisplay(title: 'Wedding', description: '1985 in Tyre'),
+          MemoryDisplay(title: 'Beirut visit', description: 'summer 2010'),
         ],
       )));
       expect(out, contains('memories:'));
@@ -296,7 +351,7 @@ void main() {
     test('memory with empty description omits the em-dash tail', () {
       final out = whosWithMeStep(IdentificationOutcome.matched(fixture(
         memories: const [
-          {'title': 'Wedding', 'description': ''},
+          MemoryDisplay(title: 'Wedding', description: ''),
         ],
       )));
       expect(out, contains('- Wedding'));
@@ -426,7 +481,7 @@ void main() {
         const {'topic': 'glasses'},
         handle.zekra,
       );
-      expect(out, contains("No observations found for 'glasses'"));
+      expect(out, contains("No observations saved for 'glasses'"));
     }, skip: objectBoxSkipReason);
 
     test('single note for topic returns CURRENT entry', () async {
@@ -453,14 +508,13 @@ void main() {
     setUp(() => handle = newTestStore());
     tearDown(() => handle.dispose());
 
-    test('persists a note and returns confirmation with id', () async {
+    test('persists a note and returns confirmation', () async {
       final out = await dispatchTool(
         'make_note',
         const {'topic': 'keys', 'content': 'on the kitchen counter'},
         handle.zekra,
       );
-      expect(out, contains('Noted: keys = on the kitchen counter'));
-      expect(out, contains('id: n_'));
+      expect(out, contains('saved: keys = on the kitchen counter'));
       expect(handle.zekra.notesByTopic('keys').length, 1);
     }, skip: objectBoxSkipReason);
   });

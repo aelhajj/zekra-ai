@@ -57,6 +57,11 @@ class _ChatTabState extends State<ChatTab> {
     _profileRepo = PatientProfileRepository(_store);
     _settingsRepo = SettingsRepository(_store);
     _speakReplies = _settingsRepo.get()?.speakRepliesEnabled ?? false;
+    if (_speakReplies) {
+      // User had the speaker on last session — warm the TTS engine now so
+      // the first reply this session reads aloud without the cold delay.
+      unawaited(_tts.warmUp());
+    }
     _locationService = LocationService(_store);
     // Wire per-session context onto the process-wide ChatAgent. We don't
     // create a fresh agent here so the macOS DDS harness can drive the same
@@ -64,7 +69,8 @@ class _ChatTabState extends State<ChatTab> {
     // production path under test.
     _agent = chatAgent
       ..caregiverPhone = _profileRepo.get()?.caregiverPhone ?? ''
-      ..identifyFromCamera = _identifyFromCamera;
+      ..identifyFromCamera = _identifyFromCamera
+      ..recreateSession = _recreateSession;
 
     if (widget.initialMessage != null && widget.initialMessage!.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -88,6 +94,16 @@ class _ChatTabState extends State<ChatTab> {
   /// systemInstruction preserved). We don't manage that here.
   Future<void> _ensureSession() async {
     if (gemmaService.hasSession) return;
+    await _startFreshSession();
+  }
+
+  /// Build a fresh Gemma session against the current profile + tool set.
+  /// Used both by [_ensureSession] (first turn) and by [ChatAgent]'s KV
+  /// cache auto-recovery (after a `Failed to invoke the compiled model`
+  /// crash). Pulled out so the recreate callback can reuse the exact same
+  /// systemInstruction + tools shape — drift between the two would mean a
+  /// post-recovery session has subtly different grounding.
+  Future<void> _startFreshSession() async {
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
     _agent.resetSession(caregiverPhone: caregiverPhone);
@@ -104,6 +120,9 @@ class _ChatTabState extends State<ChatTab> {
       tools: buildZekraTools(),
     );
   }
+
+  /// Callback handed to [ChatAgent] for automatic KV cache crash recovery.
+  Future<void> _recreateSession() => _startFreshSession();
 
   Future<void> _send() async {
     final text = _controller.text.trim();
@@ -164,7 +183,11 @@ class _ChatTabState extends State<ChatTab> {
   Future<void> _onSpeakerTap() async {
     setState(() => _speakReplies = !_speakReplies);
     _settingsRepo.setSpeakRepliesEnabled(_speakReplies);
-    if (!_speakReplies) {
+    if (_speakReplies) {
+      // Pre-warm the platform engine in the background so the first reply
+      // doesn't pay the ~500-1000ms cold-start cost.
+      unawaited(_tts.warmUp());
+    } else {
       await _tts.stop();
     }
   }
@@ -212,6 +235,13 @@ class _ChatTabState extends State<ChatTab> {
   /// Camera + face-search callback the `whos_with_me` tool dispatches.
   /// Returns an [IdentificationOutcome] for the agent's tool dispatcher;
   /// the model produces the prose reply from the resulting STEP marker.
+  ///
+  /// `unavailable` and `error` are deliberately separate: `unavailable`
+  /// means the feature isn't set up (no ArcFace model, picker plugin
+  /// missing) — telling the patient "I can't recognize them" is fine here.
+  /// `error` means we tried and the embed/search crashed — the patient
+  /// should hear a generic "something went wrong" so they don't conclude
+  /// the person isn't in their graph.
   Future<IdentificationOutcome> _identifyFromCamera() async {
     final XFile? picked;
     try {
@@ -219,7 +249,8 @@ class _ChatTabState extends State<ChatTab> {
         source: ImageSource.camera,
         imageQuality: 85,
       );
-    } catch (e) {
+    } catch (e, s) {
+      debugPrint('chat_tab: ImagePicker.pickImage failed: $e\n$s');
       return const IdentificationOutcome.unavailable();
     }
     if (picked == null) return const IdentificationOutcome.cancelled();
@@ -234,6 +265,14 @@ class _ChatTabState extends State<ChatTab> {
     });
     _scrollToBottom();
 
+    if (!faceEmbedder.isReady) {
+      // ArcFace model wasn't on disk at app boot — patient probably opened
+      // the camera before the caregiver pushed it. Surface a clear "not set
+      // up yet" rather than a generic crash bubble downstream.
+      debugPrint('chat_tab: face identification attempted before ArcFace init');
+      return const IdentificationOutcome.unavailable();
+    }
+
     final List<double>? embedding;
     try {
       embedding = await faceEmbedder.embed(imagePath);
@@ -247,17 +286,25 @@ class _ChatTabState extends State<ChatTab> {
           ),
         );
       }
-      return const IdentificationOutcome.unavailable();
+      return const IdentificationOutcome.error();
     }
     if (embedding == null) return const IdentificationOutcome.noFace();
 
-    final candidates = searchByVector(_store, embedding, topK: 1);
-    if (candidates.isEmpty) return const IdentificationOutcome.noMatch();
+    // Search + context lookup were unguarded — an empty people graph or a
+    // stale FaceDetectionEntity with a missing person ToOne would surface
+    // as a chat-error bubble rather than a graceful "I don't recognise them".
+    try {
+      final candidates = searchByVector(_store, embedding, topK: 1);
+      if (candidates.isEmpty) return const IdentificationOutcome.noMatch();
 
-    final contexts = getCandidateContext(_store, candidates);
-    if (contexts.isEmpty) return const IdentificationOutcome.noMatch();
+      final contexts = getCandidateContext(_store, candidates);
+      if (contexts.isEmpty) return const IdentificationOutcome.noMatch();
 
-    return IdentificationOutcome.matched(contexts.first);
+      return IdentificationOutcome.matched(contexts.first);
+    } catch (e, s) {
+      debugPrint('chat_tab: face search failed: $e\n$s');
+      return const IdentificationOutcome.error();
+    }
   }
 
   /// Map a thrown error from the chat send pipeline to a short, patient-safe

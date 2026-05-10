@@ -81,14 +81,15 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
   }
 
   void _resolveDose(_UnverifiedDose dose, {required bool taken}) {
-    final log = MedLogEntity(
-      uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
-      takenAt: dose.scheduledFor.toIso8601String(),
-      confirmedBy: taken ? 'caregiver' : 'caregiver_skipped',
-      skipped: !taken,
+    _store.putMedLog(
+      MedLogEntity(
+        uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
+        takenAt: dose.scheduledFor.toIso8601String(),
+        confirmedBy: taken ? 'caregiver' : 'caregiver_skipped',
+        skipped: !taken,
+      ),
+      schedule: dose.schedule,
     );
-    log.medSchedule.target = dose.schedule;
-    _store.putMedLog(log);
     setState(() {});
   }
 
@@ -511,16 +512,53 @@ class _MedFormPageState extends ConsumerState<_MedFormPage> {
       return;
     }
 
-    setState(() => _isSaving = true);
-
     final existing = widget.existing;
     final uid = existing?.uid ?? 'med_${_uuid.v4()}';
     final timesJson = jsonEncode(_times.map(_formatTimeOfDay).toList());
+    final medication = _medicationController.text.trim();
+    final dosage = _dosageController.text.trim();
+
+    // Block accidental duplicates: the per-instance _isSaving guard only
+    // catches double-taps within one form; navigating to "Add medication"
+    // twice still creates two schedules. Confirm before doing so.
+    final duplicate = _store
+        .listAllSchedules()
+        .where((s) =>
+            s.uid != uid &&
+            s.medication.toLowerCase() == medication.toLowerCase() &&
+            s.dosage.toLowerCase() == dosage.toLowerCase() &&
+            s.timesJson == timesJson)
+        .firstOrNull;
+    if (duplicate != null) {
+      final keep = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Already scheduled'),
+          content: Text(
+            '$medication $dosage at the same times is already on the list. '
+            'Add another anyway?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Add anyway'),
+            ),
+          ],
+        ),
+      );
+      if (keep != true) return;
+    }
+
+    setState(() => _isSaving = true);
 
     final schedule = MedScheduleEntity(
       uid: uid,
-      medication: _medicationController.text.trim(),
-      dosage: _dosageController.text.trim(),
+      medication: medication,
+      dosage: dosage,
       timesJson: timesJson,
       notes: _notesController.text.trim().isEmpty
           ? null

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entities.dart';
@@ -285,33 +287,61 @@ class ZekraStore {
 
   // ─── MedLog ──────────────────────────────────────────────────────────────
 
-  /// Insert a dose log, deduping double-taps. If a log for the same
-  /// `medSchedule` was inserted within [_medLogDedupeWindow], the new write
-  /// is dropped and the existing row's id returned. Reason: AD patients
-  /// often re-tap the "Taken" button before the UI repaints, and the cost
-  /// of a duplicate log is silent overdose-risk in the adherence display.
-  /// The window only applies to *active* (non-skipped) confirmations — a
-  /// caregiver explicitly recording a skipped dose right after a taken one
-  /// should still go through.
-  int putMedLog(MedLogEntity log) {
-    // NOTE: `MedLogEntity.skipped` field isn't on the current schema (the
-    // intended add couldn't be regenerated in this session because
-    // `dart run build_runner build` is broken on this Mac). Treat every log
-    // as a non-skipped (taken) confirmation for dedupe purposes, which is
-    // the legacy pre-skip-feature behavior.
-    final scheduleId = log.medSchedule.targetId;
-    if (scheduleId != 0) {
+  /// Insert a dose log, deduping double-taps. If a log for [schedule] was
+  /// inserted within [_medLogDedupeWindow], the new write is dropped and the
+  /// existing row's id returned. Reason: AD patients often re-tap the
+  /// "Taken" button before the UI repaints, and the cost of a duplicate log
+  /// is silent overdose-risk in the adherence display.
+  ///
+  /// Skipped doses (caregiver-resolved as missed) bypass the dedupe window —
+  /// recording a skip right after a taken log is intentional and must
+  /// always go through.
+  ///
+  /// [schedule] is required so we never have to read the id back off
+  /// `log.medSchedule.target` / `targetId`. The ToOne getter throws on a
+  /// fresh, unattached entity, and that crash used to silently kill the
+  /// Taken-button tap; passing the schedule explicitly removes the entire
+  /// class of footgun.
+  int putMedLog(MedLogEntity log, {required MedScheduleEntity schedule}) {
+    log.medSchedule.target = schedule;
+    if (!log.skipped) {
       final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
       final recent = medLogBox
           .query(
-            MedLogEntity_.medSchedule.equals(scheduleId) &
+            MedLogEntity_.medSchedule.equals(schedule.obxId) &
                 MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()),
           )
           .build()
           .find();
-      if (recent.isNotEmpty) return recent.first.obxId;
+      if (recent.any((l) => !l.skipped)) {
+        return recent.firstWhere((l) => !l.skipped).obxId;
+      }
     }
-    return medLogBox.put(log);
+    final obxId = medLogBox.put(log);
+    // Close out the per-dose reminder for the same calendar day so it
+    // stops appearing in `today_summary`'s "Due today" list. Skipped
+    // logs also close the reminder — the patient shouldn't be re-nudged
+    // for a dose the caregiver explicitly recorded as missed.
+    final takenAt = DateTime.tryParse(log.takenAt);
+    if (takenAt != null) {
+      _closeMedRemindersFor(schedule, takenAt);
+    }
+    return obxId;
+  }
+
+  void _closeMedRemindersFor(MedScheduleEntity schedule, DateTime when) {
+    final dayStart = DateTime(when.year, when.month, when.day);
+    final dayEnd = dayStart.add(const Duration(days: 1));
+    for (final reminder in schedule.reminders) {
+      if (reminder.done) continue;
+      final triggerAt = reminder.triggerAt;
+      if (triggerAt == null) continue;
+      final dt = DateTime.tryParse(triggerAt);
+      if (dt == null) continue;
+      if (!dt.isBefore(dayStart) && dt.isBefore(dayEnd)) {
+        markReminderDone(reminder.uid);
+      }
+    }
   }
 
   static const Duration _medLogDedupeWindow = Duration(seconds: 60);
@@ -620,6 +650,23 @@ class ZekraStore {
     return placeBox.query(PlaceEntity_.wifiSsid.equals(ssid)).build().findFirst();
   }
 
+  /// Closest saved place whose `radiusMeters` covers the given coordinates,
+  /// or null if no place matches. Used to auto-tag a photo's location from
+  /// its EXIF GPS — same maths the chat-time `Location:` block uses.
+  PlaceEntity? findPlaceForCoordinates(double latitude, double longitude) {
+    PlaceEntity? best;
+    double bestDistance = double.infinity;
+    for (final place in placeBox.getAll()) {
+      final distance =
+          _haversineMeters(latitude, longitude, place.latitude, place.longitude);
+      if (distance <= place.radiusMeters && distance < bestDistance) {
+        best = place;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
   void deletePlace(String uid) {
     final place = getPlaceByUid(uid);
     if (place != null) placeBox.remove(place.obxId);
@@ -628,4 +675,18 @@ class ZekraStore {
   // ─── Utility ─────────────────────────────────────────────────────────────
 
   void close() => store.close();
+}
+
+/// Great-circle distance in metres between two WGS-84 coordinates.
+double _haversineMeters(double lat1, double lon1, double lat2, double lon2) {
+  const earthRadiusMeters = 6371000.0;
+  double toRadians(double degrees) => degrees * math.pi / 180.0;
+  final dLat = toRadians(lat2 - lat1);
+  final dLon = toRadians(lon2 - lon1);
+  final sinDLat = math.sin(dLat / 2);
+  final sinDLon = math.sin(dLon / 2);
+  final a = sinDLat * sinDLat +
+      math.cos(toRadians(lat1)) * math.cos(toRadians(lat2)) * sinDLon * sinDLon;
+  final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  return earthRadiusMeters * c;
 }

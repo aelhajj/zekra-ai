@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth/app_mode.dart';
 import '../../data/zekra_store.dart';
 import '../../memory/recall.dart';
+import '../../memory/reminder_lifecycle.dart';
 import '../../services/med_schedule_materializer.dart';
 import '../patient/dose_due_screen.dart';
 import 'caregiver_shell.dart';
@@ -69,7 +70,17 @@ class _ZekraShellState extends ConsumerState<ZekraShell>
     for (final schedule in store.listActiveSchedules()) {
       await materializer.materialize(schedule);
     }
+    // Two-pass note prune: explicit eventExpires first (event-category notes),
+    // then category-driven stale sweep (volatile after 24h, slow_decay after
+    // 7d). Without the second sweep, "keys on the kitchen counter" stays
+    // forever and `lookup` keeps surfacing it days after the patient's last
+    // observation, leading the agent to hallucinate stale locations.
     pruneExpiredNotes(store);
+    pruneStaleNotes(store);
+    // Reap completed reminders + past-trigger medication reminders that have
+    // already had their dose either taken or skipped, so today_summary's
+    // "Due today" doesn't carry yesterday's leftovers forward.
+    pruneFinishedReminders(store);
   }
 
   @override

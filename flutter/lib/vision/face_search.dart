@@ -60,12 +60,31 @@ List<FaceCandidate> searchByVector(
   return candidates;
 }
 
+/// One memory associated with a candidate, denormalised for rendering on
+/// the patient identify card and for the agent prompt. `photoFilePath` and
+/// `placeLabel` come from the optional [MemoryEntity.photo] link.
+class MemoryDisplay {
+  final String title;
+  final String description;
+  final String? date;
+  final String? photoFilePath;
+  final String? placeLabel;
+
+  const MemoryDisplay({
+    required this.title,
+    required this.description,
+    this.date,
+    this.photoFilePath,
+    this.placeLabel,
+  });
+}
+
 /// A face candidate enriched with KG context (profile + memories).
 class CandidateContext {
   final FaceCandidate candidate;
   final String relationship;
   final String description;
-  final List<Map<String, String>> memories;
+  final List<MemoryDisplay> memories;
 
   CandidateContext({
     required this.candidate,
@@ -86,7 +105,8 @@ class CandidateContext {
     if (memories.isNotEmpty) {
       lines.add('Shared memories:');
       for (final mem in memories) {
-        lines.add('  - ${mem['title']}: ${mem['description']}');
+        final placeNote = mem.placeLabel != null ? ' [${mem.placeLabel}]' : '';
+        lines.add('  - ${mem.title}: ${mem.description}$placeNote');
       }
     }
     return lines.join('\n');
@@ -110,15 +130,22 @@ List<CandidateContext> getCandidateContext(
     if (person == null) continue;
 
     final memories = store.memoriesForPerson(c.personId);
-    final memoryMaps = memories.take(5).map((m) {
-      return <String, String>{'title': m.title, 'description': m.description};
+    final memoryDisplays = memories.take(5).map((m) {
+      final photo = m.photo.target;
+      return MemoryDisplay(
+        title: m.title,
+        description: m.description,
+        date: m.date,
+        photoFilePath: photo?.filePath,
+        placeLabel: photo?.place.target?.label,
+      );
     }).toList();
 
     results.add(CandidateContext(
       candidate: c,
       relationship: describeRelationToSelf(person.uid, snapshot),
       description: person.description ?? '',
-      memories: memoryMaps,
+      memories: memoryDisplays,
     ));
   }
 

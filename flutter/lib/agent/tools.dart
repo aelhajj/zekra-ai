@@ -1,58 +1,46 @@
-import 'package:chrono_dart/chrono_dart.dart';
+/// Public tool surface for the on-device agent.
+///
+/// The dispatcher + schemas + the pure step functions exported here mirror
+/// the tool surface in `backend/agent/tool_schemas.py` (the source of truth
+/// shared with the fine-tune data generator).
+///
+/// File layout:
+///   - [tool_state.dart](tool_state.dart) — session-scoped state types
+///     (HelpProtocolState, OverdueAlertRegistry, IdentificationOutcome).
+///   - [tools/medications.dart](tools/medications.dart),
+///     [tools/notes.dart](tools/notes.dart),
+///     [tools/people.dart](tools/people.dart),
+///     [tools/reminders.dart](tools/reminders.dart),
+///     [tools/orientation.dart](tools/orientation.dart) — per-domain
+///     implementations.
+///
+/// Callers should import this file only. It re-exports everything tests
+/// and ChatAgent need.
+library;
+
 import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
-import '../models/entities.dart';
-import '../models/enums.dart';
-import '../models/relation_types.dart';
-import '../vision/face_search.dart';
-import '../vision/relations.dart';
+import 'tool_state.dart';
+import 'tools/medications.dart' as med;
+import 'tools/notes.dart' as note;
+import 'tools/orientation.dart' as orient;
+import 'tools/people.dart' as ppl;
+import 'tools/reminders.dart' as rem;
 
-/// Cap on people listed when fuzzy match is ambiguous — long lists overwhelm
-/// the patient and the model.
-const int _maxAmbiguousPeopleSurfaced = 3;
-
-/// Cap on memories returned for a single person — keeps the tool reply
-/// digestible for the model's reply layer.
-const int _maxMemoriesSurfaced = 10;
-
-/// Per-conversation state for the `get_help` 3-step protocol.
-///
-/// Step 1 (`presence`) — acknowledge the patient's feeling without solving.
-/// Step 2 (`reflect`) — mirror what they're experiencing back to them.
-/// Step 3 (`caregiver`) — surface the caregiver phone verbatim.
-///
-/// Step 1 has a GPS-driven variant: when `distanceFromHomeKm` is in the
-/// close-to-home-but-disoriented window (roughly 0.1–1.5 km), the dispatcher
-/// emits `STEP=map_home` instead of `STEP=presence` — surfacing a map button
-/// is more actionable than verbal acknowledgement when the patient just needs
-/// to find their way back. Subsequent calls fall through to reflect →
-/// caregiver as normal if the patient remains distressed.
-///
-/// State must be reset when a new chat session starts so a returning patient
-/// gets the gentle ramp again rather than landing on step 3 cold.
-class HelpProtocolState {
-  int _step = 0;
-
-  int get nextStep => _step;
-
-  /// Advance one step and return the value that was current before the bump.
-  int advance() {
-    final current = _step;
-    if (_step < 2) _step += 1;
-    return current;
-  }
-
-  void reset() => _step = 0;
-}
+export 'tool_state.dart';
+export 'tools/orientation.dart' show
+    getHelpStep,
+    mapHomeMinKm,
+    mapHomeMaxKm,
+    whereAmIStep,
+    whosWithMeStep;
 
 /// Tool schemas for flutter_gemma's native function calling.
 ///
-/// Mirrors the tool surface in `backend/agent/tool_schemas.py` (the source of
-/// truth shared with the fine-tune data generator). `whos_with_me` opens the
-/// camera mid-loop via the dispatcher's [identifyFromCamera] callback —
-/// awaiting a UI interaction is the one departure from the otherwise
-/// pure-data tool pattern.
+/// `whos_with_me` opens the camera mid-loop via the dispatcher's
+/// [identifyFromCamera] callback — awaiting a UI interaction is the one
+/// departure from the otherwise pure-data tool pattern.
 List<Tool> buildZekraTools() => const [
   Tool(
     name: 'make_note',
@@ -91,7 +79,8 @@ List<Tool> buildZekraTools() => const [
       'properties': {
         'topic': {
           'type': 'string',
-          'description': "Subject to look up, e.g. 'keys', 'wallet', 'morning routine'.",
+          'description':
+              "Subject to look up, e.g. 'keys', 'wallet', 'morning routine'.",
         },
       },
       'required': ['topic'],
@@ -104,6 +93,27 @@ List<Tool> buildZekraTools() => const [
         'taken. Use when the patient asks about their pills, medication, or '
         'whether they have already taken a dose today.',
     parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'log_dose_taken',
+    description:
+        "Record that the patient just confirmed they took their medication. "
+        "Call when the patient says they took their meds (\"I took them\", "
+        "\"yes I took it\", \"already took my pills\"). Optional medication "
+        "name scopes the log to one prescription; without it, every overdue "
+        "dose today is logged. Returns STEP=logged|nothing_due|unknown_med.",
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'medication': {
+          'type': 'string',
+          'description':
+              "Name of the medication, if the patient mentioned a specific "
+              "one (e.g. 'Vyvanse'). Omit when the patient says 'meds' or "
+              "'them' generically.",
+        },
+      },
+    },
   ),
   Tool(
     name: 'today_summary',
@@ -152,7 +162,7 @@ List<Tool> buildZekraTools() => const [
         "patient asks 'who is this', 'who's with me', or wants to know "
         "about a face in front of them. Opens camera, captures, matches "
         "against the people graph. Returns STEP=identified|low_confidence|"
-        "no_match|no_face|cancelled|unavailable.",
+        "no_match|no_face|cancelled|unavailable|error.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
@@ -163,6 +173,27 @@ List<Tool> buildZekraTools() => const [
         "help. Skip for vague or calm uncertainty — reply in prose. "
         "Returns STEP=presence|reflect|caregiver|map_home.",
     parameters: {'type': 'object', 'properties': {}},
+  ),
+  Tool(
+    name: 'mark_reminder_done',
+    description:
+        "Mark a reminder as completed. Call when the patient says they did "
+        "the thing a reminder was for (\"I called my daughter\", \"I drank "
+        "my water\", \"already did that\"). Optional title scopes the mark "
+        "to one reminder; without it, every overdue reminder today is "
+        "marked done. Returns STEP=marked|nothing_due|unknown_reminder.",
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'title': {
+          'type': 'string',
+          'description':
+              "Substring of the reminder's title, if the patient mentioned "
+              "a specific one (e.g. 'water', 'daughter', 'walk'). Omit when "
+              "the patient says 'it' or 'that' generically.",
+        },
+      },
+    },
   ),
   Tool(
     name: 'create_reminder',
@@ -209,42 +240,52 @@ Future<String> dispatchTool(
   Map<String, dynamic> args,
   ZekraStore store, {
   HelpProtocolState? helpState,
+  OverdueAlertRegistry? overdueAlerts,
   String? caregiverPhone,
   double? distanceFromHomeKm,
   String? currentLocation,
   DateTime? now,
   Future<IdentificationOutcome> Function()? identifyFromCamera,
 }) async {
+  // A null registry from a one-shot dispatch (tests, the macOS harness) gets
+  // a fresh per-call ledger so the cooldown tag is well-defined; ChatAgent
+  // always passes its session-scoped registry through.
+  final alerts = overdueAlerts ?? OverdueAlertRegistry();
+  final stamp = now ?? DateTime.now();
   switch (name) {
     case 'make_note':
-      return _makeNote(store, _str(args, 'topic'), _str(args, 'content'));
+      return note.makeNote(store, _str(args, 'topic'), _str(args, 'content'), stamp);
     case 'lookup':
-      return _lookup(store, _str(args, 'topic'));
+      return note.lookup(store, _str(args, 'topic'));
     case 'tell_me_about':
-      return _tellMeAbout(store, _str(args, 'query'));
+      return ppl.tellMeAbout(store, _str(args, 'query'));
     case 'check_meds':
-      return _checkMeds(store);
+      return med.checkMeds(store, alerts, stamp);
+    case 'log_dose_taken':
+      return med.logDoseTaken(store, _str(args, 'medication'), alerts, stamp);
+    case 'mark_reminder_done':
+      return rem.markReminderDone(store, _str(args, 'title'), stamp);
     case 'today_summary':
-      return _todaySummary(store, now ?? DateTime.now());
+      return med.todaySummary(store, alerts, stamp);
     case 'where_am_i':
-      return whereAmIStep(currentLocation);
+      return orient.whereAmIStep(currentLocation);
     case 'whos_with_me':
       final outcome = identifyFromCamera == null
           ? const IdentificationOutcome.unavailable()
           : await identifyFromCamera();
-      return whosWithMeStep(outcome);
+      return orient.whosWithMeStep(outcome);
     case 'get_help':
-      return getHelpStep(
+      return orient.getHelpStep(
         helpState ?? HelpProtocolState(),
         caregiverPhone,
         distanceFromHomeKm,
       );
     case 'create_reminder':
-      return _createReminder(
+      return rem.createReminder(
         store,
         _str(args, 'title'),
         _str(args, 'trigger_at'),
-        now ?? DateTime.now(),
+        stamp,
         confirm: _bool(args, 'confirm'),
       );
     default:
@@ -260,575 +301,4 @@ bool _bool(Map<String, dynamic> args, String key) {
   if (value is bool) return value;
   if (value is String) return value.toLowerCase() == 'true';
   return false;
-}
-
-// ─── Tool implementations ────────────────────────────────────────────────────
-
-String _makeNote(ZekraStore store, String topic, String content) {
-  final note = NoteEntity(
-    uid: 'n_${DateTime.now().millisecondsSinceEpoch}',
-    topic: topic,
-    content: content,
-    category: DecayCategory.volatile_.value,
-  );
-  store.putNote(note);
-  return 'saved: $topic = $content';
-}
-
-String _lookup(ZekraStore store, String topic) {
-  final notes = store.notesByTopic(topic);
-  if (notes.isEmpty) {
-    // Fuzzy: surface neighboring topics so the model has real data to ground
-    // in, instead of having to invent common-place priors from a hint.
-    final fuzzy = store.notesByTopicSubstring(topic);
-    if (fuzzy.isNotEmpty) {
-      final fuzzyLines = fuzzy.take(5).map((n) =>
-          '- ${n.topic}: ${n.content}');
-      return "No exact match for '$topic'. Related saved notes:\n"
-          '${fuzzyLines.join('\n')}';
-    }
-    return "No observations saved for '$topic'.";
-  }
-
-  final counts = <String, int>{};
-  final latest = <String, DateTime>{};
-  for (final note in notes) {
-    counts[note.content] = (counts[note.content] ?? 0) + 1;
-    final observed = DateTime.tryParse(note.observedAt) ?? DateTime.now();
-    final prev = latest[note.content];
-    if (prev == null || observed.isAfter(prev)) {
-      latest[note.content] = observed;
-    }
-  }
-
-  final sorted = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-
-  final lines = sorted.map((entry) {
-    final count = entry.value;
-    final lastObserved = latest[entry.key]!;
-    final isCurrent = entry.key == sorted.first.key;
-    final tag = isCurrent ? 'CURRENT' : 'alternative (${count}x)';
-    return '- ${entry.key} [$tag, last: ${lastObserved.toIso8601String().substring(0, 16)}]';
-  });
-
-  return "Observations for '$topic':\n${lines.join('\n')}";
-}
-
-/// Cap on memories included alongside a single-person card. We only need
-/// 1-2 to give the model enough material to weave warmly without dumping.
-const int _maxMemoriesPerPersonCard = 3;
-
-/// Cap on memory hits for keyword search before the dispatcher asks the
-/// model to disambiguate.
-const int _maxMemoryKeywordHits = 5;
-
-/// Resolve [query] cascade-style: name → relation alias → kinship → memory
-/// keyword → none. Returns a STEP-tagged result tailored to each branch:
-///   - STEP=person, single: card + recent memories
-///   - STEP=person, multiple: name list with one-line context
-///   - STEP=memory, single: memory + connected people
-///   - STEP=memory, multiple: titles + dates + people
-///   - STEP=none: honest hedge
-///
-/// The dispatcher does the classification deterministically; the model
-/// just passes the patient's phrase through. This keeps tool-selection
-/// simple for the small fine-tuned LM and makes the resolution unit-testable.
-String _tellMeAbout(ZekraStore store, String query) {
-  if (query.isEmpty) {
-    return 'I need a name or topic to look up. Tell me who or what you mean.';
-  }
-
-  // 1. Exact name match — highest precision; the patient said a real name.
-  final byName = store.findPeopleByName(query);
-  if (byName.isNotEmpty) return _renderPeopleStep(store, query, byName);
-
-  // 2. Relation / kinship alias — "my doctor", "Mom", "best friend".
-  final role = RelationRole.fromAlias(query);
-  if (role != null) {
-    final byRelation = store.findPeopleByRelationToSelf(role);
-    if (byRelation.isNotEmpty) return _renderPeopleStep(store, query, byRelation);
-    return _renderNoneStep(query);
-  }
-
-  // 3. Memory keyword search — title first (high precision), then description.
-  final byTitle = store.searchMemoriesByTitle(query);
-  if (byTitle.isNotEmpty) return _renderMemoriesStep(query, byTitle);
-  final byDescription = store.searchMemoriesByDescription(query);
-  if (byDescription.isNotEmpty) return _renderMemoriesStep(query, byDescription);
-
-  // 4. Nothing matched.
-  return _renderNoneStep(query);
-}
-
-String _renderPeopleStep(
-  ZekraStore store,
-  String query,
-  List<PersonEntity> people,
-) {
-  final snapshot = store.relationGraphSnapshot();
-
-  if (people.length == 1) {
-    final person = people.first;
-    final relation = describeRelationToSelf(person.uid, snapshot);
-    final memories = store.memoriesForPerson(person.uid).take(_maxMemoriesPerPersonCard);
-    final lines = <String>[
-      'STEP=person',
-      'Person: ${person.name} ($relation)',
-    ];
-    if ((person.description ?? '').isNotEmpty) {
-      lines.add('Context: ${person.description}');
-    }
-    if (memories.isEmpty) {
-      lines.add('No shared memories saved yet.');
-    } else {
-      lines.add('Recent memories:');
-      for (final (i, m) in memories.indexed) {
-        final dateBit = m.date != null ? ' (${m.date})' : '';
-        lines.add('  ${i + 1}. ${m.title}$dateBit — ${m.description}');
-      }
-    }
-    return lines.join('\n');
-  }
-
-  // Multiple matches — list + ask which.
-  final lines = <String>[
-    'STEP=person_multiple',
-    "Multiple matches for '$query':",
-  ];
-  for (final (i, person) in people.take(_maxAmbiguousPeopleSurfaced).indexed) {
-    final relation = describeRelationToSelf(person.uid, snapshot);
-    final descRaw = person.description ?? '';
-    final desc = descRaw.isNotEmpty ? ' — $descRaw' : '';
-    lines.add('  ${i + 1}. ${person.name} ($relation)$desc');
-  }
-  return lines.join('\n');
-}
-
-String _renderMemoriesStep(String query, List<MemoryEntity> memories) {
-  final hits = memories.take(_maxMemoryKeywordHits).toList();
-
-  if (hits.length == 1) {
-    final m = hits.first;
-    final lines = <String>[
-      'STEP=memory',
-      'Memory: ${m.title}${m.date != null ? ' (${m.date})' : ''}',
-      m.description,
-    ];
-    final people = m.people.toList();
-    if (people.isNotEmpty) {
-      final names = people.map((p) => p.name).join(', ');
-      lines.add('With: $names');
-    }
-    return lines.join('\n');
-  }
-
-  // Multiple memories matched the keyword.
-  final lines = <String>[
-    'STEP=memory_multiple',
-    "Memories matching '$query':",
-  ];
-  for (final (i, m) in hits.indexed) {
-    final dateBit = m.date != null ? ' (${m.date})' : '';
-    final names = m.people.map((p) => p.name).toList();
-    final withBit = names.isEmpty ? '' : ' [with ${names.join(', ')}]';
-    lines.add('  ${i + 1}. ${m.title}$dateBit$withBit');
-  }
-  return lines.join('\n');
-}
-
-String _renderNoneStep(String query) {
-  return 'STEP=none';
-}
-
-/// Window during which an overdue dose, once surfaced to the patient, is
-/// returned with a softer "ALREADY MENTIONED" tag rather than a fresh
-/// OVERDUE alert. Stops the agent re-nagging when the patient asks again.
-const _overdueMentionCooldown = Duration(minutes: 30);
-
-/// In-memory cooldown registry keyed by `MedScheduleEntity.uid`. Tracks the
-/// last time an overdue dose was surfaced so subsequent calls within the
-/// cooldown window return a softer "already mentioned" tag. Resets on
-/// app restart (which is fine — fresh alert after a session boundary is
-/// the correct behavior).
-final Map<String, DateTime> _overdueLastMentioned = {};
-
-String _checkMeds(ZekraStore store) {
-  final schedules = store.listActiveSchedules();
-  if (schedules.isEmpty) {
-    return 'No medication schedules found. A caregiver can set these up for you.';
-  }
-
-  final now = DateTime.now();
-  final lines = <String>[];
-  for (final sched in schedules) {
-    final med = '${sched.medication} ${sched.dosage}';
-    final times = sched.times.join(', ');
-    final logs = store.logsForSchedule(sched.uid, todayOnly: true);
-    final pastDue = _pastDueTimes(sched.times, now);
-    final outstanding = pastDue.length - logs.length;
-
-    final String status;
-    if (logs.length >= sched.times.length) {
-      status = 'TAKEN';
-      // Once taken, clear cooldown — future overdue events should re-alert.
-      _overdueLastMentioned.remove(sched.uid);
-    } else if (outstanding > 0) {
-      final missingFrom = pastDue[pastDue.length - outstanding];
-      final last = _overdueLastMentioned[sched.uid];
-      final mentionedRecently =
-          last != null && now.difference(last) < _overdueMentionCooldown;
-      if (mentionedRecently) {
-        final minsAgo = now.difference(last).inMinutes;
-        status = 'OVERDUE since $missingFrom — ALREADY MENTIONED $minsAgo min ago '
-            '(reply briefly only if the patient asks; do not re-nudge)';
-      } else {
-        status = 'OVERDUE since $missingFrom — NOT YET TAKEN';
-        _overdueLastMentioned[sched.uid] = now;
-      }
-    } else {
-      status = 'PENDING (not yet due)';
-    }
-    lines.add('- $med at $times — $status');
-  }
-
-  return "Today's medications:\n${lines.join('\n')}";
-}
-
-String _todaySummary(ZekraStore store, DateTime now) {
-  final parts = <String>[];
-
-  final reminders = store.listReminders(pendingOnly: true);
-  if (reminders.isNotEmpty) {
-    parts.add('Due today:\n${reminders.map((r) => '  - ${_formatReminder(r)}').join('\n')}');
-  }
-
-  final schedules = store.listActiveSchedules();
-  if (schedules.isNotEmpty) {
-    final freshOverdue = <String>[];
-    final mentionedOverdue = <String>[];
-    for (final sched in schedules) {
-      final pastDue = _pastDueTimes(sched.times, now);
-      final logs = store.logsForSchedule(sched.uid, todayOnly: true);
-      final outstanding = pastDue.length - logs.length;
-      if (outstanding > 0) {
-        final missingFrom = pastDue[pastDue.length - outstanding];
-        final last = _overdueLastMentioned[sched.uid];
-        final mentionedRecently =
-            last != null && now.difference(last) < _overdueMentionCooldown;
-        if (mentionedRecently) {
-          final minsAgo = now.difference(last).inMinutes;
-          mentionedOverdue.add(
-            '  - ${sched.medication} ${sched.dosage} '
-            'at $missingFrom — ALREADY MENTIONED $minsAgo min ago',
-          );
-        } else {
-          freshOverdue.add(
-            '  - ${sched.medication} ${sched.dosage} '
-            'at $missingFrom — NOT YET TAKEN (still pending)',
-          );
-          _overdueLastMentioned[sched.uid] = now;
-        }
-      } else if (logs.length >= sched.times.length) {
-        // All logged today — clear cooldown so future overdue re-alerts.
-        _overdueLastMentioned.remove(sched.uid);
-      }
-    }
-    if (freshOverdue.isNotEmpty) {
-      parts.add(
-        "Doses you have NOT taken yet today (the patient still needs to "
-        "take these — confirm with them, do not say they're done):\n"
-        "${freshOverdue.join('\n')}",
-      );
-    }
-    if (mentionedOverdue.isNotEmpty) {
-      parts.add(
-        "Already-mentioned overdue doses (do NOT re-nudge unless the "
-        "patient asks):\n${mentionedOverdue.join('\n')}",
-      );
-    }
-  }
-
-  if (parts.isEmpty) return "Nothing scheduled for today. It's a quiet day!";
-  return parts.join('\n\n');
-}
-
-/// Window where surfacing the map-home button is more useful than verbal
-/// presence. Below 0.1 km the patient is essentially at home (map is silly,
-/// and GPS jitter at this scale is unreliable); at or above 1.5 km walking
-/// back isn't realistic and the verbal ramp / caregiver flow is the right
-/// tool.
-const mapHomeMinKm = 0.1;
-const mapHomeMaxKm = 1.5;
-
-/// Pure dispatcher for `where_am_i`. `currentLocation` is the live result of
-/// `LocationService.inferLocation()` — a saved `PlaceEntity.label` ("Home",
-/// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
-/// if the agent hasn't refreshed location yet).
-///
-/// Returns just the STEP code + bare data. The fine-tuned model has the
-/// reply doctrine internalized — no per-STEP hints appended (kept the older
-/// teacher-mode hint scaffolding out of training data and out of runtime).
-String whereAmIStep(String? currentLocation) {
-  if (currentLocation == null ||
-      currentLocation.isEmpty ||
-      currentLocation == 'unknown') {
-    return 'STEP=unknown';
-  }
-  return 'STEP=at_known_place\n'
-      'place: $currentLocation';
-}
-
-/// Outcome of a `whos_with_me` camera capture + face search round-trip.
-///
-/// The chat tab supplies the `identifyFromCamera` callback that produces
-/// these. `whos_with_me` is the only tool that drives a UI interaction
-/// mid-dispatch — every other tool is a pure data lookup.
-enum IdentifyStatus { matched, noMatch, noFace, cancelled, unavailable }
-
-class IdentificationOutcome {
-  final IdentifyStatus status;
-  final CandidateContext? match;
-
-  const IdentificationOutcome._(this.status, this.match);
-
-  const IdentificationOutcome.matched(CandidateContext context)
-      : this._(IdentifyStatus.matched, context);
-  const IdentificationOutcome.noMatch() : this._(IdentifyStatus.noMatch, null);
-  const IdentificationOutcome.noFace() : this._(IdentifyStatus.noFace, null);
-  const IdentificationOutcome.cancelled()
-      : this._(IdentifyStatus.cancelled, null);
-  const IdentificationOutcome.unavailable()
-      : this._(IdentifyStatus.unavailable, null);
-}
-
-/// Pure dispatcher for `whos_with_me`. Maps the [IdentificationOutcome] to a
-/// STEP-prefixed string the model branches on. `matched` splits into
-/// `identified` / `low_confidence` based on the cosine score crossing
-/// [confidenceHigh] — `searchByVector` already drops anything below
-/// [confidenceLow], so a `matched` outcome is guaranteed at least low-tier.
-String whosWithMeStep(IdentificationOutcome outcome) {
-  switch (outcome.status) {
-    case IdentifyStatus.unavailable:
-      return "STEP=unavailable";
-    case IdentifyStatus.cancelled:
-      return "STEP=cancelled";
-    case IdentifyStatus.noFace:
-      return "STEP=no_face";
-    case IdentifyStatus.noMatch:
-      return "STEP=no_match";
-    case IdentifyStatus.matched:
-      final match = outcome.match!;
-      final candidate = match.candidate;
-      final tier = candidate.score >= confidenceHigh
-          ? 'identified'
-          : 'low_confidence';
-      final lines = <String>[
-        'STEP=$tier',
-        'name: ${candidate.personName}',
-        'relationship: ${match.relationship}',
-      ];
-      if (match.description.isNotEmpty) {
-        lines.add('description: ${match.description}');
-      }
-      if (match.memories.isNotEmpty) {
-        lines.add('memories:');
-        for (final memory in match.memories.take(_maxMemoriesSurfaced)) {
-          final title = memory['title'] ?? '';
-          final description = memory['description'] ?? '';
-          final tail = description.isNotEmpty ? ' — $description' : '';
-          lines.add('- $title$tail');
-        }
-      }
-      return lines.join('\n');
-  }
-}
-
-/// Pure protocol logic for `get_help`. Public so it can be unit-tested
-/// without spinning up a `ZekraStore`. Branches the response based on call
-/// count (`state.nextStep`) and optional GPS distance from home.
-String getHelpStep(
-  HelpProtocolState state,
-  String? caregiverPhone,
-  double? distanceFromHomeKm,
-) {
-  // First-call branching: GPS shows the patient is close to home but
-  // disoriented — surface the map-home button instead of the verbal ramp.
-  // Consume a step so a follow-up call escalates to reflect.
-  if (state.nextStep == 0 &&
-      distanceFromHomeKm != null &&
-      distanceFromHomeKm > mapHomeMinKm &&
-      distanceFromHomeKm < mapHomeMaxKm) {
-    state.advance();
-    return 'STEP=map_home';
-  }
-
-  final step = state.advance();
-  switch (step) {
-    case 0:
-      return 'STEP=presence';
-    case 1:
-      return 'STEP=reflect';
-    default:
-      final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
-          ? 'no caregiver phone saved yet'
-          : caregiverPhone;
-      return 'STEP=caregiver\n'
-          'phone: $phone';
-  }
-}
-
-/// Window around `triggerAt` within which a same-titled pending reminder is
-/// treated as a likely duplicate. Five minutes is tight enough to spare
-/// genuinely-staggered repeats ("call Sarah at 3pm" and "call Sarah at 3:30")
-/// while catching the dementia-repetition case ("remind me to take my pills
-/// at 5pm" said three times).
-const _duplicateWindow = Duration(minutes: 5);
-
-String _createReminder(
-  ZekraStore store,
-  String title,
-  String triggerAtRaw,
-  DateTime now, {
-  bool confirm = false,
-}) {
-  if (title.isEmpty) {
-    return 'I need a short title to set a reminder. What should it be about?';
-  }
-  if (triggerAtRaw.isEmpty) {
-    return "I need a time too — say when, like 'at 5pm' or 'tomorrow morning'.";
-  }
-
-  final parsed = Chrono.parseDate(triggerAtRaw, ref: now);
-  if (parsed == null) {
-    return "I couldn't read '$triggerAtRaw' as a time. Try 'at 5pm' or 'tomorrow morning'.";
-  }
-
-  if (!confirm) {
-    final matches = _findDuplicateReminders(store, title, parsed);
-    if (matches.isNotEmpty) {
-      final lines = matches.map((r) {
-        final when = r.triggerAt != null
-            ? DateTime.tryParse(r.triggerAt!)
-                    ?.toLocal()
-                    .toIso8601String()
-                    .substring(0, 16) ??
-                'anytime'
-            : 'anytime';
-        return '- ${r.title} at $when';
-      }).join('\n');
-      return 'STEP=duplicate_check\n$lines';
-    }
-  }
-
-  final reminder = ReminderEntity(
-    uid: 'r_${now.millisecondsSinceEpoch}',
-    title: title,
-    triggerAt: parsed.toIso8601String(),
-    category: 'todo',
-  );
-  store.putReminder(reminder);
-  // Show local wall-clock time in the tool result. `Chrono.parseDate` returns
-  // a UTC DateTime when given a UTC `ref` and a local one when given local —
-  // either way, `.toLocal()` normalizes for display so the model never echoes
-  // a UTC ISO that looks 4-hours-shifted from what the patient said.
-  return 'STEP=created\n'
-      'title: $title\n'
-      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}';
-}
-
-/// Returns pending reminders whose title fuzzy-matches `title` and whose
-/// `triggerAt` falls within [_duplicateWindow] of `parsed`.
-///
-/// Title match: token-Jaccard ≥ 0.5 OR one normalized title is a substring
-/// of the other. Cheap, dependency-free, and tolerant of "take my pills" vs
-/// "pills" vs "take pills".
-List<ReminderEntity> _findDuplicateReminders(
-  ZekraStore store,
-  String title,
-  DateTime parsed,
-) {
-  final normalized = _normalizeTitle(title);
-  if (normalized.isEmpty) return const [];
-  final tokens = normalized.split(' ').toSet();
-  final earliest = parsed.subtract(_duplicateWindow);
-  final latest = parsed.add(_duplicateWindow);
-
-  final matches = <ReminderEntity>[];
-  for (final r in store.listReminders(pendingOnly: true)) {
-    if (r.triggerAt == null) continue;
-    final rTime = DateTime.tryParse(r.triggerAt!);
-    if (rTime == null) continue;
-    if (rTime.isBefore(earliest) || rTime.isAfter(latest)) continue;
-
-    final rNormalized = _normalizeTitle(r.title);
-    if (rNormalized.isEmpty) continue;
-    if (rNormalized == normalized ||
-        rNormalized.contains(normalized) ||
-        normalized.contains(rNormalized)) {
-      matches.add(r);
-      continue;
-    }
-    final rTokens = rNormalized.split(' ').toSet();
-    final intersect = tokens.intersection(rTokens).length;
-    final union = tokens.union(rTokens).length;
-    if (union > 0 && intersect / union >= 0.5) {
-      matches.add(r);
-    }
-  }
-  return matches;
-}
-
-const _stopwords = {
-  'a',
-  'an',
-  'and',
-  'at',
-  'in',
-  'me',
-  'my',
-  'of',
-  'on',
-  'the',
-  'to',
-};
-
-String _normalizeTitle(String title) {
-  final lower = title.toLowerCase();
-  final stripped = lower.replaceAll(RegExp(r'[^a-z0-9\s]'), ' ');
-  final tokens = stripped
-      .split(RegExp(r'\s+'))
-      .where((t) => t.isNotEmpty && !_stopwords.contains(t))
-      .toList();
-  return tokens.join(' ');
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-String _formatReminder(ReminderEntity r) {
-  final when = r.triggerAt != null
-      ? (DateTime.tryParse(r.triggerAt!)
-              ?.toLocal()
-              .toIso8601String()
-              .substring(11, 16) ??
-          'anytime')
-      : 'anytime';
-  final body = r.content.isNotEmpty ? ' — ${r.content}' : '';
-  var suffix = '';
-  if (r.medSchedule.targetId != 0) suffix = ' (medication)';
-  if (r.event.targetId != 0) suffix = ' (event)';
-  return '$when: ${r.title}$body$suffix';
-}
-
-List<String> _pastDueTimes(List<String> times, DateTime now) {
-  final past = <String>[];
-  for (final t in times) {
-    final parts = t.split(':');
-    if (parts.length < 2) continue;
-    final hour = int.tryParse(parts[0]);
-    final minute = int.tryParse(parts[1]);
-    if (hour == null || minute == null) continue;
-    final scheduled = DateTime(now.year, now.month, now.day, hour, minute);
-    if (!scheduled.isAfter(now)) past.add(t);
-  }
-  return past;
 }

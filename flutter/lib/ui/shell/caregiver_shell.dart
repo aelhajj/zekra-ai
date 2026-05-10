@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth/app_mode.dart';
 import '../../auth/inactivity_timer.dart';
 import '../caregiver/activity_screen.dart';
+import '../caregiver/events_screen.dart';
 import '../caregiver/manage_tab.dart';
 import '../caregiver/meds_screen.dart';
 import '../caregiver/memories_screen.dart';
@@ -126,6 +127,7 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
               _PeopleTab(),
               MemoriesScreen(),
               RemindersScreen(),
+              EventsScreen(),
               MedsScreen(),
               ActivityScreen(),
             ],
@@ -146,6 +148,10 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
             NavigationDestination(
               icon: Icon(Icons.alarm_outlined),
               label: 'Reminders',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.event_outlined),
+              label: 'Events',
             ),
             NavigationDestination(
               icon: Icon(Icons.medication_outlined),

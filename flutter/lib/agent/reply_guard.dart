@@ -5,6 +5,7 @@
 /// ⇒ reject the reply. Wrap the call site in
 /// `assert(() { ... return true; }())` if the extra checks should be
 /// stripped from release builds.
+library;
 
 import 'validation.dart' show bannedPhrases;
 

@@ -10,7 +10,14 @@ const _thresholds = {
 };
 
 /// Determine how confidently the agent should present a note.
-FreshnessTier freshnessTier(DateTime observedAt, DecayCategory category) {
+///
+/// [now] is exposed for tests and the resume-time prune sweep so callers
+/// can compute a deterministic tier rather than rely on wall-clock time.
+FreshnessTier freshnessTier(
+  DateTime observedAt,
+  DecayCategory category, {
+  DateTime? now,
+}) {
   if (category == DecayCategory.permanent || category == DecayCategory.event) {
     return FreshnessTier.fresh;
   }
@@ -18,7 +25,7 @@ FreshnessTier freshnessTier(DateTime observedAt, DecayCategory category) {
   final threshold = _thresholds[category];
   if (threshold == null) return FreshnessTier.fresh;
 
-  final age = DateTime.now().difference(observedAt);
+  final age = (now ?? DateTime.now()).difference(observedAt);
   if (age < threshold.$1) return FreshnessTier.fresh;
   if (age < threshold.$2) return FreshnessTier.hedge;
   return FreshnessTier.stale;

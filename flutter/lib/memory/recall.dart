@@ -40,6 +40,29 @@ int pruneExpiredNotes(ZekraStore store, {DateTime? now}) {
   return pruned;
 }
 
+/// Delete notes whose [DecayCategory] has crossed the STALE threshold.
+///
+/// Volatile notes (object locations, ad-hoc observations) go stale at 24h;
+/// slow-decay notes (routines, habits) at 7 days. Permanent + event notes
+/// are never stale by category — `event` notes use [pruneExpiredNotes]
+/// against their explicit `eventExpires` field instead.
+///
+/// Returns the number of notes deleted. Idempotent — a second call within
+/// the same wall-clock minute is a no-op.
+int pruneStaleNotes(ZekraStore store, {DateTime? now}) {
+  final stamp = now ?? DateTime.now();
+  var pruned = 0;
+  for (final note in store.listNotes()) {
+    final category = DecayCategory.fromValue(note.category);
+    final observed = DateTime.tryParse(note.observedAt) ?? stamp;
+    if (freshnessTier(observed, category, now: stamp) == FreshnessTier.stale) {
+      store.deleteNote(note.obxId);
+      pruned++;
+    }
+  }
+  return pruned;
+}
+
 /// Search notes by topic, return frequency-ranked results.
 ///
 /// Groups notes by content, counts occurrences, and ranks by
