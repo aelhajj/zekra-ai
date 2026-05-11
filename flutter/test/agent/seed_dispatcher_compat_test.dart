@@ -70,7 +70,7 @@ void main() {
     });
 
     test('STEP=presence seeds match dispatcher output verbatim', () {
-      final canonical = getHelpStep(HelpProtocolState(), 'placeholder', null);
+      final canonical = getHelpStep(HelpProtocolState(), 'placeholder');
       expect(canonical, startsWith('STEP=presence'));
       final presenceSeeds = seedResponses
           .where((r) => r.startsWith('STEP=presence'))
@@ -83,7 +83,7 @@ void main() {
 
     test('STEP=reflect seeds match dispatcher output verbatim', () {
       final state = HelpProtocolState()..advance(); // bump past presence
-      final canonical = getHelpStep(state, 'placeholder', null);
+      final canonical = getHelpStep(state, 'placeholder');
       expect(canonical, startsWith('STEP=reflect'));
       final reflectSeeds = seedResponses
           .where((r) => r.startsWith('STEP=reflect'))
@@ -94,18 +94,6 @@ void main() {
       }
     });
 
-    test('STEP=map_home seeds match dispatcher output verbatim', () {
-      final canonical = getHelpStep(HelpProtocolState(), 'placeholder', 0.7);
-      expect(canonical, startsWith('STEP=map_home'));
-      final mapHomeSeeds = seedResponses
-          .where((r) => r.startsWith('STEP=map_home'))
-          .toList();
-      for (final seed in mapHomeSeeds) {
-        expect(seed, canonical,
-            reason: 'map_home seed drifts from dispatcher');
-      }
-    });
-
     test('STEP=caregiver seeds match dispatcher structural shape', () {
       // Caregiver phone varies per patient, so we can't byte-compare.
       // Instead, generate a canonical example and assert each seed is
@@ -113,7 +101,7 @@ void main() {
       final state = HelpProtocolState()
         ..advance()
         ..advance();
-      final canonical = getHelpStep(state, '555-9999', null);
+      final canonical = getHelpStep(state, '555-9999');
 
       // Build a regex that matches any phone of the form "555-NNNN" or "555-NNNNN".
       final phoneEscape = RegExp(r'555-\d{4}');
@@ -179,7 +167,6 @@ void main() {
         'presence',
         'reflect',
         'caregiver',
-        'map_home',
         'created',
         'duplicate_check',
       };

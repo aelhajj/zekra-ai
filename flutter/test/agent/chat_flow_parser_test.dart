@@ -116,6 +116,107 @@ trailing prose
       expect(calls, hasLength(1));
       expect(calls.first.args, {'topic': 'keys'});
     });
+
+    test('unwraps JSON-Schema-style `properties` wrapper', () {
+      // Gemma 4 sometimes echoes the JSON-Schema definition shape and emits
+      // args wrapped in `properties:{...}` instead of flat. Without unwrap,
+      // dispatchTool reads the inner keys as null and rejects the call.
+      final calls = parseGemma4ToolCallsForTesting(
+        '<|tool_call>call:make_note{properties:{topic:<|"|>remote<|"|>,'
+        'content:<|"|>on the counter<|"|>}}<tool_call|>',
+      );
+      expect(calls, hasLength(1));
+      expect(calls.first.name, 'make_note');
+      expect(calls.first.args, {
+        'topic': 'remote',
+        'content': 'on the counter',
+      });
+    });
+
+    test('unwraps deeply nested `properties` wrappers', () {
+      // Belt-and-braces: if Gemma double-nests (`properties:{properties:{}}`),
+      // the loop in `_gemma4ArgsToMap` peels both layers.
+      final calls = parseGemma4ToolCallsForTesting(
+        '<|tool_call>call:make_note{properties:{properties:{'
+        'topic:<|"|>remote<|"|>,content:<|"|>on the counter<|"|>}}}'
+        '<tool_call|>',
+      );
+      expect(calls, hasLength(1));
+      expect(calls.first.args, {
+        'topic': 'remote',
+        'content': 'on the counter',
+      });
+    });
+
+    test('unwraps `properties` wrapper alongside JSON-Schema metadata', () {
+      // Gemma 4 also emits the schema shape with siblings — `kind:"object"`,
+      // `type:"object"`, sometimes `required:[...]`. The actual args still
+      // live under `properties`; the siblings are noise we drop.
+      final calls = parseGemma4ToolCallsForTesting(
+        '<|tool_call>call:make_note{kind:<|"|>object<|"|>,'
+        'properties:{content:<|"|>on the counter<|"|>,topic:<|"|>remote<|"|>}}'
+        '<tool_call|>',
+      );
+      expect(calls, hasLength(1));
+      expect(calls.first.name, 'make_note');
+      expect(calls.first.args, {
+        'topic': 'remote',
+        'content': 'on the counter',
+      });
+    });
+
+    test('unwraps `arguments` wrapper (other-LLM convention leakage)', () {
+      // Some prompt templates condition the model on `arguments:{...}`
+      // (the OpenAI / Anthropic tool-call convention). Treat it identically
+      // to `properties` so a leaked template doesn't stall the dispatch.
+      final calls = parseGemma4ToolCallsForTesting(
+        '<|tool_call>call:lookup{arguments:{topic:<|"|>keys<|"|>}}<tool_call|>',
+      );
+      expect(calls, hasLength(1));
+      expect(calls.first.args, {'topic': 'keys'});
+    });
+
+    test('drops trailing comma before close brace', () {
+      // Gemma 4 frequently emits a trailing comma — strict jsonDecode rejects
+      // it. The pre-clean step strips it so we don't fall back to salvage.
+      final calls = parseGemma4ToolCallsForTesting(
+        '<|tool_call>call:lookup{topic:<|"|>keys<|"|>,}<tool_call|>',
+      );
+      expect(calls, hasLength(1));
+      expect(calls.first.args, {'topic': 'keys'});
+    });
+  });
+
+  group('gemma4ArgsToMap shape normalization', () {
+    test('drops schema-noise keys at the top level', () {
+      // `type`, `required`, etc. aren't real args — strip them before they
+      // reach the dispatcher and confuse the debug log.
+      expect(
+        gemma4ArgsToMapForTesting(
+          'type:<|"|>object<|"|>,required:<|"|>topic<|"|>,topic:<|"|>keys<|"|>',
+        ),
+        {'topic': 'keys'},
+      );
+    });
+
+    test('peels nested wrappers in mixed order', () {
+      // `arguments → properties → flat` should fully unwrap.
+      final out = normalizeArgsShapeForTesting({
+        'arguments': {
+          'properties': {'topic': 'keys', 'content': 'counter'},
+        },
+      });
+      expect(out, {'topic': 'keys', 'content': 'counter'});
+    });
+
+    test('terminates on cyclic-shaped maps without spinning', () {
+      // Self-reference can't happen via JSON literally, but the loop's
+      // depth cap means we never spin forever even if it did.
+      final out = normalizeArgsShapeForTesting({
+        'properties': {'topic': 'keys'},
+      });
+      expect(out, {'topic': 'keys'});
+    });
   });
 
   group('gemma4ArgsToMap', () {
