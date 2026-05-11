@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entities.dart';
@@ -169,6 +170,18 @@ class ZekraStore {
     return person.memories.toList();
   }
 
+  /// Memories whose `photo` relation points at the photo with [photoUid].
+  /// In practice this is 0 or 1 (the data model treats Memory→Photo as 1:1),
+  /// but we return a list so callers can decide whether to dedupe.
+  List<MemoryEntity> memoriesForPhoto(String photoUid) {
+    final photo = getPhotoByUid(photoUid);
+    if (photo == null) return const [];
+    return memoryBox
+        .query(MemoryEntity_.photo.equals(photo.obxId))
+        .build()
+        .find();
+  }
+
   /// Case-insensitive substring search over memory titles. Returns
   /// memories whose title contains [query]. Used by `tell_me_about` for
   /// keyword resolution when the input doesn't match a person name or
@@ -203,6 +216,20 @@ class ZekraStore {
 
   int putEvent(EventEntity event) => eventBox.put(event);
 
+  // Upsert by uid — used for Google Calendar sync to avoid duplicate inserts.
+  int upsertEvent(EventEntity incoming) {
+    final existing = getEventByUid(incoming.uid);
+    if (existing != null) {
+      existing.title = incoming.title;
+      existing.description = incoming.description;
+      existing.eventDate = incoming.eventDate;
+      existing.eventType = incoming.eventType;
+      existing.updatedAt = incoming.updatedAt;
+      return eventBox.put(existing);
+    }
+    return eventBox.put(incoming);
+  }
+
   EventEntity? getEventByUid(String uid) =>
       eventBox.query(EventEntity_.uid.equals(uid)).build().findFirst();
 
@@ -221,7 +248,13 @@ class ZekraStore {
 
   // ─── Reminder ────────────────────────────────────────────────────────────
 
-  int putReminder(ReminderEntity reminder) => reminderBox.put(reminder);
+  int putReminder(ReminderEntity reminder) {
+    final id = reminderBox.put(reminder);
+    debugPrint('zekra_store: putReminder uid=${reminder.uid} '
+        'title="${reminder.title}" triggerAt=${reminder.triggerAt} '
+        'category=${reminder.category} done=${reminder.done} → obxId=$id');
+    return id;
+  }
 
   ReminderEntity? getReminderByUid(String uid) =>
       reminderBox.query(ReminderEntity_.uid.equals(uid)).build().findFirst();
@@ -233,10 +266,15 @@ class ZekraStore {
 
   void markReminderDone(String uid) {
     final reminder = getReminderByUid(uid);
-    if (reminder == null) return;
+    if (reminder == null) {
+      debugPrint('zekra_store: markReminderDone uid=$uid → NOT FOUND');
+      return;
+    }
     reminder.done = true;
     reminder.updatedAt = DateTime.now().toIso8601String();
     reminderBox.put(reminder);
+    debugPrint('zekra_store: markReminderDone uid=$uid '
+        'title="${reminder.title}" → done=true');
   }
 
   void deleteReminder(String uid) {
@@ -485,6 +523,13 @@ class ZekraStore {
         }
       }
 
+      // Sibling is an equivalence relation: my sibling's siblings are also my
+      // siblings. Eagerly close the group on write so reads stay simple and
+      // describeRelationToSelf doesn't fall through to 'family'.
+      if (type == RelationType.sibling) {
+        _closeSiblingGroup(fromPerson, toPerson);
+      }
+
       // MVP happy-path invariant: at most one spouse per person. Fires in
       // debug only — release builds tolerate the inconsistency rather than
       // crash the caregiver mid-edit. See plan §"Second spouses".
@@ -508,6 +553,60 @@ class ZekraStore {
 
       return primaryId;
     });
+  }
+
+  /// Idempotent migration: walk every stored sibling row and union its
+  /// endpoints' groups so legacy data written before eager closure was added
+  /// becomes consistent. Safe to call on every app start.
+  void backfillSiblingClosure() {
+    store.runInTransaction(TxMode.write, () {
+      final rows = relationshipBox
+          .query(RelationshipEntity_.relationType.equals(RelationType.sibling))
+          .build()
+          .find();
+      for (final edge in rows) {
+        final from = edge.fromPerson.target;
+        final to = edge.toPerson.target;
+        if (from == null || to == null) continue;
+        _closeSiblingGroup(from, to);
+      }
+    });
+  }
+
+  /// Union the existing sibling groups of [a] and [b] with {a, b} and write
+  /// every missing pairwise `sibling` row (both directions). Caller is
+  /// responsible for being inside a write transaction.
+  void _closeSiblingGroup(PersonEntity a, PersonEntity b) {
+    final group = <int, PersonEntity>{a.obxId: a, b.obxId: b};
+    for (final seed in [a, b]) {
+      final peers = relationshipBox
+          .query(RelationshipEntity_.fromPerson.equals(seed.obxId) &
+              RelationshipEntity_.relationType.equals(RelationType.sibling))
+          .build()
+          .find();
+      for (final edge in peers) {
+        final peer = edge.toPerson.target;
+        if (peer != null) group[peer.obxId] = peer;
+      }
+    }
+    final members = group.values.toList();
+    for (final x in members) {
+      for (final y in members) {
+        if (x.obxId == y.obxId) continue;
+        final exists = relationshipBox
+            .query(RelationshipEntity_.fromPerson.equals(x.obxId) &
+                RelationshipEntity_.toPerson.equals(y.obxId) &
+                RelationshipEntity_.relationType.equals(RelationType.sibling))
+            .build()
+            .findFirst();
+        if (exists != null) continue;
+        relationshipBox.put(
+          RelationshipEntity(relationType: RelationType.sibling)
+            ..fromPerson.target = x
+            ..toPerson.target = y,
+        );
+      }
+    }
   }
 
   /// Delete a relationship edge by obxId. For symmetric types, the inverse

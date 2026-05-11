@@ -68,7 +68,11 @@ String lookup(ZekraStore store, String topic) {
   final kinds = <String, String>{};
   for (final note in notes) {
     counts[note.content] = (counts[note.content] ?? 0) + 1;
-    final observed = DateTime.tryParse(note.observedAt) ?? DateTime.now();
+    // Fall back to epoch (not now()) on a corrupt timestamp — treating a
+    // bad row as "just observed" would make stale junk win the CURRENT
+    // tag and mislead the model. Epoch sorts last, which is the safe call.
+    final observed = DateTime.tryParse(note.observedAt) ??
+        DateTime.fromMillisecondsSinceEpoch(0);
     final prev = latest[note.content];
     if (prev == null || observed.isAfter(prev)) {
       latest[note.content] = observed;

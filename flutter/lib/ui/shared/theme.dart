@@ -12,7 +12,7 @@ import 'package:flutter/material.dart';
 // adminTheme()   — cooler slate, slightly denser layout, signals "admin" to
 //                  caregivers without sacrificing accessibility for older eyes.
 
-const _patientSeed = Color(0xFF1B5E20); // warm dark green
+const _patientSeed = Color(0xFF43135A); // Zekra brand purple
 const _adminSeed = Color(0xFF37474F);   // cool slate
 
 ThemeData patientTheme() => _buildTheme(seed: _patientSeed, dense: false);

@@ -2,6 +2,7 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../models/relation_types.dart';
 import '../../vision/relations.dart';
+import '../tool_attachments.dart';
 
 /// Cap on people listed when fuzzy match is ambiguous — long lists overwhelm
 /// the patient and the model.
@@ -15,6 +16,12 @@ const int _maxMemoriesPerPersonCard = 3;
 /// model to disambiguate.
 const int _maxMemoryKeywordHits = 5;
 
+/// Cap on photos surfaced in the person gallery attachment. A patient with
+/// 40 family snapshots of one daughter doesn't need all 40 in a chat
+/// thumbnail strip — the cap keeps the bubble layout and the ObjectBox
+/// scan bounded.
+const int _maxPersonGalleryPhotos = 12;
+
 /// `tell_me_about` — resolve [query] cascade-style: name → relation alias →
 /// kinship → memory keyword → none. Returns a STEP-tagged result tailored to
 /// each branch:
@@ -27,28 +34,38 @@ const int _maxMemoryKeywordHits = 5;
 /// The dispatcher does the classification deterministically; the model just
 /// passes the patient's phrase through. This keeps tool-selection simple for
 /// the small fine-tuned LM and makes the resolution unit-testable.
-String tellMeAbout(ZekraStore store, String query) {
+String tellMeAbout(
+  ZekraStore store,
+  String query, {
+  ToolAttachmentSink? attachments,
+}) {
   if (query.isEmpty) {
     return 'I need a name or topic to look up. Tell me who or what you mean.';
   }
 
   // 1. Exact name match — highest precision; the patient said a real name.
   final byName = store.findPeopleByName(query);
-  if (byName.isNotEmpty) return _renderPeopleStep(store, query, byName);
+  if (byName.isNotEmpty) {
+    return _renderPeopleStep(store, query, byName, attachments);
+  }
 
   // 2. Relation / kinship alias — "my doctor", "Mom", "best friend".
   final role = RelationRole.fromAlias(query);
   if (role != null) {
     final byRelation = store.findPeopleByRelationToSelf(role);
-    if (byRelation.isNotEmpty) return _renderPeopleStep(store, query, byRelation);
+    if (byRelation.isNotEmpty) {
+      return _renderPeopleStep(store, query, byRelation, attachments);
+    }
     return 'STEP=none';
   }
 
   // 3. Memory keyword search — title first (high precision), then description.
   final byTitle = store.searchMemoriesByTitle(query);
-  if (byTitle.isNotEmpty) return _renderMemoriesStep(query, byTitle);
+  if (byTitle.isNotEmpty) return _renderMemoriesStep(query, byTitle, attachments);
   final byDescription = store.searchMemoriesByDescription(query);
-  if (byDescription.isNotEmpty) return _renderMemoriesStep(query, byDescription);
+  if (byDescription.isNotEmpty) {
+    return _renderMemoriesStep(query, byDescription, attachments);
+  }
 
   return 'STEP=none';
 }
@@ -57,12 +74,14 @@ String _renderPeopleStep(
   ZekraStore store,
   String query,
   List<PersonEntity> people,
+  ToolAttachmentSink? attachments,
 ) {
   final snapshot = store.relationGraphSnapshot();
 
   if (people.length == 1) {
     final person = people.first;
     final relation = describeRelationToSelf(person.uid, snapshot);
+    attachments?.add(_buildPersonAttachment(person, relation));
     final memories = store
         .memoriesForPerson(person.uid)
         .take(_maxMemoriesPerPersonCard);
@@ -99,11 +118,22 @@ String _renderPeopleStep(
   return lines.join('\n');
 }
 
-String _renderMemoriesStep(String query, List<MemoryEntity> memories) {
+String _renderMemoriesStep(
+  String query,
+  List<MemoryEntity> memories,
+  ToolAttachmentSink? attachments,
+) {
   final hits = memories.take(_maxMemoryKeywordHits).toList();
 
   if (hits.length == 1) {
     final m = hits.first;
+    attachments?.add(MemoryAttachment(
+      memoryUid: m.uid,
+      memoryTitle: m.title,
+      memoryDate: m.date,
+      memoryDescription: m.description,
+      photoPath: m.photo.target?.filePath,
+    ));
     final lines = <String>[
       'STEP=memory',
       'Memory: ${m.title}${m.date != null ? ' (${m.date})' : ''}',
@@ -128,4 +158,32 @@ String _renderMemoriesStep(String query, List<MemoryEntity> memories) {
     lines.add('  ${i + 1}. ${m.title}$dateBit$withBit');
   }
   return lines.join('\n');
+}
+
+/// Resolve [person]'s photo gallery for the chat-side attachment. Walks the
+/// face-detection backlinks, dedupes by photo uid (a person can appear
+/// multiple times in a group shot via separate detections), sorts newest
+/// first by `uploadedAt`, and caps to [_maxPersonGalleryPhotos]. [relation]
+/// is the same already-resolved relation label the card-text branch shows
+/// — pre-computed by the caller so we don't re-walk the graph here.
+PersonAttachment _buildPersonAttachment(PersonEntity person, String relation) {
+  final seen = <String>{};
+  final photos = <PhotoEntity>[];
+  for (final face in person.faceDetections) {
+    final photo = face.photo.target;
+    if (photo == null) continue;
+    if (!seen.add(photo.uid)) continue;
+    photos.add(photo);
+  }
+  photos.sort((a, b) => b.uploadedAt.compareTo(a.uploadedAt));
+  return PersonAttachment(
+    personUid: person.uid,
+    personName: person.name,
+    personRelation: relation.isEmpty ? null : relation,
+    personDescription: (person.description ?? '').isEmpty ? null : person.description,
+    photoPaths: photos
+        .take(_maxPersonGalleryPhotos)
+        .map((p) => p.filePath)
+        .toList(growable: false),
+  );
 }

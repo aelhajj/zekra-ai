@@ -1,4 +1,6 @@
+import '../../models/entities.dart';
 import '../../vision/face_search.dart';
+import '../tool_attachments.dart';
 import '../tool_state.dart';
 
 /// Cap on memories surfaced inside a `whos_with_me` identified card —
@@ -7,23 +9,76 @@ const int _maxMemoriesSurfaced = 10;
 
 /// Window where surfacing the map-home button is more useful than verbal
 /// presence. Below 0.1 km the patient is essentially at home (map is silly,
-/// and GPS jitter at this scale is unreliable); at or above 1.5 km walking
-/// back isn't realistic and the verbal ramp / caregiver flow is the right
-/// tool.
+/// and GPS jitter at this scale is unreliable); at or above 5 km the map
+/// is still useful but the verbal ramp / caregiver flow runs in parallel
+/// (`get_help` advances through presence → reflect → caregiver across
+/// turns regardless of distance). Beyond 5 km we drop the map and go
+/// straight to caregiver-first since walking isn't realistic.
 const mapHomeMinKm = 0.1;
-const mapHomeMaxKm = 1.5;
+const mapHomeMaxKm = 5.0;
 
 /// Pure dispatcher for `where_am_i`. `currentLocation` is the live result of
 /// `LocationService.inferLocation()` — a saved `PlaceEntity.label` ("Home",
 /// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
 /// if the agent hasn't refreshed location yet).
-String whereAmIStep(String? currentLocation) {
-  if (currentLocation == null ||
-      currentLocation.isEmpty ||
-      currentLocation == 'unknown') {
-    return 'STEP=unknown';
+///
+/// When location is unknown but [distanceFromHomeKm] falls inside the
+/// map-home window, returns `STEP=unknown_can_walk_home` instead of plain
+/// `STEP=unknown`. This avoids the dead-end UX where the patient asks
+/// "where am I", we don't know the place name, and the reply is just
+/// "I'm not sure where you are right now." — the model can now offer the
+/// map button on the next sentence and the UI surfaces it on this turn.
+///
+/// [nearbyEvents] is a pre-filtered list of events within ±1h of Now (queried
+/// in dispatchTool). When the place is known, the nearest event is appended
+/// so the model can explain WHY the patient is there: "You're at the clinic
+/// for your 2pm check-up."
+String whereAmIStep(
+  String? currentLocation, {
+  double? distanceFromHomeKm,
+  String? homeAddress,
+  List<EventEntity>? nearbyEvents,
+  ToolAttachmentSink? attachments,
+}) {
+  final hasPlace = currentLocation != null &&
+      currentLocation.isNotEmpty &&
+      currentLocation != 'unknown';
+
+  final String step;
+  if (hasPlace) {
+    step = 'at_known_place';
+  } else if (distanceFromHomeKm != null &&
+      distanceFromHomeKm > mapHomeMinKm &&
+      distanceFromHomeKm < mapHomeMaxKm) {
+    step = 'unknown_can_walk_home';
+    if (homeAddress != null && homeAddress.isNotEmpty) {
+      attachments?.add(MapHomeAttachment(
+        homeAddress: homeAddress,
+        distanceKm: distanceFromHomeKm,
+      ));
+    }
+  } else {
+    step = 'unknown';
   }
-  return 'STEP=at_known_place\nplace: $currentLocation';
+
+  final lines = ['STEP=$step'];
+  if (hasPlace) lines.add('place: $currentLocation');
+  if (distanceFromHomeKm != null) {
+    lines.add('distance_from_home_km: ${distanceFromHomeKm.toStringAsFixed(2)}');
+  }
+  final event = nearbyEvents?.isNotEmpty == true ? nearbyEvents!.first : null;
+  if (event != null) {
+    lines.add('event: ${event.title}');
+    final eventLocation = event.location?.trim();
+    if (eventLocation != null && eventLocation.isNotEmpty) {
+      lines.add('event_location: $eventLocation');
+    }
+    final details = event.description?.trim();
+    if (details != null && details.isNotEmpty) {
+      lines.add('event_details: $details');
+    }
+  }
+  return lines.join('\n');
 }
 
 /// Pure dispatcher for `whos_with_me`. Maps the [IdentificationOutcome] to a
@@ -53,8 +108,10 @@ String whosWithMeStep(IdentificationOutcome outcome) {
       // `relationship: you` comes back when the matched face is the
       // patient's own profile (mirror selfie, photo of themselves). Tag a
       // dedicated step so the model can reply "That's you, <name>" instead
-      // of treating it as a third-party identification.
-      if (match.relationship == 'you') {
+      // of treating it as a third-party identification. Compare loosely
+      // (lowercase + trim) so a future formatting change in
+      // `describeRelationToSelf` doesn't silently miss this branch.
+      if (match.relationship.trim().toLowerCase() == 'you') {
         return 'STEP=self\nname: ${candidate.personName}';
       }
       final tier =
@@ -79,22 +136,30 @@ String whosWithMeStep(IdentificationOutcome outcome) {
 }
 
 /// Pure protocol logic for `get_help`. Public so it can be unit-tested
-/// without spinning up a `ZekraStore`. Branches the response based on call
-/// count (`state.nextStep`) and optional GPS distance from home.
+/// without spinning up a `ZekraStore`. Ramps presence → reflect →
+/// caregiver across calls based on `state.nextStep`.
+///
+/// Map-home / "where am I" / orientation lives in `where_am_i` — this tool
+/// is purely about emotional escalation. If the model passes
+/// `requestedStep`, that step is driven directly; otherwise the call count
+/// drives the ramp.
 String getHelpStep(
   HelpProtocolState state,
-  String? caregiverPhone,
-  double? distanceFromHomeKm,
-) {
-  // First-call branching: GPS shows the patient is close to home but
-  // disoriented — surface the map-home button instead of the verbal ramp.
-  // Consume a step so a follow-up call escalates to reflect.
-  if (state.nextStep == 0 &&
-      distanceFromHomeKm != null &&
-      distanceFromHomeKm > mapHomeMinKm &&
-      distanceFromHomeKm < mapHomeMaxKm) {
-    state.advance();
-    return 'STEP=map_home';
+  String? caregiverPhone, {
+  String? requestedStep,
+}) {
+  switch (requestedStep) {
+    case 'presence':
+      state.advance();
+      return 'STEP=presence';
+    case 'reflect':
+      state.advance();
+      return 'STEP=reflect';
+    case 'caregiver':
+      state.advance();
+      return _caregiverStep(caregiverPhone);
+    default:
+      break;
   }
 
   final step = state.advance();
@@ -104,9 +169,13 @@ String getHelpStep(
     case 1:
       return 'STEP=reflect';
     default:
-      final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
-          ? 'no caregiver phone saved yet'
-          : caregiverPhone;
-      return 'STEP=caregiver\nphone: $phone';
+      return _caregiverStep(caregiverPhone);
   }
+}
+
+String _caregiverStep(String? caregiverPhone) {
+  final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
+      ? 'no caregiver phone saved yet'
+      : caregiverPhone;
+  return 'STEP=caregiver\nphone: $phone';
 }

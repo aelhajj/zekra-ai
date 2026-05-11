@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:graphview/GraphView.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../models/relation_types.dart';
@@ -29,30 +30,34 @@ class _PeopleGraphScreenState extends ConsumerState<PeopleGraphScreen> {
   @override
   void initState() {
     super.initState();
+    // Card height is ~104 px and includes a name + relation label; tighter
+    // levelSeparation causes adjacent generations to visually collide.
     _config = BuchheimWalkerConfiguration()
-      ..siblingSeparation = 32
-      ..levelSeparation = 64
-      ..subtreeSeparation = 48
+      ..siblingSeparation = 48
+      ..levelSeparation = 120
+      ..subtreeSeparation = 64
       ..orientation = BuchheimWalkerConfiguration.ORIENTATION_TOP_BOTTOM;
   }
 
   @override
   Widget build(BuildContext context) {
-    final store = ref.watch(zekraStoreProvider);
-    final snapshot = store.relationGraphSnapshot();
-    final selfUid = snapshot.selfUid;
+    final asyncSnapshot = ref.watch(relationGraphSnapshotProvider);
 
     return Scaffold(
       appBar: AppBar(title: const Text('People')),
       body: SafeArea(
         top: false,
-        child: selfUid == null
-            ? const _NoSelfState()
-            : _GraphBody(
-                snapshot: snapshot,
-                config: _config,
-                onTapPerson: _showPersonSheet,
-              ),
+        child: asyncSnapshot.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => Center(child: Text('Failed to load People: $e')),
+          data: (snapshot) => snapshot.selfUid == null
+              ? const _NoSelfState()
+              : _GraphBody(
+                  snapshot: snapshot,
+                  config: _config,
+                  onTapPerson: _showPersonSheet,
+                ),
+        ),
       ),
     );
   }
@@ -62,7 +67,8 @@ class _PeopleGraphScreenState extends ConsumerState<PeopleGraphScreen> {
       context: context,
       builder: (_) => _PersonSheet(person: person),
     );
-    if (mounted) setState(() {}); // refresh after possible mutation
+    // No setState needed: relationGraphSnapshotProvider is reactive and any
+    // writes inside the dialog flow trigger a rebuild automatically.
   }
 }
 
@@ -211,13 +217,16 @@ _BuiltGraph _buildGraph(RelationGraphSnapshot snapshot) {
     unitById[unit.id] = unit;
   }
 
-  // Singleton units for everyone in the kinship tree (parent edge or SELF)
-  // who isn't already in a couple unit.
+  // Singleton units for everyone in the kinship tree (SELF, anyone in a
+  // couple, or anyone touching a parent/sibling edge). Sibling edges are
+  // eagerly closed at write time, so a sibling endpoint reachable from SELF
+  // implies kinship.
   bool isInKinTree(PersonEntity p) {
     if (p.isSelf) return true;
     if (unitByPersonUid.containsKey(p.uid)) return true;
     for (final edge in snapshot.relationships) {
-      if (edge.relationType != RelationType.parent) continue;
+      final type = edge.relationType;
+      if (type != RelationType.parent && type != RelationType.sibling) continue;
       final fromUid = edge.fromPerson.target?.uid;
       final toUid = edge.toPerson.target?.uid;
       if (fromUid == p.uid || toUid == p.uid) return true;
@@ -238,17 +247,41 @@ _BuiltGraph _buildGraph(RelationGraphSnapshot snapshot) {
     graph.addNode(Node.Id(unit.id));
   }
 
-  // Parent edges: collapse to unit-to-unit edges, deduped (a child of two
-  // parents in one couple unit produces one edge from the unit to the child).
-  final emitted = <String>{};
+  // Parent edges (stored + sibling-derived). A sibling shares parents with
+  // their siblings, so for layout we treat parent(P, X) as also implying
+  // parent(P, Y) for every Y in X's sibling group. Pure layout inference —
+  // not written back to the store. Siblings stay at the same tree level
+  // hanging off their shared parent unit.
+  final parentChildPairs = <(String, String)>{};
   for (final edge in snapshot.relationships) {
     if (edge.relationType != RelationType.parent) continue;
     final parentUid = edge.fromPerson.target?.uid;
     final childUid = edge.toPerson.target?.uid;
     if (parentUid == null || childUid == null) continue;
+    parentChildPairs.add((parentUid, childUid));
+  }
+  final siblingsByPersonUid = <String, Set<String>>{};
+  for (final edge in snapshot.relationships) {
+    if (edge.relationType != RelationType.sibling) continue;
+    final fromUid = edge.fromPerson.target?.uid;
+    final toUid = edge.toPerson.target?.uid;
+    if (fromUid == null || toUid == null) continue;
+    siblingsByPersonUid.putIfAbsent(fromUid, () => {}).add(toUid);
+  }
+  for (final (parentUid, childUid) in [...parentChildPairs]) {
+    for (final siblingUid in siblingsByPersonUid[childUid] ?? const <String>{}) {
+      parentChildPairs.add((parentUid, siblingUid));
+    }
+  }
+
+  // Collapse to unit-to-unit edges, deduped (a child of two parents in one
+  // couple unit produces one edge from the couple to the child).
+  final emitted = <String>{};
+  for (final (parentUid, childUid) in parentChildPairs) {
     final parentUnit = unitByPersonUid[parentUid];
     final childUnit = unitByPersonUid[childUid];
     if (parentUnit == null || childUnit == null) continue;
+    if (parentUnit.id == childUnit.id) continue;
     final key = '${parentUnit.id}->${childUnit.id}';
     if (emitted.contains(key)) continue;
     emitted.add(key);
@@ -532,8 +565,13 @@ class _PersonSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final store = ref.watch(zekraStoreProvider);
-    final snapshot = store.relationGraphSnapshot();
+    // Watch the reactive snapshot so the dialog reflects writes made via
+    // _AddRelativeSheet (which pops back to here) without manual setState.
+    // Falls back to a one-shot read while the stream's first frame settles.
+    final snapshot = ref.watch(relationGraphSnapshotProvider).maybeWhen(
+          data: (s) => s,
+          orElse: () => ref.read(zekraStoreProvider).relationGraphSnapshot(),
+        );
     final relation = describeRelationToSelf(person.uid, snapshot);
     final atomicEdges = _atomicEdgeLabels(person, snapshot);
 

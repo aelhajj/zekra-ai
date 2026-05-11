@@ -191,7 +191,22 @@ class _MemoryTile extends StatelessWidget {
 class MemoryFormPage extends ConsumerStatefulWidget {
   final MemoryEntity? existing;
 
-  const MemoryFormPage({super.key, this.existing});
+  /// When set, prefills the photo picker with this in-app PhotoEntity. Used by
+  /// the post-ingest "Add memory" flow so the caregiver doesn't have to repick
+  /// the photo they just uploaded.
+  final PhotoEntity? prefilledPhoto;
+
+  /// UIDs of people to preselect in the "People in this memory" chip set.
+  /// The post-ingest flow passes the people detected in [prefilledPhoto] so
+  /// they're already tagged when the caregiver lands on the form.
+  final Set<String> prefilledPersonUids;
+
+  const MemoryFormPage({
+    super.key,
+    this.existing,
+    this.prefilledPhoto,
+    this.prefilledPersonUids = const {},
+  });
 
   @override
   ConsumerState<MemoryFormPage> createState() => _MemoryFormPageState();
@@ -232,16 +247,29 @@ class _MemoryFormPageState extends ConsumerState<MemoryFormPage> {
       _selectedPersonUids.addAll(existing.people.map((p) => p.uid));
       final priorPhoto = existing.photo.target;
       if (priorPhoto != null) {
-        _photoPath = priorPhoto.filePath;
-        _existingPhoto = priorPhoto;
-        _photoMetadata = PhotoMetadata(
-          dateTaken: priorPhoto.dateTaken,
-          gpsLatitude: priorPhoto.gpsLatitude,
-          gpsLongitude: priorPhoto.gpsLongitude,
-          orientation: priorPhoto.orientation,
-        );
+        _attachExistingPhoto(priorPhoto);
+      }
+    } else {
+      _selectedPersonUids.addAll(widget.prefilledPersonUids);
+      final prefilledPhoto = widget.prefilledPhoto;
+      if (prefilledPhoto != null) {
+        _attachExistingPhoto(prefilledPhoto);
+        if (prefilledPhoto.dateTaken != null) {
+          _dateController.text = prefilledPhoto.dateTaken!;
+        }
       }
     }
+  }
+
+  void _attachExistingPhoto(PhotoEntity photo) {
+    _photoPath = photo.filePath;
+    _existingPhoto = photo;
+    _photoMetadata = PhotoMetadata(
+      dateTaken: photo.dateTaken,
+      gpsLatitude: photo.gpsLatitude,
+      gpsLongitude: photo.gpsLongitude,
+      orientation: photo.orientation,
+    );
   }
 
   @override

@@ -37,6 +37,8 @@ class MapboxGeocodingService {
       'https://api.mapbox.com/search/searchbox/v1/suggest';
   static const String _retrieveEndpoint =
       'https://api.mapbox.com/search/searchbox/v1/retrieve';
+  static const String _reverseEndpoint =
+      'https://api.mapbox.com/search/searchbox/v1/reverse';
   static const String _staticEndpoint =
       'https://api.mapbox.com/styles/v1/mapbox/streets-v12/static';
 
@@ -155,6 +157,64 @@ class MapboxGeocodingService {
       );
     }
     return resolved;
+  }
+
+  /// Reverse-geocode (longitude, latitude) to the nearest named POI or
+  /// street. Used by `where_am_i` to give the patient context when their
+  /// current location isn't a saved [PlaceEntity] — e.g. "you're at
+  /// Starbucks". Returns null when nothing usable comes back; never throws
+  /// (failures degrade silently so the chat stays alive).
+  ///
+  /// Lightweight: a single GET, no session token (reverse isn't billed as
+  /// part of a typing session).
+  Future<String?> reverseGeocode({
+    required double latitude,
+    required double longitude,
+  }) async {
+    if (!isConfigured) return null;
+    final uri = Uri.parse(_reverseEndpoint).replace(queryParameters: {
+      'longitude': longitude.toString(),
+      'latitude': latitude.toString(),
+      'access_token': _publicToken,
+      'limit': '1',
+      'types': 'poi,address,street,place,neighborhood',
+    });
+    final http.Response response;
+    try {
+      response = await _client.get(uri).timeout(const Duration(seconds: 6));
+    } catch (e) {
+      debugPrint('MapboxGeocodingService: reverse failed: $e');
+      return null;
+    }
+    if (response.statusCode != 200) {
+      debugPrint('MapboxGeocodingService: reverse ${response.statusCode}');
+      return null;
+    }
+    return parseReverseResponse(response.body);
+  }
+
+  /// Decode a Search Box `/reverse` response body into a short label
+  /// (POI name preferred, then street, then trimmed full address).
+  /// Public so unit tests can exercise the parser without a live HTTP call.
+  @visibleForTesting
+  static String? parseReverseResponse(String body) {
+    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    final features = decoded['features'] as List<dynamic>? ?? const [];
+    for (final raw in features) {
+      final feature = raw as Map<String, dynamic>;
+      final properties = feature['properties'] as Map<String, dynamic>? ?? {};
+      final name = (properties['name'] as String?)?.trim();
+      if (name != null && name.isNotEmpty) return name;
+      final placeFormatted = (properties['place_formatted'] as String?)?.trim();
+      if (placeFormatted != null && placeFormatted.isNotEmpty) {
+        return placeFormatted.split(',').take(2).join(',').trim();
+      }
+      final fullAddress = (properties['full_address'] as String?)?.trim();
+      if (fullAddress != null && fullAddress.isNotEmpty) {
+        return fullAddress.split(',').take(2).join(',').trim();
+      }
+    }
+    return null;
   }
 
   /// URL of a 2x-density street-style thumbnail centred on (lat, lng) with a

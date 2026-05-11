@@ -190,6 +190,7 @@ class EventEntity {
 
   String title;
   String? description;
+  String? location;
   String eventDate;
   String eventType;
   String createdAt;
@@ -201,6 +202,7 @@ class EventEntity {
     required this.uid,
     required this.title,
     this.description,
+    this.location,
     required this.eventDate,
     required this.eventType,
     String? createdAt,

@@ -122,8 +122,27 @@ class ChatAgent {
   /// for the next few turns; on compact, they're trimmed entirely).
   final List<Message> _slimHistory = [];
 
+  /// UI-only attachment sink. Tool dispatchers (today: only `tell_me_about`
+  /// on single-match branches) push entries here during a turn; the chat
+  /// UI reads [lastAttachments] after [send] settles. The model never sees
+  /// these — they ride a parallel rail purely so the bubble can render a
+  /// gallery without bloating the KV cache.
+  final ToolAttachmentSink _attachments = ToolAttachmentSink();
+
+  /// Attachments produced during the most recent completed [send]. Cleared
+  /// at the start of every turn so a stale gallery never re-attaches.
+  List<ToolAttachment> lastAttachments = const [];
+
   /// Completed patient turns since session start. Drives the compact trigger.
   int _turnCount = 0;
+
+  /// True when this agent has *replayable* history beyond the warm-up — i.e.
+  /// the patient has had an actual exchange in this session. ChatTab uses
+  /// this to decide whether to force a fresh session on open: a fresh
+  /// `ChatTab` showing an empty UI while Gemma still holds prior turns in
+  /// its KV cache is the bug ("where are my keys" gets a confident answer
+  /// from cached context even when no `lookup` tool fired).
+  bool get hasHistory => _slimHistory.isNotEmpty;
 
   /// Single-flight chain for [send]. Each new turn awaits this future before
   /// running, then publishes its own future (which itself completes only
@@ -151,6 +170,8 @@ class ChatAgent {
     helpState.reset();
     overdueAlerts.reset();
     _slimHistory.clear();
+    _attachments.clear();
+    lastAttachments = const [];
     _turnCount = 0;
     _busy = Future.value();
     if (caregiverPhone != null) this.caregiverPhone = caregiverPhone;
@@ -205,9 +226,13 @@ class ChatAgent {
     // Cheap (typically a no-op).
     overdueAlerts.dropEntriesOlderThanDay(DateTime.now());
 
+    _attachments.clear();
+    lastAttachments = const [];
+
     var response = await gemma.send(userText);
     response = await _resolveToolCalls(response);
     final text = validateResponse(_textOf(response)).sanitizedText;
+    lastAttachments = _attachments.items;
     _recordTurn(userText, text);
     return text.isEmpty ? _emptyReplyFallback : text;
   }
@@ -285,6 +310,7 @@ class ChatAgent {
               distanceFromHomeKm: distanceFromHomeKm,
               currentLocation: currentLocation,
               identifyFromCamera: identifyFromCamera,
+              attachments: _attachments,
             ).timeout(_timeoutFor(call.name));
           } on TimeoutException {
             debugPrint(
@@ -422,6 +448,30 @@ List<FunctionCallResponse> _parseGemma4ToolCalls(String text) {
 /// Strategy: replace `<|"|>` with `"`, wrap bare keys in quotes, then JSON
 /// decode. Cheap and tolerant — handles strings, numbers, and booleans
 /// without writing a hand-rolled tokenizer.
+/// Wrapper keys the model sometimes echoes around the actual args. Each
+/// looks like a JSON-Schema field name or an LLM tool-call convention from
+/// other ecosystems leaking into Gemma 4's output. We peel them off until
+/// we hit the flat key:value layer the dispatcher expects.
+const _argWrapperKeys = {
+  'properties',
+  'arguments',
+  'args',
+  'parameters',
+  'params',
+};
+
+/// Top-level JSON-Schema metadata keys we silently drop after parse. They're
+/// noise — the dispatcher never reads them — but stripping them keeps the
+/// debug logs and salvage path tidy.
+const _schemaNoiseKeys = {
+  'type',
+  'kind',
+  'required',
+  'additionalProperties',
+  r'$schema',
+  'description',
+};
+
 Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   if (raw.trim().isEmpty) return const {};
   // 1. Replace Gemma 4's string-quote token with a regular ASCII quote.
@@ -431,17 +481,63 @@ Map<String, dynamic> _gemma4ArgsToMap(String raw) {
     RegExp(r'(?<![\w"])([a-zA-Z_]\w*)\s*:'),
     (m) => '"${m.group(1)}":',
   );
+  // 3. Strip trailing commas before `]` or `}` — `jsonDecode` rejects them
+  //    but Gemma 4 emits them often.
+  jsonish = jsonish.replaceAll(RegExp(r',(\s*[}\]])'), r'$1');
   final decoded = jsonDecode('{$jsonish}');
-  return Map<String, dynamic>.from(decoded as Map);
+  final map = Map<String, dynamic>.from(decoded as Map);
+  return _normalizeArgsShape(map);
 }
+
+/// Peel wrapper layers (`properties:{...}`, `arguments:{...}`, etc.) and
+/// drop JSON-Schema noise keys until we hit a flat arg map. Loops in case
+/// the model double-nests (e.g. `{properties:{properties:{...}}}`).
+///
+/// Pure shape normalization — never invents keys, only unwraps and trims.
+/// Made package-public-ish via [normalizeArgsShapeForTesting] for unit
+/// coverage of the wrapper combinations Gemma 4 has been observed to emit.
+Map<String, dynamic> _normalizeArgsShape(Map<String, dynamic> input) {
+  var current = input;
+  // Peel until no wrapper key resolves to a Map. Cap iterations defensively
+  // so a self-referential payload (shouldn't happen, but JSON is JSON)
+  // can't pin a turn forever.
+  for (var depth = 0; depth < 8; depth++) {
+    Map<String, dynamic>? next;
+    for (final key in _argWrapperKeys) {
+      final value = current[key];
+      if (value is Map) {
+        next = Map<String, dynamic>.from(value);
+        break;
+      }
+    }
+    if (next == null) break;
+    current = next;
+  }
+  // Drop JSON-Schema noise keys from the final layer.
+  current.removeWhere((k, _) => _schemaNoiseKeys.contains(k));
+  return current;
+}
+
+@visibleForTesting
+Map<String, dynamic> normalizeArgsShapeForTesting(Map<String, dynamic> input) =>
+    _normalizeArgsShape(input);
 
 /// Best-effort salvage when [_gemma4ArgsToMap] throws. Pulls each
 /// `key:<|"|>value<|"|>` pair (or `key:value` for bool/number) out of [raw]
 /// independently so a single truncated value doesn't sink the whole call.
 /// Returns whatever it could recover; an empty map is fine — most tools
 /// accept all-optional args.
+///
+/// Drops [_schemaNoiseKeys] (`type`, `kind`, `required`, …) so a string
+/// like `kind:<|"|>object<|"|>` doesn't end up posing as a real arg. Drops
+/// [_argWrapperKeys] too — the regex walks the *whole* raw body so a key
+/// that happens to be `properties` is the JSON-Schema metadata noise, not
+/// a real arg the model meant to pass through.
 Map<String, dynamic> _salvageGemma4Args(String raw) {
   final out = <String, dynamic>{};
+
+  bool isBogusKey(String key) =>
+      _schemaNoiseKeys.contains(key) || _argWrapperKeys.contains(key);
 
   // Quoted strings. `<|"|>` opens AND closes; the closing token may be
   // missing in a truncated emission, so accept either an explicit close or
@@ -453,9 +549,9 @@ Map<String, dynamic> _salvageGemma4Args(String raw) {
   for (final m in stringPattern.allMatches(raw)) {
     final key = m.group(1);
     final value = m.group(2);
-    if (key != null && key.isNotEmpty && value != null) {
-      out[key] = value;
-    }
+    if (key == null || key.isEmpty || value == null) continue;
+    if (isBogusKey(key)) continue;
+    out[key] = value;
   }
 
   // Bare scalars (booleans + numbers). Skip keys we already captured as
@@ -467,6 +563,7 @@ Map<String, dynamic> _salvageGemma4Args(String raw) {
     final key = m.group(1);
     final value = m.group(2);
     if (key == null || value == null || out.containsKey(key)) continue;
+    if (isBogusKey(key)) continue;
     if (value == 'true') {
       out[key] = true;
     } else if (value == 'false') {

@@ -24,12 +24,18 @@ class IngestResult {
   /// Key: cluster_id, Value: ranked candidates.
   final Map<String, List<FaceCandidate>> clusterCandidates;
 
+  /// UIDs of the [PhotoEntity] rows imported in this run, in upload order.
+  /// Used by the post-ingest "Add memory" flow to walk each new photo with
+  /// its detected people pre-filled.
+  final List<String> photoIds;
+
   IngestResult({
     required this.sessionId,
     required this.photoCount,
     required this.clusters,
     required this.mergeHints,
     required this.clusterCandidates,
+    required this.photoIds,
   });
 }
 
@@ -188,6 +194,7 @@ Future<IngestResult> runIngestPipeline(
       clusters: [],
       mergeHints: [],
       clusterCandidates: {},
+      photoIds: photos.map((p) => p.uid).toList(),
     );
   }
 
@@ -247,6 +254,7 @@ Future<IngestResult> runIngestPipeline(
     clusters: clusters,
     mergeHints: mergeHints,
     clusterCandidates: clusterCandidates,
+    photoIds: photos.map((p) => p.uid).toList(),
   );
 }
 

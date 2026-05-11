@@ -16,6 +16,7 @@ dependencies:
 
   # State management
   flutter_riverpod: ^3.3.1
+  async: ^2.11.0
 
   # On-device LLM — direct flutter_gemma (genkit dropped: unused, was
   # pinning us to flutter_gemma 0.13.x which lacks Gemma 4 native tool
@@ -53,6 +54,9 @@ dependencies:
   crypto: ^3.0.0
   local_auth: ^2.3.0
 
+  # Google Calendar sync (caregiver-side, read-only)
+  google_sign_in: ^6.2.0
+
   # Natural-language datetime parsing for create_reminder(trigger_at)
   chrono_dart: ^2.0.0
 
@@ -76,6 +80,9 @@ dependencies:
   # connector + the parent edge to children anchor at the pair's midpoint.
   graphview: ^1.5.1
 
+  # SVG rendering for branded logos/icons (main_logo, small_logo, second_logo)
+  flutter_svg: ^2.0.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -93,6 +100,7 @@ flutter:
   # has no run-as access, no file_picker dep). Gemma's .litertlm is too large
   # to bundle and stays on the run-as / debug-APK push path.
   assets:
+    - assets/icons/
     - assets/models/w600k_r50.onnx
 
     # Demo "Load sample family" reference photos. Each subfolder maps to one

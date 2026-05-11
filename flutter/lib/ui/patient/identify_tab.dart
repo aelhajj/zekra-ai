@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../vision/face_search.dart';
 import '../../vision/relations.dart';
@@ -45,7 +44,7 @@ class _IdentifyTabState extends State<IdentifyTab> {
   }
 
   Future<void> _identifyFace(String imagePath) async {
-    final store = ZekraStore(objectboxStore);
+    final store = zekraStore;
 
     // Step 1: Get face embedding from the image via ONNX ArcFace
     final embedding = await faceEmbedder.embed(imagePath);
