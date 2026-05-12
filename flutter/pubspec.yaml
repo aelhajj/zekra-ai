@@ -94,14 +94,15 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
-  # ArcFace face-embedder ONNX bundled into the APK. ~166MB — large but small
-  # enough vs the alternative: every `pm clear` or fresh install strands the
-  # file in /sdcard/Download with no in-app way to copy it back (release APK
-  # has no run-as access, no file_picker dep). Gemma's .litertlm is too large
-  # to bundle and stays on the run-as / debug-APK push path.
+  # ArcFace face-embedder ONNX bundled into the APK. Fine-tuned fp16 variant
+  # (~83MB, down from stock buffalo_l 166MB). Bundling vs adb-push: every
+  # `pm clear` or fresh install strands the file in /sdcard/Download with no
+  # in-app way to copy it back (release APK has no run-as access, no
+  # file_picker dep). Gemma's .litertlm is too large to bundle and stays on
+  # the run-as / debug-APK push path.
   assets:
     - assets/icons/
-    - assets/models/w600k_r50.onnx
+    - assets/models/arcface_zekra_r50_fp16.onnx
 
     # Demo "Load sample family" reference photos. Each subfolder maps to one
     # seeded PersonEntity (uid in flutter/lib/data/demo_seed.dart). Drop 1-3

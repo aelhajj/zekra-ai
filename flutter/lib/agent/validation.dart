@@ -95,6 +95,52 @@ ValidationResult validateResponse(String text) {
   );
 }
 
+// ─── Recoverable-failure steps ───────────────────────────────────────────────
+//
+// STEP sentinels that mean "the action FAILED but the model has enough info
+// to either ask the patient a clarification question or re-call the tool with
+// corrected args." Distinct from terminal steps (logged|marked|created|...)
+// where the action succeeded, and from soft-fail steps (nothing_due|no_pending)
+// where the patient should just be told plainly.
+//
+// chat_flow.dart uses these to (a) prepend strict instructions to the tool
+// result fed back to the model and (b) detect false-success prose
+// ("I've noted that you took it.") on the next response.
+const _recoverableFailureSteps = <String>[
+  'unknown_med',
+  'unknown_reminder',
+  'needs_title',
+  'duplicate_check',
+  'no_match',
+  'low_confidence',
+];
+
+/// Returns the recoverable-failure STEP name found in [toolResult], or null
+/// when the result isn't one of them. Matches on `STEP=<name>` at any position.
+String? recoverableFailureStep(String toolResult) {
+  for (final step in _recoverableFailureSteps) {
+    if (toolResult.contains('STEP=$step')) return step;
+  }
+  return null;
+}
+
+/// When [toolResult] is a recoverable failure, append a strict instruction
+/// to the result text so the model sees both the data AND the directive in
+/// the same tool-response frame. Returns the input unchanged otherwise.
+///
+/// This is the cheap, first-line guard against the model claiming success
+/// after the action failed (e.g. "I've noted that you took it" after
+/// `STEP=unknown_med`). chat_flow.dart adds a second-line guard (retry on
+/// statement-shaped response).
+String augmentIfRecoverableFailure(String toolResult) {
+  if (recoverableFailureStep(toolResult) == null) return toolResult;
+  return '$toolResult\n\n'
+      'FAILURE — the action did NOT succeed. Do not say "noted", "logged", '
+      '"recorded", "marked", or "done". Either ask the patient a clarifying '
+      'question (end with a question mark), or re-call the tool with the '
+      'corrected argument.';
+}
+
 // ─── Layer 2: Tool result sanitization ───────────────────────────────────────
 
 /// Subset of banned phrases that could appear in caregiver-authored KG data.

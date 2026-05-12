@@ -188,7 +188,7 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
         TextField(
           controller: _homeAddress,
           decoration: const InputDecoration(
-            labelText: 'Home address (optional)',
+            labelText: 'Home address',
           ),
           minLines: 2,
           maxLines: 3,

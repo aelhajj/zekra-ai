@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/notification_service.dart';
@@ -79,6 +81,18 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   // under "Due today".
   final dayStart = DateTime(now.year, now.month, now.day);
   final dayEnd = dayStart.add(const Duration(days: 1));
+  // TEMP DEBUG: dump every reminder (regardless of state/date) so we can see
+  // which got filtered out of today's window. Remove after the missing-reminder
+  // investigation lands.
+  final allReminders = store.listReminders();
+  debugPrint('today_summary DEBUG: ${allReminders.length} total reminders in '
+      'store; dayStart=$dayStart dayEnd=$dayEnd');
+  for (final r in allReminders) {
+    debugPrint('  - uid=${r.uid} done=${r.done} '
+        'category=${r.category} triggerAt=${r.triggerAt} '
+        'title="${r.title}" content="${r.content}" '
+        'medSchedule=${r.medSchedule.targetId} event=${r.event.targetId}');
+  }
   final reminders = store.listReminders(pendingOnly: true).where((r) {
     final triggerAt = r.triggerAt;
     if (triggerAt == null) return true; // anytime → always today
@@ -177,7 +191,16 @@ Future<String> logDoseTaken(
         .where((s) => s.medication.toLowerCase().contains(needle))
         .toList();
     if (targets.isEmpty) {
-      return 'STEP=unknown_med\nmedication: $medicationFilter';
+      // Echo the active list so the model can recover: either confirm with the
+      // patient ("Do you mean Vyvanse?") or — if the patient was talking about
+      // something non-medication (plants, water, a walk) — back off entirely.
+      // Mirror of `mark_reminder_done`'s STEP=unknown_reminder shape.
+      final active =
+          allActive.map((s) => '- ${s.medication} ${s.dosage}').join('\n');
+      final activeLine =
+          active.isEmpty ? '(no active medications)' : '\n$active';
+      return 'STEP=unknown_med\nmedication: $medicationFilter\n'
+          'active:$activeLine';
     }
   }
 

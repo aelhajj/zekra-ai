@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert'; // ignore: unused_import — exposed for DDS test harness
 import 'dart:io';
 
@@ -16,6 +17,11 @@ import 'package:timezone/timezone.dart' as tz;
 import 'agent/chat_flow.dart';
 import 'agent/prompts.dart';
 import 'agent/tools.dart';
+// Re-exposed for scripts/macos_chat_harness.py so the harness can mirror
+// ChatAgent's dispatch → sanitize → augment chain before feeding the result
+// back to the model. Production goes through chat_flow.dart directly.
+import 'agent/validation.dart' // ignore: unused_import
+    show augmentIfRecoverableFailure, sanitizeToolResult;
 import 'auth/app_mode.dart';
 // Both of these imports exist to expose symbols (seedDemoFamily, MedLogEntity,
 // EventEntity, ...) to the macOS DDS test harness in
@@ -105,6 +111,12 @@ late final ChatAgent chatAgent;
 /// `helpState` field instead.
 final HelpProtocolState testHelpState = HelpProtocolState();
 
+/// Resolves when ArcFace + Gemma have finished loading (or failed loading
+/// — failures are swallowed so the splash always transitions). Splash awaits
+/// this instead of a hard-coded delay. Warm-up runs in the background after
+/// this future resolves, so the splash doesn't pay its cost.
+late final Future<void> modelsReadyFuture;
+
 /// App documents directory path, set in main().
 late final String appDocumentsPath;
 
@@ -112,8 +124,10 @@ late final String appDocumentsPath;
 /// handler so notifications can route into the running app.
 final navigatorKey = GlobalKey<NavigatorState>();
 
-/// Model filenames — push to device documents dir via adb.
-const arcfaceModelFilename = 'w600k_r50.onnx';
+/// Gemma bundle filename — pushed to the app's documents dir via adb (too
+/// large to ship as a bundled Flutter asset). The fine-tuned ArcFace ONNX,
+/// by contrast, ships inside the APK at `assets/models/...` and is loaded
+/// by `FaceEmbedder.ensureInitialized()` directly.
 const gemmaModelFilename = 'model.litertlm';
 
 Future<void> main() async {
@@ -172,47 +186,18 @@ Future<void> main() async {
     );
   };
 
-  // Load ArcFace model if present in documents dir
-  final arcfacePath = '${dir.path}/$arcfaceModelFilename';
-  if (File(arcfacePath).existsSync()) {
-    debugPrint('ArcFace model found at $arcfacePath');
-    await faceEmbedder.initializeFromFile(arcfacePath);
-  } else {
-    debugPrint('ArcFace model not found at $arcfacePath');
-    debugPrint('Push it via: adb push w600k_r50.onnx /sdcard/Download/');
-    debugPrint('Then copy from Downloads in the app.');
-  }
-
-  // Load the LLM. On-device needs the .litertlm; HF mode is a no-op init +
-  // straight to warm-up. Failure is non-blocking — patient mode can still
-  // run without the LLM; chat tile will surface an error then.
-  final gemmaPath = '${dir.path}/$gemmaModelFilename';
-  final skipGemma = Platform.environment['ZEKRA_NO_GEMMA'] == '1';
-  if (skipGemma) {
-    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (HF harness mode)');
-  } else if (gemmaService is HfRemoteService) {
-    try {
-      await gemmaService.initialize();
-      await _warmUpGemma();
-    } catch (e) {
-      debugPrint('HF init/warm-up failed: $e');
-    }
-  } else if (File(gemmaPath).existsSync()) {
-    try {
-      await gemmaService.initialize(modelPath: gemmaPath);
-      // Boot-time warm-up: start the real session with the patient's prompt
-      // and fire one tiny turn so kernel JIT + systemInstruction prefill
-      // happen during splash, not on the user's first message. The "Hi"
-      // exchange stays in the KV cache for the session's lifetime — one
-      // short turn is a fair trade for fast first response. chat_tab's
-      // `_ensureSession` short-circuits on `hasSession` so it reuses this.
-      await _warmUpGemma();
-    } catch (e) {
-      debugPrint('Gemma init failed: $e');
-    }
-  } else {
-    debugPrint('Gemma model not found at $gemmaPath');
-  }
+  // Kick off ArcFace + Gemma loads in parallel without blocking runApp().
+  // Splash awaits `modelsReadyFuture`, so the branded logo is on screen
+  // throughout the load instead of users staring at the Android system
+  // launch screen. Warm-up chains *after* `modelsReadyFuture` resolves,
+  // so it runs in the background while the user is already in the shell —
+  // first user message may pay the prefill cost if it lands during warm-up,
+  // which is still better than blocking the whole splash on it.
+  modelsReadyFuture = Future.wait<void>([
+    _loadArcFace(),
+    _loadGemma(dir.path),
+  ]).then((_) {});
+  unawaited(modelsReadyFuture.then((_) => _warmUpGemma()));
 
   // If launched cold by tapping a notification, route to DoseDueScreen on
   // the first frame.
@@ -226,6 +211,35 @@ Future<void> main() async {
       child: ZekraApp(coldTapPayload: coldTapPayload),
     ),
   );
+}
+
+Future<void> _loadArcFace() async {
+  try {
+    await faceEmbedder.ensureInitialized();
+  } catch (e) {
+    debugPrint('ArcFace init failed (ignored): $e');
+  }
+}
+
+Future<void> _loadGemma(String docsPath) async {
+  if (Platform.environment['ZEKRA_NO_GEMMA'] == '1') {
+    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (HF harness mode)');
+    return;
+  }
+  try {
+    if (gemmaService is HfRemoteService) {
+      await gemmaService.initialize();
+      return;
+    }
+    final gemmaPath = '$docsPath/$gemmaModelFilename';
+    if (!File(gemmaPath).existsSync()) {
+      debugPrint('Gemma model not found at $gemmaPath');
+      return;
+    }
+    await gemmaService.initialize(modelPath: gemmaPath);
+  } catch (e) {
+    debugPrint('Gemma init failed (ignored): $e');
+  }
 }
 
 /// Pre-roll the Gemma chat: real systemInstruction, real tools, one throwaway

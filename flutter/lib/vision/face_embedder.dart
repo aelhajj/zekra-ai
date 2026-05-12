@@ -59,7 +59,7 @@ class DetectedFace {
 }
 
 /// ArcFace model asset path. Bundle the ONNX file at this location.
-const arcfaceAssetPath = 'assets/models/w600k_r50.onnx';
+const arcfaceAssetPath = 'assets/models/arcface_zekra_r50_fp16.onnx';
 
 /// Face embedding client — detect, align, embed via ML Kit + ONNX Runtime ArcFace.
 ///
@@ -111,10 +111,10 @@ class FaceEmbedder {
     return sessionOptions;
   }
 
-  /// Initialize the ONNX Runtime environment and load the ArcFace model.
-  ///
-  /// Can be called from an asset path (bundled) or a file path (downloaded).
-  Future<void> _ensureInitialized() async {
+  /// Load the ArcFace ONNX from bundled assets. Idempotent — safe to call
+  /// from app startup for eager warm-up and from `_embedFace` for lazy
+  /// fallback; the second call short-circuits on `_initialized`.
+  Future<void> ensureInitialized() async {
     if (_initialized) return;
 
     OrtEnv.instance.init();
@@ -122,7 +122,6 @@ class FaceEmbedder {
     final sessionOptions = _buildSessionOptions();
 
     try {
-      // Try loading from bundled assets first
       final rawAsset = await rootBundle.load(arcfaceAssetPath);
       final bytes = rawAsset.buffer.asUint8List();
       _session = OrtSession.fromBuffer(bytes, sessionOptions);
@@ -136,25 +135,6 @@ class FaceEmbedder {
     }
 
     _initialized = true;
-  }
-
-  /// Load model from a file path (e.g. downloaded to app documents dir).
-  Future<void> initializeFromFile(String modelPath) async {
-    if (_session != null) return;
-
-    OrtEnv.instance.init();
-
-    final sessionOptions = _buildSessionOptions();
-
-    final file = File(modelPath);
-    if (!file.existsSync()) {
-      debugPrint('ArcFace model file not found: $modelPath');
-      return;
-    }
-
-    _session = OrtSession.fromFile(file, sessionOptions);
-    _initialized = true;
-    debugPrint('ArcFace ONNX model loaded from $modelPath');
   }
 
   /// Embed the largest face in an image. Returns 512-dim vector or null.
@@ -211,7 +191,7 @@ class FaceEmbedder {
   /// Steps: read image -> crop face bbox -> resize to 112x112 ->
   ///        convert to NCHW float32 [-1, 1] -> ONNX inference -> L2-normalize.
   Future<List<double>?> _embedFace(String imagePath, DetectedFaceResult face) async {
-    await _ensureInitialized();
+    await ensureInitialized();
     if (_session == null) return null;
 
     // Read raw image bytes and decode to get pixel data

@@ -7,27 +7,15 @@ import '../tool_state.dart';
 /// keeps the tool reply digestible for the model's reply layer.
 const int _maxMemoriesSurfaced = 10;
 
-/// Window where surfacing the map-home button is more useful than verbal
-/// presence. Below 0.1 km the patient is essentially at home (map is silly,
-/// and GPS jitter at this scale is unreliable); at or above 5 km the map
-/// is still useful but the verbal ramp / caregiver flow runs in parallel
-/// (`get_help` advances through presence → reflect → caregiver across
-/// turns regardless of distance). Beyond 5 km we drop the map and go
-/// straight to caregiver-first since walking isn't realistic.
-const mapHomeMinKm = 0.1;
-const mapHomeMaxKm = 5.0;
-
 /// Pure dispatcher for `where_am_i`. `currentLocation` is the live result of
 /// `LocationService.inferLocation()` — a saved `PlaceEntity.label` ("Home",
 /// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
 /// if the agent hasn't refreshed location yet).
 ///
-/// When location is unknown but [distanceFromHomeKm] falls inside the
-/// map-home window, returns `STEP=unknown_can_walk_home` instead of plain
-/// `STEP=unknown`. This avoids the dead-end UX where the patient asks
-/// "where am I", we don't know the place name, and the reply is just
-/// "I'm not sure where you are right now." — the model can now offer the
-/// map button on the next sentence and the UI surfaces it on this turn.
+/// When location is unknown, returns `STEP=get_home` and emits
+/// a [MapHomeAttachment] so the UI surfaces a tap-to-open-map button. Home
+/// address is required at onboarding so it's always present here. Distance
+/// is included when GPS has it; the attachment renders with or without it.
 ///
 /// [nearbyEvents] is a pre-filtered list of events within ±1h of Now (queried
 /// in dispatchTool). When the place is known, the nearest event is appended
@@ -36,7 +24,7 @@ const mapHomeMaxKm = 5.0;
 String whereAmIStep(
   String? currentLocation, {
   double? distanceFromHomeKm,
-  String? homeAddress,
+  required String homeAddress,
   List<EventEntity>? nearbyEvents,
   ToolAttachmentSink? attachments,
 }) {
@@ -47,18 +35,12 @@ String whereAmIStep(
   final String step;
   if (hasPlace) {
     step = 'at_known_place';
-  } else if (distanceFromHomeKm != null &&
-      distanceFromHomeKm > mapHomeMinKm &&
-      distanceFromHomeKm < mapHomeMaxKm) {
-    step = 'unknown_can_walk_home';
-    if (homeAddress != null && homeAddress.isNotEmpty) {
-      attachments?.add(MapHomeAttachment(
-        homeAddress: homeAddress,
-        distanceKm: distanceFromHomeKm,
-      ));
-    }
   } else {
-    step = 'unknown';
+    step = 'get_home';
+    attachments?.add(MapHomeAttachment(
+      homeAddress: homeAddress,
+      distanceKm: distanceFromHomeKm,
+    ));
   }
 
   final lines = ['STEP=$step'];

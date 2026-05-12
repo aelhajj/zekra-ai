@@ -20,16 +20,15 @@ const _stopwords = {
 /// their own dedicated `log_dose_taken` flow + dose-claim window).
 ///
 /// Return shapes:
-/// - `STEP=needs_title` — empty title; model must ask "which one?" before
-///   retrying. Previous behavior closed every pending non-medication
-///   reminder when title was empty — patient saying "yeah, did that" wiped
-///   the entire roster, the caregiver toggled them back, the cycle repeated.
 /// - `STEP=marked` — title matched one or more pending reminders.
 /// - `STEP=no_pending` — title given but no non-medication reminders are
 ///   pending. Model should give a warm ack without "no reminders set" tells.
 /// - `STEP=unknown_reminder` + `pending:` list — title didn't match but
 ///   other reminders exist. Model can retry with the closest title (or ask
 ///   when none clearly fits) — same retry pattern as STEP=duplicate_check.
+///   Also covers the empty-title case: an empty filter matches every pending
+///   reminder via substring containment, returning the same pending list so
+///   the model asks the patient which one rather than wiping the roster.
 ///
 /// Title match is case-insensitive substring across pending non-medication
 /// reminders. On match, cancels the local notification too so a reminder
@@ -40,17 +39,17 @@ Future<String> markReminderDone(
   DateTime now, {
   NotificationScheduler? scheduler,
 }) async {
-  if (titleFilter.isEmpty) {
-    return 'STEP=needs_title';
-  }
-
   final needle = titleFilter.toLowerCase();
   final pending = store
       .listReminders(pendingOnly: true)
       .where((r) => r.category != 'medication')
       .toList();
-  final targets =
-      pending.where((r) => r.title.toLowerCase().contains(needle)).toList();
+  // Empty title is treated as no match — never wipe the roster on a vague
+  // "yeah, did that". Falls through to the unknown_reminder / no_pending
+  // branches so the model asks which reminder.
+  final targets = needle.isEmpty
+      ? <ReminderEntity>[]
+      : pending.where((r) => r.title.toLowerCase().contains(needle)).toList();
   if (targets.isEmpty) {
     if (pending.isEmpty) {
       return 'STEP=no_pending';
