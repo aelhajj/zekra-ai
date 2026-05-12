@@ -5,7 +5,7 @@
   "entities": [
     {
       "id": "1:4988519288062943520",
-      "lastPropertyId": "9:4810621378300927716",
+      "lastPropertyId": "10:6173829450173856291",
       "name": "EventEntity",
       "properties": [
         {
@@ -58,6 +58,11 @@
           "type": 11,
           "flags": 520,
           "relationTarget": "PersonEntity"
+        },
+        {
+          "id": "10:6173829450173856291",
+          "name": "location",
+          "type": 9
         }
       ],
       "relations": []

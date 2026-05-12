@@ -116,6 +116,12 @@ class ChatAgent {
   /// production — set explicitly per-scenario.
   Map<String, String>? toolOverrides;
 
+  /// Called by the `functionalities` tool dispatcher to trigger the
+  /// capabilities card in the patient chat UI. Null outside of the UI
+  /// (tests, macOS harness) — the tool still returns `STEP=shown` but
+  /// nothing renders, which is the correct behaviour for non-visual contexts.
+  void Function()? showCapabilities;
+
   /// UI-supplied callback that rebuilds a fresh [LlmService] session with
   /// the current systemInstruction + tools. The agent calls this when it
   /// detects a fatal LiteRT failure (`Failed to invoke the compiled model`)
@@ -295,12 +301,51 @@ class ChatAgent {
   ///
   /// Returns a response guaranteed to be a TextResponse (or an empty one if
   /// we hit the hop cap without the model converging on prose).
+  ///
+  /// Failure-step guard: when a tool returns a recoverable-failure STEP
+  /// (`unknown_med`, `unknown_reminder`, `duplicate_check`, …), the result
+  /// fed back to the model is augmented with strict don't-claim-success
+  /// instructions (Layer 1). If the model still responds with prose that
+  /// has no question mark — i.e. a statement-shaped reply, which after a
+  /// failed action is almost always a false success — we discard that
+  /// response and force one extra hop with a stricter nudge (Layer 2).
+  /// One retry per turn, bounded by the existing [maxHops] cap.
   Future<ModelResponse> _resolveToolCalls(ModelResponse initial) async {
     var response = initial;
+    String? pendingRecoveryTool;
+    bool retryConsumed = false;
+
     for (var hop = 0; hop < maxHops; hop++) {
       final calls = _extractCalls(response);
-      if (calls.isEmpty) return response;
 
+      // No tool call from the model. If the last tool returned a recoverable
+      // failure and the prose doesn't include a clarifying question, force
+      // one retry with a stricter nudge before accepting it as the answer.
+      if (calls.isEmpty) {
+        if (pendingRecoveryTool != null && !retryConsumed) {
+          final text = response is TextResponse ? response.token : '';
+          if (!_looksLikeClarification(text)) {
+            retryConsumed = true;
+            debugPrint(
+              'chat_flow: model stated prose without clarification after '
+              'recoverable failure on $pendingRecoveryTool — forcing one '
+              'retry with stricter nudge',
+            );
+            final nudge = sanitizeToolResult(_strictRecoveryNudge);
+            final retried = await gemma.sendToolResponse(
+              pendingRecoveryTool,
+              {'result': nudge},
+            );
+            if (retried != null) {
+              response = retried;
+              continue;
+            }
+          }
+        }
+        return response;
+      }
+
+      pendingRecoveryTool = null;
       ModelResponse? next;
       for (final call in calls) {
         String raw;
@@ -320,6 +365,7 @@ class ChatAgent {
               distanceFromHomeKm: distanceFromHomeKm,
               currentLocation: currentLocation,
               identifyFromCamera: identifyFromCamera,
+              showCapabilities: showCapabilities,
               attachments: _attachments,
               scheduler: NotificationService.instance,
             ).timeout(_timeoutFor(call.name));
@@ -333,12 +379,33 @@ class ChatAgent {
           }
         }
         final sanitized = sanitizeToolResult(raw);
-        next = await gemma.sendToolResponse(call.name, {'result': sanitized});
+        if (recoverableFailureStep(sanitized) != null) {
+          pendingRecoveryTool = call.name;
+        }
+        final augmented = augmentIfRecoverableFailure(sanitized);
+        next = await gemma.sendToolResponse(call.name, {'result': augmented});
       }
       response = next ?? response;
     }
     return response;
   }
+
+  /// A clarification reply must end-user-acceptably loop control back to the
+  /// patient. A `?` is a coarse but reliable proxy — every other response
+  /// shape (statement, false success, "OK I did it") fails this check, which
+  /// is what we want after a recoverable failure.
+  bool _looksLikeClarification(String text) => text.contains('?');
+
+  /// Strict-mode tool result fed back to the model on a Layer-2 retry. Reads
+  /// like a tool response so the chat template stays coherent, but the body
+  /// is pure directive — no data — because the data was in the previous
+  /// (already-augmented) tool result. Phrased to push the model toward
+  /// either a clarifying question or a corrected tool call.
+  static const String _strictRecoveryNudge =
+      'RETRY — your previous reply assumed success when the action FAILED. '
+      'Do NOT say "noted", "logged", "recorded", "marked", "done", or "got it". '
+      'You must either ask the patient a clarifying question (end with a '
+      'question mark), or re-call the tool with corrected arguments.';
 
   /// Pull tool calls out of any response shape we know about.
   ///

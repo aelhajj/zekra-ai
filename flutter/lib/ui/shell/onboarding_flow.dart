@@ -53,7 +53,8 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
     );
   }
 
-  bool get _profileValid => _draft.name.trim().isNotEmpty;
+  bool get _profileValid =>
+      _draft.name.trim().isNotEmpty && _draft.homeAddress.trim().isNotEmpty;
   bool get _confirmPinValid =>
       _confirmPin.length == 4 && _confirmPin == _firstPin;
 

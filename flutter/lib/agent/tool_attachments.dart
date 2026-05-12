@@ -38,16 +38,14 @@ class PersonAttachment extends ToolAttachment {
 }
 
 /// "Take me home" CTA attached to a tool result that decided the patient
-/// needs route guidance — `where_am_i` returning `STEP=unknown_can_walk_home`
+/// needs route guidance — `where_am_i` returning `STEP=get_home`
 /// or `get_help` returning `STEP=map_home`. The chat bubble renders a tap
 /// target that opens the device's maps app navigated to [homeAddress].
 ///
-/// [distanceKm] is the same distance the dispatcher used to gate the
-/// branch — surfaced so the bubble can read "home is just 0.8 km away,
-/// tap to open the map" instead of a context-free button. Null when the
-/// dispatcher couldn't compute it (rare — the gating already requires a
-/// numeric distance, but the sink is permissive so future call sites
-/// don't have to fake a value).
+/// [distanceKm] is the live GPS distance when available — surfaced so the
+/// bubble can read "home is just 0.8 km away, tap to open the map" instead
+/// of a context-free button. Null when the dispatcher couldn't compute it;
+/// the card falls back to a generic "Tap to open the map home" label.
 class MapHomeAttachment extends ToolAttachment {
   final String homeAddress;
   final double? distanceKm;

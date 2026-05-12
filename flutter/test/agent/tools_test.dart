@@ -143,10 +143,61 @@ void main() {
       expect(out, startsWith('STEP=caregiver'));
       expect(out, contains('555-0101'));
     });
+
+    test('STEP=caregiver with phone present pushes a CaregiverCallAttachment',
+        () {
+      final state = HelpProtocolState();
+      final sink = ToolAttachmentSink();
+      final out = getHelpStep(
+        state,
+        '+1-555-0101',
+        requestedStep: 'caregiver',
+        caregiverName: 'Sarah',
+        attachments: sink,
+      );
+      expect(out, startsWith('STEP=caregiver'));
+      expect(out, contains('+1-555-0101'));
+      expect(sink.items, hasLength(1));
+      final attachment = sink.items.single as CaregiverCallAttachment;
+      expect(attachment.phone, '+1-555-0101');
+      expect(attachment.caregiverName, 'Sarah');
+    });
+
+    test('STEP=caregiver with empty phone does NOT push an attachment', () {
+      final state = HelpProtocolState();
+      final sink = ToolAttachmentSink();
+      final out = getHelpStep(
+        state,
+        '',
+        requestedStep: 'caregiver',
+        caregiverName: 'Sarah',
+        attachments: sink,
+      );
+      expect(out, contains('no caregiver phone'));
+      expect(sink.items, isEmpty,
+          reason: 'no phone means no dialable button; the patient seeing '
+              "an empty 'Call Sarah' card would be worse than no card");
+    });
+
+    test('STEP=caregiver attachment carries null name when name is blank', () {
+      final state = HelpProtocolState();
+      final sink = ToolAttachmentSink();
+      getHelpStep(
+        state,
+        '+1-555-0101',
+        requestedStep: 'caregiver',
+        caregiverName: '   ',
+        attachments: sink,
+      );
+      final attachment = sink.items.single as CaregiverCallAttachment;
+      expect(attachment.caregiverName, isNull,
+          reason: 'whitespace-only name should normalize to null so the card '
+              'falls back to "your caregiver"');
+    });
   });
 
   group('whereAmIStep', () {
-    test('STEP=unknown_can_walk_home pushes a MapHomeAttachment', () {
+    test('STEP=get_home pushes a MapHomeAttachment', () {
       final sink = ToolAttachmentSink();
       final out = whereAmIStep(
         'unknown',
@@ -154,10 +205,36 @@ void main() {
         homeAddress: '123 Maple St',
         attachments: sink,
       );
-      expect(out, startsWith('STEP=unknown_can_walk_home'));
+      expect(out, startsWith('STEP=get_home'));
       expect(sink.items, hasLength(1));
       expect((sink.items.single as MapHomeAttachment).homeAddress,
           '123 Maple St');
+    });
+
+    test('STEP=get_home fires regardless of distance — '
+        'even far-from-home, the map button is still a useful affordance', () {
+      final sink = ToolAttachmentSink();
+      final out = whereAmIStep(
+        'unknown',
+        distanceFromHomeKm: 220.0,
+        homeAddress: '123 Maple St',
+        attachments: sink,
+      );
+      expect(out, startsWith('STEP=get_home'));
+      expect(sink.items, hasLength(1));
+    });
+
+    test('STEP=get_home fires with null distance — '
+        'attachment has no distance', () {
+      final sink = ToolAttachmentSink();
+      final out = whereAmIStep(
+        'unknown',
+        homeAddress: '123 Maple St',
+        attachments: sink,
+      );
+      expect(out, startsWith('STEP=get_home'));
+      expect(sink.items, hasLength(1));
+      expect((sink.items.single as MapHomeAttachment).distanceKm, isNull);
     });
 
     test('STEP=at_known_place skips the map attachment', () {
@@ -183,6 +260,7 @@ void main() {
       );
       final out = whereAmIStep(
         'Dr. Hassan\'s Clinic',
+        homeAddress: '123 Maple St',
         nearbyEvents: [event],
       );
       expect(out, contains('STEP=at_known_place'));
@@ -192,7 +270,11 @@ void main() {
     });
 
     test('STEP=at_known_place omits event lines when no nearby events', () {
-      final out = whereAmIStep('Home', nearbyEvents: const []);
+      final out = whereAmIStep(
+        'Home',
+        homeAddress: '123 Maple St',
+        nearbyEvents: const [],
+      );
       expect(out, startsWith('STEP=at_known_place\nplace: Home'));
       expect(out, isNot(contains('event:')));
     });
@@ -467,6 +549,112 @@ void main() {
       );
       expect(out, startsWith('STEP=created'),
           reason: 'three hours apart is well outside the 5-minute duplicate window');
+    }, skip: objectBoxSkipReason);
+  });
+
+  group('mark_reminder_done', () {
+    late TestStoreHandle handle;
+
+    setUp(() => handle = newTestStore());
+    tearDown(() => handle.dispose());
+
+    test('empty title with no pending reminders returns STEP=no_pending '
+        '— never wipes the roster on a vague "yeah, did that"', () async {
+      final out = await dispatchTool(
+        'mark_reminder_done',
+        const {'title': ''},
+        handle.zekra,
+      );
+      expect(out, equals('STEP=no_pending'));
+    }, skip: objectBoxSkipReason);
+
+    test('empty title with pending reminders returns STEP=unknown_reminder '
+        '+ pending list (model asks which one) — same retry pattern as '
+        'mismatched title', () async {
+      handle.zekra.putReminder(ReminderEntity(
+        uid: 'rem-test-1',
+        title: 'water the basil',
+        triggerAt: DateTime.now().add(const Duration(hours: 1)).toIso8601String(),
+        category: 'task',
+      ));
+      final out = await dispatchTool(
+        'mark_reminder_done',
+        const {'title': ''},
+        handle.zekra,
+      );
+      expect(out, startsWith('STEP=unknown_reminder'));
+      expect(out, contains('water the basil'));
+    }, skip: objectBoxSkipReason);
+
+    test('title given with no pending reminders returns STEP=no_pending', () async {
+      final out = await dispatchTool(
+        'mark_reminder_done',
+        const {'title': 'walk'},
+        handle.zekra,
+      );
+      expect(out, equals('STEP=no_pending'));
+    }, skip: objectBoxSkipReason);
+
+    test('non-matching title with pending reminders returns STEP=unknown_reminder + hint',
+        () async {
+      handle.zekra.putReminder(ReminderEntity(
+        uid: 'r_a',
+        title: 'walk the dog',
+        triggerAt: DateTime(2026, 5, 8, 14, 0).toIso8601String(),
+        category: 'todo',
+      ));
+      handle.zekra.putReminder(ReminderEntity(
+        uid: 'r_b',
+        title: 'get the mail',
+        triggerAt: DateTime(2026, 5, 8, 19, 0).toIso8601String(),
+        category: 'todo',
+      ));
+
+      final out = await dispatchTool(
+        'mark_reminder_done',
+        const {'title': 'pharmacy'},
+        handle.zekra,
+      );
+      expect(out, startsWith('STEP=unknown_reminder'));
+      expect(out, contains('title: pharmacy'));
+      expect(out, contains('pending:'));
+      expect(out, contains('- walk the dog'));
+      expect(out, contains('- get the mail'));
+    }, skip: objectBoxSkipReason);
+
+    test('matching title returns STEP=marked', () async {
+      handle.zekra.putReminder(ReminderEntity(
+        uid: 'r_a',
+        title: 'walk the dog',
+        triggerAt: DateTime(2026, 5, 8, 14, 0).toIso8601String(),
+        category: 'todo',
+      ));
+
+      final out = await dispatchTool(
+        'mark_reminder_done',
+        const {'title': 'dog'},
+        handle.zekra,
+      );
+      expect(out, startsWith('STEP=marked'));
+      expect(out, contains('walk the dog'));
+    }, skip: objectBoxSkipReason);
+
+    test('medication-category reminders are filtered out (not eligible for marking)',
+        () async {
+      handle.zekra.putReminder(ReminderEntity(
+        uid: 'r_med',
+        title: 'morning pills',
+        triggerAt: DateTime(2026, 5, 8, 9, 0).toIso8601String(),
+        category: 'medication',
+      ));
+
+      final out = await dispatchTool(
+        'mark_reminder_done',
+        const {'title': 'pills'},
+        handle.zekra,
+      );
+      // No non-medication pending → STEP=no_pending, not STEP=marked
+      expect(out, equals('STEP=no_pending'));
     }, skip: objectBoxSkipReason);
   });
 

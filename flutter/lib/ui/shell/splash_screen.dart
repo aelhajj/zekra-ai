@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../main.dart' show modelsReadyFuture;
 import 'zekra_shell.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -16,10 +17,11 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(milliseconds: 2000), _navigateToShell);
+    _waitForModelsAndNavigate();
   }
 
-  void _navigateToShell() {
+  Future<void> _waitForModelsAndNavigate() async {
+    await modelsReadyFuture;
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(

@@ -36,8 +36,6 @@ export 'tool_attachments.dart';
 export 'tool_state.dart';
 export 'tools/orientation.dart' show
     getHelpStep,
-    mapHomeMinKm,
-    mapHomeMaxKm,
     whereAmIStep,
     whosWithMeStep;
 
@@ -75,9 +73,8 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
             "for 'I called Sarah / drank water / went on my walk'. "
             "DO NOT CALL for greetings, small talk, or one-off acknowledgements."
         // ── runtime (lean) ──
-        : "Save a DECLARATIVE statement the patient just made (\"I left my "
-            "keys on the counter\"). NEVER for questions — \"where are my "
-            "keys\" → use `lookup`. `kind` picks object|routine|preference|fact.",
+        : "Save a DECLARATIVE statement the patient just made. NEVER for "
+            "questions — use `lookup`. `kind` picks object|routine|preference|fact.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -86,7 +83,7 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
           'description': verbose
               ? "Short slug for the subject of the note, e.g. 'keys', "
                   "'coffee_preference', 'book_club', 'morning_walk'."
-              : "Short slug, e.g. 'keys', 'morning_walk'.",
+              : "Short slug.",
         },
         'content': {
           'type': 'string',
@@ -116,9 +113,7 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
         ? 'Search stored observations for a topic. Use when the patient asks '
             'where something is, what they usually do, or any question about '
             'their daily life and habits.'
-        : "Look up a saved note by topic. Use for QUESTIONS — \"where "
-            "are my keys\", \"what's my morning routine\". Never `make_note` "
-            "for questions.",
+        : "Look up a saved note by topic. Use for QUESTIONS.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -158,9 +153,13 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
             "those, reply in prose only — no tool. "
             "Optional medication name scopes the log to one prescription; "
             "without it, every overdue dose today is logged. "
-            "Returns STEP=logged|nothing_due|unknown_med."
+            "Returns STEP=logged|nothing_due|unknown_med. "
+            "On STEP=unknown_med the tool echoes the active list under "
+            "`active:` — use it to ask the patient which one they mean, or "
+            "if the patient was clearly talking about something non-medical "
+            "(plants, a walk, water), don't re-call the tool."
         : "Log a dose the patient took (past tense). Optional `medication` "
-            "scopes to one drug. STEP=logged|nothing_due|unknown_med.",
+            "scopes to one drug. STEP=logged|nothing_due|unknown_med (+active list).",
     parameters: {
       'type': 'object',
       'properties': {
@@ -168,9 +167,11 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
           'type': 'string',
           'description': verbose
               ? "Name of the medication, if the patient mentioned a specific "
-                  "one (e.g. 'Vyvanse'). Omit when the patient says 'meds' or "
-                  "'them' generically."
-              : "Specific medication name, optional.",
+                  "one (e.g. 'Vyvanse'). Omit — leave empty — when the patient "
+                  "uses a pronoun ('it', 'them', 'this', 'that', 'one') or a "
+                  "generic word ('meds', 'pills', 'my medication'). Never pass "
+                  "a pronoun as the medication name."
+              : "Specific medication name, optional. Never a pronoun.",
         },
       },
     },
@@ -218,18 +219,19 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
             "'where am I', 'where are we', 'is this home', or is disoriented "
             "about their location. Don't call for object location ('where are "
             "my keys') — use lookup. "
-            "Returns STEP=at_known_place|unknown|unknown_can_walk_home. "
+            "Returns STEP=at_known_place|get_home. "
             "When STEP=at_known_place, the result may include `event:` and "
             "`event_details:` if a calendar event falls within ±1h of Now — "
             "use these to explain why the patient is there: 'You're at the "
             "clinic for your 2pm appointment.' "
-            "STEP=unknown_can_walk_home means we don't know the place name "
-            "but the patient is within walking distance of home — offer a "
-            "warm \"home is just <distance> away, would you like a map?\" "
-            "and the UI surfaces the map button."
+            "STEP=get_home means we don't know the place name "
+            "but a home address is saved — offer a warm \"would you like a "
+            "map home?\" and the UI surfaces the map button. If "
+            "`distance_from_home_km` is present, you may mention it; "
+            "otherwise keep it generic."
         : "Resolve current location; includes nearby calendar event if any. "
             "STEP=at_known_place (+ event/event_details when scheduled) | "
-            "unknown | unknown_can_walk_home.",
+            "get_home.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
@@ -293,15 +295,14 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
             "mind (\"yeah\", \"okay\", \"did that\"): you'd be guessing which "
             "reminder. Ask which one. "
             "Title is required and scopes the mark to one reminder. "
-            "Returns STEP=marked|no_pending|unknown_reminder|needs_title. "
+            "Returns STEP=marked|no_pending|unknown_reminder. "
             "STEP=unknown_reminder includes a `pending:` list of titles — "
             "retry with the closest match, or ask the patient if none fits. "
             "STEP=no_pending means nothing was on the docket; give a warm "
             "ack without mentioning the empty roster."
         : "Mark a reminder completed (past tense). `title` is required — "
             "substring of the reminder title. "
-            "STEP=marked|no_pending|unknown_reminder (+pending list)|"
-            "needs_title.",
+            "STEP=marked|no_pending|unknown_reminder (+pending list).",
     parameters: {
       'type': 'object',
       'properties': {
@@ -373,8 +374,7 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
             "'want to know what I can help with?' offer. Returns STEP=shown — "
             "do NOT try to repeat the capability list in your reply; the "
             "patient already sees it. Just give a brief friendly nudge."
-        : "Show capability list to patient. STEP=shown. "
-            "Do NOT relay the content — give a brief nudge.",
+        : "Show capability list. STEP=shown.",
     parameters: {
       'type': 'object',
       'properties': {},
@@ -486,11 +486,10 @@ Future<String> dispatchTool(
 
 /// Pulled from the singleton [PatientProfileEntity]. Cheap (one keyless box
 /// fetch); cached only across a single tool dispatch — re-read per call so a
-/// caregiver edit lands without any restart-the-chat dance.
-String? _homeAddressFromStore(ZekraStore store) {
-  final profile = store.patientProfileBox.getAll().firstOrNull;
-  final address = profile?.homeAddress;
-  return (address == null || address.trim().isEmpty) ? null : address.trim();
+/// caregiver edit lands without any restart-the-chat dance. Required field
+/// at onboarding, so the dispatcher trusts it to be non-empty here.
+String _homeAddressFromStore(ZekraStore store) {
+  return store.patientProfileBox.getAll().first.homeAddress.trim();
 }
 
 /// Events within ±1h of [stamp], sorted nearest-first. Passed to
