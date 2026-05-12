@@ -1,5 +1,6 @@
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
+import '../../services/notification_service.dart';
 import '../tool_state.dart';
 
 /// `check_meds` — today's medication status, one line per active schedule.
@@ -159,12 +160,13 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
 /// `confirmedBy: 'patient_verbal'` so caregiver adherence rollups can
 /// distinguish a tap-confirmed dose from a chat-confirmed one if they need
 /// to weight reliability differently later.
-String logDoseTaken(
+Future<String> logDoseTaken(
   ZekraStore store,
   String medicationFilter,
   OverdueAlertRegistry alerts,
-  DateTime now,
-) {
+  DateTime now, {
+  NotificationScheduler? scheduler,
+}) async {
   final allActive = dedupedActiveSchedules(store);
   final List<MedScheduleEntity> targets;
   if (medicationFilter.isEmpty) {
@@ -196,13 +198,14 @@ String logDoseTaken(
     } else {
       scheduledFor = unverified.first;
     }
-    store.putMedLog(
+    await store.putMedLog(
       MedLogEntity(
         uid: 'ml_${now.millisecondsSinceEpoch}_${schedule.uid}',
         takenAt: scheduledFor.toIso8601String(),
         confirmedBy: 'patient_verbal',
       ),
       schedule: schedule,
+      scheduler: scheduler,
     );
     alerts.clear(schedule.uid);
     logged.add('${schedule.medication} ${schedule.dosage}');

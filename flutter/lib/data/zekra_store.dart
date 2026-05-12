@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/entities.dart';
 import '../models/relation_types.dart';
 import '../objectbox.g.dart';
+import '../services/notification_service.dart';
 import '../vision/relations.dart';
 
 /// Riverpod handle on the singleton [ZekraStore]. Override in `main()` after
@@ -264,7 +265,15 @@ class ZekraStore {
     return reminderBox.query(ReminderEntity_.done.equals(false)).build().find();
   }
 
-  void markReminderDone(String uid) {
+  /// Flip a reminder to done. When [scheduler] is provided, also cancels the
+  /// matching local notification — that's the path callers almost always
+  /// want, since a closed reminder firing at its trigger time is a
+  /// confidence-erosion bug for AD patients ("I just told it I did this").
+  /// The bare path (no scheduler) is kept for tests and the prune sweep.
+  Future<void> markReminderDone(
+    String uid, {
+    NotificationScheduler? scheduler,
+  }) async {
     final reminder = getReminderByUid(uid);
     if (reminder == null) {
       debugPrint('zekra_store: markReminderDone uid=$uid → NOT FOUND');
@@ -275,6 +284,7 @@ class ZekraStore {
     reminderBox.put(reminder);
     debugPrint('zekra_store: markReminderDone uid=$uid '
         'title="${reminder.title}" → done=true');
+    if (scheduler != null) await scheduler.cancelReminder(uid);
   }
 
   void deleteReminder(String uid) {
@@ -357,7 +367,15 @@ class ZekraStore {
   /// fresh, unattached entity, and that crash used to silently kill the
   /// Taken-button tap; passing the schedule explicitly removes the entire
   /// class of footgun.
-  int putMedLog(MedLogEntity log, {required MedScheduleEntity schedule}) {
+  /// Insert a dose log. When [scheduler] is provided, cancels notifications
+  /// for any same-day reminders that get auto-closed by the dose write —
+  /// callers should pass it in so a logged 8am dose doesn't fire its 8am
+  /// reminder a beat later.
+  Future<int> putMedLog(
+    MedLogEntity log, {
+    required MedScheduleEntity schedule,
+    NotificationScheduler? scheduler,
+  }) async {
     log.medSchedule.target = schedule;
     if (!log.skipped) {
       final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
@@ -379,12 +397,16 @@ class ZekraStore {
     // for a dose the caregiver explicitly recorded as missed.
     final takenAt = DateTime.tryParse(log.takenAt);
     if (takenAt != null) {
-      _closeMedRemindersFor(schedule, takenAt);
+      await _closeMedRemindersFor(schedule, takenAt, scheduler: scheduler);
     }
     return obxId;
   }
 
-  void _closeMedRemindersFor(MedScheduleEntity schedule, DateTime when) {
+  Future<void> _closeMedRemindersFor(
+    MedScheduleEntity schedule,
+    DateTime when, {
+    NotificationScheduler? scheduler,
+  }) async {
     final dayStart = DateTime(when.year, when.month, when.day);
     final dayEnd = dayStart.add(const Duration(days: 1));
     for (final reminder in schedule.reminders) {
@@ -394,7 +416,7 @@ class ZekraStore {
       final dt = DateTime.tryParse(triggerAt);
       if (dt == null) continue;
       if (!dt.isBefore(dayStart) && dt.isBefore(dayEnd)) {
-        markReminderDone(reminder.uid);
+        await markReminderDone(reminder.uid, scheduler: scheduler);
       }
     }
   }

@@ -78,6 +78,7 @@ class _ChatTabState extends State<ChatTab> {
     // production path under test.
     _agent = chatAgent
       ..caregiverPhone = _profileRepo.get()?.caregiverPhone ?? ''
+      ..caregiverName = _profileRepo.get()?.caregiverName ?? ''
       ..identifyFromCamera = _identifyFromCamera
       ..recreateSession = _recreateSession;
 
@@ -125,7 +126,11 @@ class _ChatTabState extends State<ChatTab> {
   Future<void> _startFreshSession() async {
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
-    _agent.resetSession(caregiverPhone: caregiverPhone);
+    final caregiverName = profile?.caregiverName ?? '';
+    _agent.resetSession(
+      caregiverPhone: caregiverPhone,
+      caregiverName: caregiverName,
+    );
     final patientName = profile?.preferredName.isNotEmpty == true
         ? profile!.preferredName
         : (profile?.name ?? '');
@@ -179,6 +184,7 @@ class _ChatTabState extends State<ChatTab> {
       _agent.distanceFromHomeKm = results[1] as double?;
       final reply = await _agent.send(text);
       final attachments = _agent.lastAttachments;
+      if (!mounted) return;
       setState(() {
         _messages.add(_DisplayMessage(
           role: 'assistant',
@@ -197,6 +203,7 @@ class _ChatTabState extends State<ChatTab> {
     } catch (e, s) {
       debugPrint('chat_tab: send failed: $e\n$s');
       final reason = _gentleReasonFor(e);
+      if (!mounted) return;
       setState(() {
         _messages.add(_DisplayMessage(
           role: 'assistant',
@@ -304,6 +311,7 @@ class _ChatTabState extends State<ChatTab> {
       return const IdentificationOutcome.unavailable();
     }
     if (picked == null) return const IdentificationOutcome.cancelled();
+    if (!mounted) return const IdentificationOutcome.cancelled();
 
     final imagePath = picked.path;
     setState(() {
@@ -662,7 +670,9 @@ class _MessageBubble extends StatelessWidget {
             attachment.photoPaths.isNotEmpty)
           _PersonAttachmentCard(attachment: attachment)
         else if (attachment is MapHomeAttachment)
-          _MapHomeAttachmentCard(attachment: attachment),
+          _MapHomeAttachmentCard(attachment: attachment)
+        else if (attachment is CaregiverCallAttachment)
+          _CaregiverCallAttachmentCard(attachment: attachment),
     ];
 
     return Padding(
@@ -955,6 +965,76 @@ class _MapHomeAttachmentCard extends StatelessWidget {
                 ),
               ),
               Icon(Icons.map_outlined, color: colors.onPrimaryContainer),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CaregiverCallAttachmentCard extends StatelessWidget {
+  final CaregiverCallAttachment attachment;
+  const _CaregiverCallAttachmentCard({required this.attachment});
+
+  Future<void> _placeCall(BuildContext context) async {
+    // Strip everything that's not digits or '+' so the tel: URI parses
+    // cleanly even if the caregiver typed parens/dashes/spaces at onboarding.
+    final cleaned = attachment.phone.replaceAll(RegExp(r'[^\d+]'), '');
+    if (cleaned.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('The saved caregiver number looks empty.')),
+        );
+      }
+      return;
+    }
+    final uri = Uri(scheme: 'tel', path: cleaned);
+    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Couldn't open the dialler — try $cleaned manually.")),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final name = attachment.caregiverName?.trim();
+    final hasName = name != null && name.isNotEmpty;
+    final title = hasName ? 'Call $name' : 'Call your caregiver';
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      color: colors.errorContainer,
+      child: InkWell(
+        onTap: () => _placeCall(context),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(Icons.phone_in_talk, color: colors.onErrorContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: theme.textTheme.titleMedium
+                            ?.copyWith(color: colors.onErrorContainer)),
+                    const SizedBox(height: 4),
+                    Text(attachment.phone,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(color: colors.onErrorContainer)),
+                  ],
+                ),
+              ),
+              Icon(Icons.arrow_forward_ios,
+                  size: 16, color: colors.onErrorContainer),
             ],
           ),
         ),

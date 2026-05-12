@@ -310,19 +310,30 @@ class _MemoryFormPageState extends ConsumerState<MemoryFormPage> {
 
     setState(() => _isSaving = true);
 
-    final existing = widget.existing;
-    final uid = existing?.uid ?? 'mem_${_uuid.v4()}';
-    final now = DateTime.now().toIso8601String();
+    // On edit, refetch the live row by uid so the obxId is current — a fresh
+    // MemoryEntity(obxId=0) with the same unique uid would throw
+    // UniqueViolationException.
+    final widgetExisting = widget.existing;
+    final MemoryEntity memory;
+    final String now = DateTime.now().toIso8601String();
     final dateText = _dateController.text.trim();
-
-    final memory = MemoryEntity(
-      uid: uid,
-      title: _titleController.text.trim(),
-      description: _descriptionController.text.trim(),
-      date: dateText.isEmpty ? null : dateText,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    );
+    if (widgetExisting != null) {
+      final live = _store.getMemoryByUid(widgetExisting.uid) ?? widgetExisting;
+      live.title = _titleController.text.trim();
+      live.description = _descriptionController.text.trim();
+      live.date = dateText.isEmpty ? null : dateText;
+      live.updatedAt = now;
+      memory = live;
+    } else {
+      memory = MemoryEntity(
+        uid: 'mem_${_uuid.v4()}',
+        title: _titleController.text.trim(),
+        description: _descriptionController.text.trim(),
+        date: dateText.isEmpty ? null : dateText,
+        createdAt: now,
+        updatedAt: now,
+      );
+    }
 
     try {
       // Photo handling: three cases.
@@ -362,7 +373,7 @@ class _MemoryFormPageState extends ConsumerState<MemoryFormPage> {
       // effect on edit. ToMany.add is idempotent; .removeWhere handles the
       // backlink un-link.
       final priorPersonUids =
-          existing?.people.map((p) => p.uid).toSet() ?? {};
+          widgetExisting?.people.map((p) => p.uid).toSet() ?? {};
       final addedUids = _selectedPersonUids.difference(priorPersonUids);
       final removedUids = priorPersonUids.difference(_selectedPersonUids);
 

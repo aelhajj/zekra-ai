@@ -352,24 +352,34 @@ class _EventFormPageState extends ConsumerState<_EventFormPage> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _isSaving = true);
 
-    final existing = widget.existing;
-    final uid = existing?.uid ?? 'evt_${_uuid.v4()}';
-    final now = DateTime.now().toIso8601String();
-    final event = EventEntity(
-      uid: uid,
-      title: _titleController.text.trim(),
-      description: _descriptionController.text.trim().isEmpty
-          ? null
-          : _descriptionController.text.trim(),
-      eventDate: _when.toIso8601String(),
-      eventType: _eventType,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    );
-    if (_personUid != null) {
-      final person = _store.getPersonByUid(_personUid!);
-      if (person != null) event.person.target = person;
+    // On edit, refetch the live row by uid so the obxId is current — a fresh
+    // EventEntity(obxId=0) with the same unique uid would throw
+    // UniqueViolationException.
+    final widgetExisting = widget.existing;
+    final EventEntity event;
+    final String now = DateTime.now().toIso8601String();
+    final descriptionText = _descriptionController.text.trim();
+    if (widgetExisting != null) {
+      final live = _store.getEventByUid(widgetExisting.uid) ?? widgetExisting;
+      live.title = _titleController.text.trim();
+      live.description = descriptionText.isEmpty ? null : descriptionText;
+      live.eventDate = _when.toIso8601String();
+      live.eventType = _eventType;
+      live.updatedAt = now;
+      event = live;
+    } else {
+      event = EventEntity(
+        uid: 'evt_${_uuid.v4()}',
+        title: _titleController.text.trim(),
+        description: descriptionText.isEmpty ? null : descriptionText,
+        eventDate: _when.toIso8601String(),
+        eventType: _eventType,
+        createdAt: now,
+        updatedAt: now,
+      );
     }
+    event.person.target =
+        _personUid == null ? null : _store.getPersonByUid(_personUid!);
 
     try {
       _store.putEvent(event);

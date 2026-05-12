@@ -44,14 +44,19 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
   }
 
   Future<void> _toggleDone(ReminderEntity reminder) async {
-    if (reminder.done) {
-      reminder.done = false;
-      reminder.updatedAt = DateTime.now().toIso8601String();
-      _store.putReminder(reminder);
-      await _scheduler.scheduleReminder(reminder);
+    // Refetch by uid both ways so we never mutate the watched-stream object —
+    // the stream re-emits fresh ReminderEntities each tick, and writing back
+    // a stale closure-captured reference can lose updates that landed in
+    // between the rebuild and the tap.
+    final live = _store.getReminderByUid(reminder.uid);
+    if (live == null) return;
+    if (live.done) {
+      live.done = false;
+      live.updatedAt = DateTime.now().toIso8601String();
+      _store.putReminder(live);
+      await _scheduler.scheduleReminder(live);
     } else {
-      _store.markReminderDone(reminder.uid);
-      await _scheduler.cancelReminder(reminder.uid);
+      await _store.markReminderDone(live.uid, scheduler: _scheduler);
     }
   }
 
@@ -335,31 +340,40 @@ class _ReminderFormPageState extends ConsumerState<_ReminderFormPage> {
 
     setState(() => _isSaving = true);
 
-    final existing = widget.existing;
-    final uid = existing?.uid ?? 'rem_${_uuid.v4()}';
-    final now = DateTime.now().toIso8601String();
-
-    final reminder = ReminderEntity(
-      uid: uid,
-      title: _titleController.text.trim(),
-      content: _contentController.text.trim(),
-      triggerAt: _triggerDateTime?.toIso8601String(),
-      category: _category,
-      done: existing?.done ?? false,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    );
+    // On edit, refetch the live row by uid so the obxId is current — building
+    // a fresh ReminderEntity(obxId=0) with the same unique uid would throw
+    // UniqueViolationException, surfaced silently as a snackbar. On create,
+    // construct a new entity.
+    final widgetExisting = widget.existing;
+    final ReminderEntity reminder;
+    final String now = DateTime.now().toIso8601String();
+    if (widgetExisting != null) {
+      final live = _store.getReminderByUid(widgetExisting.uid) ?? widgetExisting;
+      live.title = _titleController.text.trim();
+      live.content = _contentController.text.trim();
+      live.triggerAt = _triggerDateTime?.toIso8601String();
+      live.category = _category;
+      live.updatedAt = now;
+      reminder = live;
+    } else {
+      reminder = ReminderEntity(
+        uid: 'rem_${_uuid.v4()}',
+        title: _titleController.text.trim(),
+        content: _contentController.text.trim(),
+        triggerAt: _triggerDateTime?.toIso8601String(),
+        category: _category,
+        createdAt: now,
+        updatedAt: now,
+      );
+    }
+    final uid = reminder.uid;
 
     final personUid = _selectedPersonUid;
-    if (personUid != null) {
-      final person = _store.getPersonByUid(personUid);
-      if (person != null) reminder.person.target = person;
-    }
+    reminder.person.target =
+        personUid == null ? null : _store.getPersonByUid(personUid);
     final medUid = _selectedMedScheduleUid;
-    if (medUid != null) {
-      final med = _store.getMedScheduleByUid(medUid);
-      if (med != null) reminder.medSchedule.target = med;
-    }
+    reminder.medSchedule.target =
+        medUid == null ? null : _store.getMedScheduleByUid(medUid);
 
     try {
       // Cancel any prior schedule before re-scheduling — the uid is stable

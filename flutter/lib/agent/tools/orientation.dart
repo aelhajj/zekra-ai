@@ -143,10 +143,18 @@ String whosWithMeStep(IdentificationOutcome outcome) {
 /// is purely about emotional escalation. If the model passes
 /// `requestedStep`, that step is driven directly; otherwise the call count
 /// drives the ramp.
+///
+/// When the step resolves to `STEP=caregiver` AND a non-empty
+/// [caregiverPhone] is available, a [CaregiverCallAttachment] is pushed
+/// into [attachments] so the chat bubble can render a tap-to-call button.
+/// The string return shape still includes `phone:` for the model's context;
+/// the attachment is the user-facing affordance.
 String getHelpStep(
   HelpProtocolState state,
   String? caregiverPhone, {
   String? requestedStep,
+  String? caregiverName,
+  ToolAttachmentSink? attachments,
 }) {
   switch (requestedStep) {
     case 'presence':
@@ -157,7 +165,7 @@ String getHelpStep(
       return 'STEP=reflect';
     case 'caregiver':
       state.advance();
-      return _caregiverStep(caregiverPhone);
+      return _caregiverStep(caregiverPhone, caregiverName, attachments);
     default:
       break;
   }
@@ -169,13 +177,24 @@ String getHelpStep(
     case 1:
       return 'STEP=reflect';
     default:
-      return _caregiverStep(caregiverPhone);
+      return _caregiverStep(caregiverPhone, caregiverName, attachments);
   }
 }
 
-String _caregiverStep(String? caregiverPhone) {
-  final phone = (caregiverPhone == null || caregiverPhone.isEmpty)
-      ? 'no caregiver phone saved yet'
-      : caregiverPhone;
-  return 'STEP=caregiver\nphone: $phone';
+String _caregiverStep(
+  String? caregiverPhone,
+  String? caregiverName,
+  ToolAttachmentSink? attachments,
+) {
+  final trimmedPhone = caregiverPhone?.trim() ?? '';
+  if (trimmedPhone.isEmpty) {
+    return 'STEP=caregiver\nphone: no caregiver phone saved yet';
+  }
+  final trimmedName = caregiverName?.trim();
+  attachments?.add(CaregiverCallAttachment(
+    phone: trimmedPhone,
+    caregiverName:
+        (trimmedName == null || trimmedName.isEmpty) ? null : trimmedName,
+  ));
+  return 'STEP=caregiver\nphone: $trimmedPhone';
 }

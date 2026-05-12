@@ -23,6 +23,7 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../objectbox.g.dart';
+import '../services/notification_service.dart';
 import 'tool_attachments.dart';
 import 'tool_state.dart';
 import 'tools/medications.dart' as med;
@@ -284,27 +285,38 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
         ? "Mark a reminder as completed. Past tense only — patient confirmed "
             "they ALREADY did the thing. "
             "CALL: \"I called my daughter\", \"I drank my water\", \"already "
-            "did that\", \"I went on my walk\". "
+            "did the walk\", \"I went on my walk\". "
             "DO NOT CALL for future intent: \"I'll call her\", \"I'll do it "
             "later\", \"in a bit\", \"after this\". For those, reply in prose "
             "only — no tool. "
-            "Optional title scopes the mark to one reminder; without it, every "
-            "overdue reminder today is marked done. "
-            "Returns STEP=marked|nothing_due|unknown_reminder."
-        : "Mark a reminder completed (past tense). Optional `title` scopes "
-            "to one reminder. STEP=marked|nothing_due|unknown_reminder.",
+            "DO NOT CALL on vague affirmations without a specific reminder in "
+            "mind (\"yeah\", \"okay\", \"did that\"): you'd be guessing which "
+            "reminder. Ask which one. "
+            "Title is required and scopes the mark to one reminder. "
+            "Returns STEP=marked|no_pending|unknown_reminder|needs_title. "
+            "STEP=unknown_reminder includes a `pending:` list of titles — "
+            "retry with the closest match, or ask the patient if none fits. "
+            "STEP=no_pending means nothing was on the docket; give a warm "
+            "ack without mentioning the empty roster."
+        : "Mark a reminder completed (past tense). `title` is required — "
+            "substring of the reminder title. "
+            "STEP=marked|no_pending|unknown_reminder (+pending list)|"
+            "needs_title.",
     parameters: {
       'type': 'object',
       'properties': {
         'title': {
           'type': 'string',
           'description': verbose
-              ? "Substring of the reminder's title, if the patient mentioned "
-                  "a specific one (e.g. 'water', 'daughter', 'walk'). Omit when "
-                  "the patient says 'it' or 'that' generically."
-              : "Substring of the reminder title, optional.",
+              ? "Substring of the reminder's title. Required: pull it from "
+                  "what the patient just said (e.g. 'water' from \"drank my "
+                  "water\", 'walk' from \"did my walk\"). If the patient said "
+                  "\"yeah\" or \"did that\" with no specific reminder named, "
+                  "do NOT call this tool — ask them which reminder."
+              : "Substring of the reminder title. Required.",
         },
       },
+      'required': ['title'],
     },
   ),
   Tool(
@@ -382,12 +394,14 @@ Future<String> dispatchTool(
   HelpProtocolState? helpState,
   OverdueAlertRegistry? overdueAlerts,
   String? caregiverPhone,
+  String? caregiverName,
   double? distanceFromHomeKm,
   String? currentLocation,
   DateTime? now,
   Future<IdentificationOutcome> Function()? identifyFromCamera,
   void Function()? showCapabilities,
   ToolAttachmentSink? attachments,
+  NotificationScheduler? scheduler,
 }) async {
   // A null registry from a one-shot dispatch (tests, the macOS harness) gets
   // a fresh per-call ledger so the cooldown tag is well-defined; ChatAgent
@@ -414,9 +428,20 @@ Future<String> dispatchTool(
     case 'check_meds':
       return med.checkMeds(store, alerts, stamp);
     case 'log_dose_taken':
-      return med.logDoseTaken(store, _str(args, 'medication'), alerts, stamp);
+      return med.logDoseTaken(
+        store,
+        _str(args, 'medication'),
+        alerts,
+        stamp,
+        scheduler: scheduler,
+      );
     case 'mark_reminder_done':
-      return rem.markReminderDone(store, _str(args, 'title'), stamp);
+      return rem.markReminderDone(
+        store,
+        _str(args, 'title'),
+        stamp,
+        scheduler: scheduler,
+      );
     case 'today_summary':
       return med.todaySummary(store, alerts, stamp);
     case 'where_am_i':
@@ -437,6 +462,8 @@ Future<String> dispatchTool(
         helpState ?? HelpProtocolState(),
         caregiverPhone,
         requestedStep: _str(args, 'step').toLowerCase(),
+        caregiverName: caregiverName,
+        attachments: attachments,
       );
     case 'create_reminder':
       return rem.createReminder(

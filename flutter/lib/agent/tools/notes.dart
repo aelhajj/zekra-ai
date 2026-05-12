@@ -49,6 +49,11 @@ String makeNote(
 /// fact / event) so the model can bias reply style — assertive for `fact`,
 /// recurring-language for `routine`, etc.
 String lookup(ZekraStore store, String topic) {
+  if (topic.isEmpty) {
+    // Empty topic → substring fallback would match every note in the store
+    // and dump them into the KV cache. Ask the model to retry with a topic.
+    return 'STEP=needs_topic';
+  }
   final notes = store.notesByTopic(topic);
   if (notes.isEmpty) {
     final fuzzy = store.notesByTopicSubstring(topic);

@@ -6,6 +6,7 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
 import '../services/llm_service.dart';
+import '../services/notification_service.dart';
 import 'tools.dart';
 import 'validation.dart';
 
@@ -83,6 +84,12 @@ class ChatAgent {
   /// `PatientProfileEntity.caregiverPhone` at session-start time.
   String caregiverPhone;
 
+  /// Caregiver display name surfaced on the tap-to-call button when
+  /// `STEP=caregiver` fires. Empty falls back to "your caregiver" in the
+  /// card; the dispatcher passes both through to [getHelpStep] and the
+  /// attachment carries them to the chat UI.
+  String caregiverName;
+
   /// Patient's distance from home in kilometres, refreshed from the GPS
   /// service just before each `send`. Drives the `STEP=map_home` branch in
   /// the `get_help` dispatcher when the patient is close-but-disoriented.
@@ -156,6 +163,7 @@ class ChatAgent {
     required this.store,
     required this.gemma,
     this.caregiverPhone = '',
+    this.caregiverName = '',
     this.distanceFromHomeKm,
     this.currentLocation,
     this.identifyFromCamera,
@@ -166,7 +174,7 @@ class ChatAgent {
 
   /// Reset per-conversation state. Call when starting a fresh Gemma session
   /// so a returning patient gets the gentle help ramp again.
-  void resetSession({String? caregiverPhone}) {
+  void resetSession({String? caregiverPhone, String? caregiverName}) {
     helpState.reset();
     overdueAlerts.reset();
     _slimHistory.clear();
@@ -175,6 +183,7 @@ class ChatAgent {
     _turnCount = 0;
     _busy = Future.value();
     if (caregiverPhone != null) this.caregiverPhone = caregiverPhone;
+    if (caregiverName != null) this.caregiverName = caregiverName;
   }
 
   Future<String> send(String userText) async {
@@ -307,10 +316,12 @@ class ChatAgent {
               helpState: helpState,
               overdueAlerts: overdueAlerts,
               caregiverPhone: caregiverPhone,
+              caregiverName: caregiverName,
               distanceFromHomeKm: distanceFromHomeKm,
               currentLocation: currentLocation,
               identifyFromCamera: identifyFromCamera,
               attachments: _attachments,
+              scheduler: NotificationService.instance,
             ).timeout(_timeoutFor(call.name));
           } on TimeoutException {
             debugPrint(

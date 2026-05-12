@@ -58,6 +58,26 @@ class MapHomeAttachment extends ToolAttachment {
   });
 }
 
+/// Tap-to-call CTA emitted when `get_help` returns `STEP=caregiver` AND a
+/// caregiver phone is saved in the patient profile. The chat bubble renders
+/// a button that launches a `tel:` URL via `url_launcher`. Without this
+/// attachment the patient has no way to actually dial — the model can only
+/// describe what to do.
+///
+/// [phone] is the raw number from `PatientProfileEntity.caregiverPhone`;
+/// the card encodes it for the `tel:` URI at launch. [caregiverName] is
+/// optional (the profile may have a phone but no name); the card falls
+/// back to "your caregiver" when null/empty so the button still reads.
+class CaregiverCallAttachment extends ToolAttachment {
+  final String phone;
+  final String? caregiverName;
+
+  const CaregiverCallAttachment({
+    required this.phone,
+    this.caregiverName,
+  });
+}
+
 /// A single memory resolved by `tell_me_about`. The memory→photo edge is
 /// 1:1 in the data model, so [photoPath] is null when the caregiver saved
 /// the memory without an image. The detail screen re-queries the people

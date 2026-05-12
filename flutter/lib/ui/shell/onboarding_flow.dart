@@ -233,6 +233,8 @@ class _EmergencyStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final canContinue = draft.caregiverName.trim().isNotEmpty &&
+        draft.caregiverPhone.trim().isNotEmpty;
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
@@ -241,15 +243,20 @@ class _EmergencyStep extends StatelessWidget {
         gapSmall,
         Text(
           "Your name appears in the patient's People graph as their "
-          "caregiver, and your phone is what the chat shares when they ask "
-          "for help. If a separate emergency contact lives elsewhere, you "
-          "can add them later from caregiver mode.",
+          "caregiver, and your phone is what the chat reaches for when they "
+          "ask for help. Both are required — they're how Zekra escalates if "
+          "the patient ever signals distress. If a separate emergency "
+          "contact lives elsewhere, you can add them later from caregiver "
+          "mode.",
           style: Theme.of(context).textTheme.bodyMedium,
         ),
         gapMedium,
         CaregiverContactForm(draft: draft, onChanged: onChanged),
         gapLarge,
-        FilledButton(onPressed: onNext, child: const Text('Continue')),
+        FilledButton(
+          onPressed: canContinue ? onNext : null,
+          child: const Text('Continue'),
+        ),
       ],
     );
   }

@@ -11,6 +11,7 @@ import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
 import '../../services/location_service.dart';
+import '../../services/notification_service.dart';
 import '../../vision/relations.dart';
 import '../shared/theme.dart';
 
@@ -353,15 +354,16 @@ class _MedCard extends StatelessWidget {
     required this.onChanged,
   });
 
-  void _confirmTaken(BuildContext context, MedDose dose) {
+  Future<void> _confirmTaken(BuildContext context, MedDose dose) async {
     HapticFeedback.lightImpact();
-    final obxId = store.putMedLog(
+    final obxId = await store.putMedLog(
       MedLogEntity(
         uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
         takenAt: dose.scheduledFor.toIso8601String(),
         confirmedBy: 'patient',
       ),
       schedule: med,
+      scheduler: NotificationService.instance,
     );
     debugPrint(
       'today_tab: tapped Taken on ${med.medication} ${med.dosage} '
@@ -521,8 +523,11 @@ class _ReminderCard extends StatelessWidget {
           trailing: Semantics(
             label: 'Mark reminder done',
             child: IconButton(
-              onPressed: () {
-                store.markReminderDone(reminder.uid);
+              onPressed: () async {
+                await store.markReminderDone(
+                  reminder.uid,
+                  scheduler: NotificationService.instance,
+                );
                 onChanged();
               },
               icon: Icon(Icons.check, size: 28, color: colors.primary),
