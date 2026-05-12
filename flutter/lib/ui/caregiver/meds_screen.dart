@@ -8,6 +8,7 @@ import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/med_schedule_materializer.dart';
+import '../../services/notification_service.dart';
 
 /// One scheduled dose today that hasn't been confirmed yet — built from
 /// `ZekraStore.unverifiedDosesToday` and surfaced as the top banner on the
@@ -80,8 +81,8 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
     _store.deleteMedSchedule(schedule.uid);
   }
 
-  void _resolveDose(_UnverifiedDose dose, {required bool taken}) {
-    _store.putMedLog(
+  Future<void> _resolveDose(_UnverifiedDose dose, {required bool taken}) async {
+    await _store.putMedLog(
       MedLogEntity(
         uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
         takenAt: dose.scheduledFor.toIso8601String(),
@@ -89,8 +90,9 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
         skipped: !taken,
       ),
       schedule: dose.schedule,
+      scheduler: NotificationService.instance,
     );
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   @override

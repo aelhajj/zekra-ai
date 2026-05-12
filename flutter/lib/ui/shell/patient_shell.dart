@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../auth/app_mode.dart';
 import '../../auth/settings_repository.dart';
@@ -9,7 +10,6 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/speech_service.dart';
 import '../patient/chat_tab.dart';
-import '../patient/identify_tab.dart';
 import '../patient/today_tab.dart';
 import '../shared/theme.dart';
 import 'pin_pad.dart';
@@ -46,7 +46,12 @@ class PatientShell extends ConsumerWidget {
                   icon: Icons.camera_alt_outlined,
                   label: "Who's with me?",
                   description: 'Take a photo to remember a face',
-                  onTap: () => _openIdentify(context),
+                  // Route through chat so the model dispatches the
+                  // `whos_with_me` tool itself and replies in the
+                  // conversation — same path as the chat tab's camera
+                  // button. Drops the side-screen IdentifyTab UX in favour
+                  // of one organic flow.
+                  onTap: () => _openChat(context, initialMessage: "Who's with me?"),
                 ),
                 _ActionTile(
                   icon: Icons.chat_bubble_outline,
@@ -75,16 +80,6 @@ class PatientShell extends ConsumerWidget {
     );
   }
 
-  void _openIdentify(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text("Who's with me?")),
-          body: const IdentifyTab(),
-        ),
-      ),
-    );
-  }
 }
 
 class _PatientHeader extends ConsumerWidget {
@@ -118,15 +113,27 @@ class _PatientHeader extends ConsumerWidget {
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text(dateLine,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                )),
-            const SizedBox(height: 8),
-            Text(_greeting(profile), style: theme.textTheme.displayLarge),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(dateLine,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      )),
+                  const SizedBox(height: 8),
+                  Text(_greeting(profile), style: theme.textTheme.displayLarge),
+                ],
+              ),
+            ),
+            SvgPicture.asset(
+              'assets/icons/small_logo.svg',
+              width: 56,
+              height: 56,
+            ),
           ],
         ),
       ),
@@ -212,7 +219,7 @@ class _TalkTile extends StatefulWidget {
   State<_TalkTile> createState() => _TalkTileState();
 }
 
-enum _TalkState { idle, listening, processing }
+enum _TalkState { idle, listening }
 
 class _TalkTileState extends State<_TalkTile> {
   final _speech = SpeechService();
@@ -225,26 +232,41 @@ class _TalkTileState extends State<_TalkTile> {
     super.dispose();
   }
 
-  void _startListening() {
-    if (_state != _TalkState.idle) return;
+  /// Tap-to-toggle, mirroring the chat tab's mic. First tap arms the
+  /// recognizer (3s silence auto-stops, same dementia-friendly window we
+  /// tuned for chat); second tap mid-listen cancels without sending.
+  ///
+  /// The previous press-and-hold pattern raced badly with the speech
+  /// service — a tap too short to register as a "hold" started and stopped
+  /// before the platform recognizer engaged, leaving the tile stuck in
+  /// "Sending…" or firing an empty transcript.
+  Future<void> _onTap() async {
+    // ANY tap that isn't on an idle tile cancels the in-flight session and
+    // resets to idle. Without this the tile got "stuck" in `processing` if
+    // the chat handoff happened but the user navigated back without the
+    // session being torn down — `processing` is a transient state, not a
+    // long-lived one, so a tap is the right way out.
+    if (_state != _TalkState.idle) {
+      setState(() => _state = _TalkState.idle);
+      await _speech.cancel();
+      return;
+    }
     HapticFeedback.mediumImpact();
     setState(() {
       _state = _TalkState.listening;
       _partial = '';
     });
-    // Long pauseFor + listenFor — release controls when we stop, not silence.
-    // 60s hard ceiling so a stuck pointer can't drain the mic forever.
-    _speech.start(
-      pauseFor: const Duration(seconds: 60),
+    await _speech.start(
+      pauseFor: const Duration(seconds: 3),
       listenFor: const Duration(seconds: 60),
       onPartial: (partial) {
         if (mounted) setState(() => _partial = partial);
       },
       onFinal: (text) {
         if (!mounted) return;
-        setState(() => _state = _TalkState.idle);
         final trimmed = text.trim();
         if (trimmed.isEmpty) {
+          setState(() => _state = _TalkState.idle);
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text("Didn't catch that — try again"),
@@ -253,7 +275,12 @@ class _TalkTileState extends State<_TalkTile> {
           );
           return;
         }
+        // Hand off to chat and immediately drop back to idle. The chat
+        // route is pushed on top, so the user doesn't see the tile until
+        // they come back — and when they do, it's ready for the next tap
+        // instead of stuck in "Sending…".
         widget.onTranscript(trimmed);
+        setState(() => _state = _TalkState.idle);
       },
       onError: (message) {
         if (!mounted) return;
@@ -268,43 +295,24 @@ class _TalkTileState extends State<_TalkTile> {
     );
   }
 
-  void _stopListening() {
-    if (_state != _TalkState.listening) return;
-    setState(() => _state = _TalkState.processing);
-    _speech.stop();
-  }
-
-  void _cancelListening() {
-    if (_state != _TalkState.listening) return;
-    setState(() => _state = _TalkState.idle);
-    _speech.cancel();
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final active = _state == _TalkState.listening;
-    final processing = _state == _TalkState.processing;
     final tileColor = active ? colors.error : colors.primary;
     final onTileColor = active ? colors.onError : colors.onPrimary;
 
     final label = switch (_state) {
-      _TalkState.idle => 'Hold to talk',
-      _TalkState.listening => 'Listening…',
-      _TalkState.processing => 'Sending…',
+      _TalkState.idle => 'Tap to talk',
+      _TalkState.listening => 'Listening… tap to cancel',
     };
 
-    // Listener (raw pointer events) over GestureDetector — onTapUp won't fire
-    // once the press exceeds the tap timeout (~500ms), and a hold-to-talk is
-    // by definition longer than that.
-    return Listener(
-      onPointerDown: (_) => _startListening(),
-      onPointerUp: (_) => _stopListening(),
-      onPointerCancel: (_) => _cancelListening(),
+    return GestureDetector(
+      onTap: _onTap,
       child: Semantics(
         button: true,
-        label: 'Hold to talk to Zekra',
+        label: 'Tap to talk to Zekra',
         child: Card(
           color: tileColor,
           child: Padding(
@@ -333,17 +341,6 @@ class _TalkTileState extends State<_TalkTile> {
                           _partial,
                           style: theme.textTheme.bodyLarge
                               ?.copyWith(color: onTileColor),
-                        ),
-                      ],
-                      if (processing) ...[
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: onTileColor,
-                          ),
                         ),
                       ],
                     ],

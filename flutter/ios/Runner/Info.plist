@@ -26,6 +26,20 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- Google Sign-In: replace the string below with your reversed iOS client ID
+	     from GCP Console (looks like com.googleusercontent.apps.XXXXXXX-XXX).
+	     Download it from: APIs & Services → Credentials → iOS OAuth client. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>REPLACE_WITH_REVERSED_IOS_CLIENT_ID</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Zekra uses your location to recognise saved places (Home, doctor's office, family) so it can ground the patient's chat in where they are.</string>
 	<key>NSMicrophoneUsageDescription</key>

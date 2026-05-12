@@ -2,6 +2,7 @@ import 'package:chrono_dart/chrono_dart.dart';
 
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
+import '../../services/notification_service.dart';
 
 /// Window around `triggerAt` within which a same-titled pending reminder is
 /// treated as a likely duplicate. Five minutes is tight enough to spare
@@ -16,37 +17,53 @@ const _stopwords = {
 
 /// `mark_reminder_done` — patient verbally confirmed completing whatever the
 /// reminder was for. Filters out medication-category reminders (those have
-/// their own dedicated `log_dose_taken` flow + dose-claim window). Title is
-/// matched case-insensitive substring; without a title, every pending
-/// non-medication reminder triggering on or before [now] is closed out.
-String markReminderDone(ZekraStore store, String titleFilter, DateTime now) {
-  final pending = store.listReminders(pendingOnly: true)
-      .where((r) => r.category != 'medication');
-
-  final List<ReminderEntity> targets;
+/// their own dedicated `log_dose_taken` flow + dose-claim window).
+///
+/// Return shapes:
+/// - `STEP=needs_title` — empty title; model must ask "which one?" before
+///   retrying. Previous behavior closed every pending non-medication
+///   reminder when title was empty — patient saying "yeah, did that" wiped
+///   the entire roster, the caregiver toggled them back, the cycle repeated.
+/// - `STEP=marked` — title matched one or more pending reminders.
+/// - `STEP=no_pending` — title given but no non-medication reminders are
+///   pending. Model should give a warm ack without "no reminders set" tells.
+/// - `STEP=unknown_reminder` + `pending:` list — title didn't match but
+///   other reminders exist. Model can retry with the closest title (or ask
+///   when none clearly fits) — same retry pattern as STEP=duplicate_check.
+///
+/// Title match is case-insensitive substring across pending non-medication
+/// reminders. On match, cancels the local notification too so a reminder
+/// closed at 2:55pm doesn't fire at 3pm.
+Future<String> markReminderDone(
+  ZekraStore store,
+  String titleFilter,
+  DateTime now, {
+  NotificationScheduler? scheduler,
+}) async {
   if (titleFilter.isEmpty) {
-    targets = pending.where((r) {
-      final triggerAt = r.triggerAt;
-      if (triggerAt == null) return true;
-      final dt = DateTime.tryParse(triggerAt);
-      return dt == null || !dt.isAfter(now);
-    }).toList();
-  } else {
-    final needle = titleFilter.toLowerCase();
-    targets = pending
-        .where((r) => r.title.toLowerCase().contains(needle))
-        .toList();
-    if (targets.isEmpty) {
-      return 'STEP=unknown_reminder\ntitle: $titleFilter';
+    return 'STEP=needs_title';
+  }
+
+  final needle = titleFilter.toLowerCase();
+  final pending = store
+      .listReminders(pendingOnly: true)
+      .where((r) => r.category != 'medication')
+      .toList();
+  final targets =
+      pending.where((r) => r.title.toLowerCase().contains(needle)).toList();
+  if (targets.isEmpty) {
+    if (pending.isEmpty) {
+      return 'STEP=no_pending';
     }
+    final hint = pending.map((r) => '- ${r.title}').join('\n');
+    return 'STEP=unknown_reminder\ntitle: $titleFilter\npending:\n$hint';
   }
 
   final marked = <String>[];
   for (final reminder in targets) {
-    store.markReminderDone(reminder.uid);
+    await store.markReminderDone(reminder.uid, scheduler: scheduler);
     marked.add(reminder.title);
   }
-  if (marked.isEmpty) return 'STEP=nothing_due';
   return 'STEP=marked\nreminders: ${marked.join('; ')}';
 }
 

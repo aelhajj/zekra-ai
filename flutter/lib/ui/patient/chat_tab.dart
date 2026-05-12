@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../agent/chat_flow.dart';
 import '../../agent/prompts.dart';
@@ -16,6 +17,8 @@ import '../../services/speech_service.dart';
 import '../../services/tts_service.dart';
 import '../../vision/face_search.dart';
 import '../shared/theme.dart';
+import 'memory_detail_screen.dart';
+import 'person_detail_screen.dart';
 
 /// Synthetic user message the patient-shell tile and the in-chat camera
 /// button send to trigger the `whos_with_me` tool. Same wording as the tile
@@ -59,7 +62,7 @@ class _ChatTabState extends State<ChatTab> {
   @override
   void initState() {
     super.initState();
-    _store = ZekraStore(objectboxStore);
+    _store = zekraStore;
     _profileRepo = PatientProfileRepository(_store);
     _settingsRepo = SettingsRepository(_store);
     _speakReplies = _settingsRepo.get()?.speakRepliesEnabled ?? false;
@@ -75,6 +78,7 @@ class _ChatTabState extends State<ChatTab> {
     // production path under test.
     _agent = chatAgent
       ..caregiverPhone = _profileRepo.get()?.caregiverPhone ?? ''
+      ..caregiverName = _profileRepo.get()?.caregiverName ?? ''
       ..identifyFromCamera = _identifyFromCamera
       ..recreateSession = _recreateSession;
 
@@ -98,9 +102,19 @@ class _ChatTabState extends State<ChatTab> {
   /// flutter_gemma trims context internally as the chat grows past
   /// `maxTokens - tokenBuffer` (sliding window over `_modelHistory`,
   /// systemInstruction preserved). We don't manage that here.
+  /// Make sure the underlying Gemma session matches the *visible* state of
+  /// this ChatTab. Three cases:
+  ///   1. No session yet (cold first chat) → start fresh.
+  ///   2. Warm-up session exists, no replayable turns yet → keep it. The
+  ///      caller pays no setup cost on the first message.
+  ///   3. Session exists AND the agent has prior turns from a previous
+  ///      ChatTab mount → reset. The patient sees an empty conversation,
+  ///      so the model must too — otherwise "where are my keys" gets
+  ///      answered from KV-cached context the patient never saw.
   Future<void> _ensureSession() async {
-    if (gemmaService.hasSession) return;
-    await _startFreshSession();
+    if (!gemmaService.hasSession || _agent.hasHistory) {
+      await _startFreshSession();
+    }
   }
 
   /// Build a fresh Gemma session against the current profile + tool set.
@@ -112,7 +126,11 @@ class _ChatTabState extends State<ChatTab> {
   Future<void> _startFreshSession() async {
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
-    _agent.resetSession(caregiverPhone: caregiverPhone);
+    final caregiverName = profile?.caregiverName ?? '';
+    _agent.resetSession(
+      caregiverPhone: caregiverPhone,
+      caregiverName: caregiverName,
+    );
     final patientName = profile?.preferredName.isNotEmpty == true
         ? profile!.preferredName
         : (profile?.name ?? '');
@@ -155,11 +173,24 @@ class _ChatTabState extends State<ChatTab> {
       await _ensureSession();
       // Refresh the agent's location grounding before each turn — Wi-Fi
       // SSID can flip mid-conversation, and `where_am_i` needs the live
-      // value rather than whatever was set at session start.
-      _agent.currentLocation = await _locationService.inferLocation();
+      // value rather than whatever was set at session start. Pull location
+      // and home-distance in parallel since the dispatcher's map-home
+      // gating reads both.
+      final results = await Future.wait([
+        _locationService.inferLocation(),
+        _locationService.distanceFromHomeKm(),
+      ]);
+      _agent.currentLocation = results[0] as String;
+      _agent.distanceFromHomeKm = results[1] as double?;
       final reply = await _agent.send(text);
+      final attachments = _agent.lastAttachments;
+      if (!mounted) return;
       setState(() {
-        _messages.add(_DisplayMessage(role: 'assistant', text: reply));
+        _messages.add(_DisplayMessage(
+          role: 'assistant',
+          text: reply,
+          attachments: attachments,
+        ));
       });
       if (_speakReplies) {
         unawaited(
@@ -172,6 +203,7 @@ class _ChatTabState extends State<ChatTab> {
     } catch (e, s) {
       debugPrint('chat_tab: send failed: $e\n$s');
       final reason = _gentleReasonFor(e);
+      if (!mounted) return;
       setState(() {
         _messages.add(_DisplayMessage(
           role: 'assistant',
@@ -279,6 +311,7 @@ class _ChatTabState extends State<ChatTab> {
       return const IdentificationOutcome.unavailable();
     }
     if (picked == null) return const IdentificationOutcome.cancelled();
+    if (!mounted) return const IdentificationOutcome.cancelled();
 
     final imagePath = picked.path;
     setState(() {
@@ -550,12 +583,23 @@ class _EmptyChat extends StatelessWidget {
 }
 
 /// A display message — wraps ChatMessage with optional image for the UI.
+///
+/// [attachments] is the UI-only side channel from `tell_me_about`: a person
+/// gallery or a single memory photo that rides alongside the assistant
+/// reply. The model never sees these — they're appended to the bubble
+/// after [ChatAgent.send] returns.
 class _DisplayMessage {
   final String role;
   final String text;
   final String? imagePath;
+  final List<ToolAttachment> attachments;
 
-  const _DisplayMessage({required this.role, required this.text, this.imagePath});
+  const _DisplayMessage({
+    required this.role,
+    required this.text,
+    this.imagePath,
+    this.attachments = const [],
+  });
 }
 
 class _MessageBubble extends StatelessWidget {
@@ -574,56 +618,472 @@ class _MessageBubble extends StatelessWidget {
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
 
+    final bubble = Semantics(
+      label: semanticLabel,
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: hasText ? 12 : 8,
+        ),
+        decoration: BoxDecoration(
+          color: isUser ? colors.primaryContainer : colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(16),
+            topRight: const Radius.circular(16),
+            bottomLeft: Radius.circular(isUser ? 16 : 4),
+            bottomRight: Radius.circular(isUser ? 4 : 16),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (message.imagePath != null)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.file(
+                  File(message.imagePath!),
+                  height: 160,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            if (hasText) ...[
+              if (message.imagePath != null) const SizedBox(height: 8),
+              Text(
+                message.text,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: isUser ? colors.onPrimaryContainer : colors.onSurface,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    final attachmentWidgets = <Widget>[
+      for (final attachment in message.attachments)
+        if (attachment is MemoryAttachment)
+          _MemoryAttachmentCard(attachment: attachment)
+        else if (attachment is PersonAttachment &&
+            attachment.photoPaths.isNotEmpty)
+          _PersonAttachmentCard(attachment: attachment)
+        else if (attachment is MapHomeAttachment)
+          _MapHomeAttachmentCard(attachment: attachment)
+        else if (attachment is CaregiverCallAttachment)
+          _CaregiverCallAttachmentCard(attachment: attachment),
+    ];
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Align(
         alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-        child: Semantics(
-          label: semanticLabel,
-          child: Container(
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.8,
-            ),
-            padding: EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: hasText ? 12 : 8,
-            ),
-            decoration: BoxDecoration(
-              color: isUser ? colors.primaryContainer : colors.surfaceContainerHighest,
-              borderRadius: BorderRadius.only(
-                topLeft: const Radius.circular(16),
-                topRight: const Radius.circular(16),
-                bottomLeft: Radius.circular(isUser ? 16 : 4),
-                bottomRight: Radius.circular(isUser ? 4 : 16),
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (message.imagePath != null)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.file(
-                      File(message.imagePath!),
-                      height: 160,
-                      width: double.infinity,
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                if (hasText) ...[
-                  if (message.imagePath != null) const SizedBox(height: 8),
-                  Text(
-                    message.text,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: isUser ? colors.onPrimaryContainer : colors.onSurface,
-                    ),
-                  ),
-                ],
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.8,
+          ),
+          child: Column(
+            crossAxisAlignment: isUser
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              bubble,
+              for (final widget in attachmentWidgets) ...[
+                const SizedBox(height: 8),
+                widget,
               ],
-            ),
+            ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Card-style preview of a single person resolved by `tell_me_about`.
+///
+/// Layout adapts to the photo count:
+///   * 1 photo  — hero image at the top, name + relation below.
+///   * 2 photos — side-by-side split-hero.
+///   * 3+       — first photo big, the rest as a horizontal scroll strip;
+///                a "+N" tile caps the visible strip if the gallery is
+///                larger than [_stripVisible].
+///
+/// The whole card is wrapped in an [InkWell] — tapping anywhere opens
+/// [PersonDetailScreen] for the full read-only view.
+class _PersonAttachmentCard extends StatelessWidget {
+  static const int _stripVisible = 4;
+  static const double _heroHeight = 180;
+  static const double _splitHeight = 140;
+  static const double _stripThumb = 84;
+
+  final PersonAttachment attachment;
+  const _PersonAttachmentCard({required this.attachment});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final photos = attachment.photoPaths;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => PersonDetailScreen(attachment: attachment),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildPhotos(photos),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          attachment.personName,
+                          style: theme.textTheme.titleMedium,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (attachment.personRelation != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            attachment.personRelation!,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPhotos(List<String> photos) {
+    if (photos.length == 1) {
+      return Hero(
+        tag: attachment,
+        child: _Photo(path: photos.first, height: _heroHeight),
+      );
+    }
+    if (photos.length == 2) {
+      return SizedBox(
+        height: _splitHeight,
+        child: Row(
+          children: [
+            Expanded(
+              child: Hero(
+                tag: attachment,
+                child: _Photo(path: photos[0], height: _splitHeight),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Expanded(child: _Photo(path: photos[1], height: _splitHeight)),
+          ],
+        ),
+      );
+    }
+    final visible = photos.take(_stripVisible).toList();
+    final overflow = photos.length - visible.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      child: SizedBox(
+        height: _stripThumb,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: visible.length + (overflow > 0 ? 1 : 0),
+          separatorBuilder: (_, _) => const SizedBox(width: 6),
+          itemBuilder: (context, index) {
+            if (index < visible.length) {
+              final photo = _Photo(
+                path: visible[index],
+                width: _stripThumb,
+                height: _stripThumb,
+              );
+              // Only the first thumbnail Heroes — Flutter requires one source
+              // per tag per route, and the detail screen Hero anchors on the
+              // first photo (which becomes the 280px hero up top).
+              return index == 0 ? Hero(tag: attachment, child: photo) : photo;
+            }
+            return _OverflowTile(count: overflow);
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Card-style preview of a single memory resolved by `tell_me_about`.
+///
+/// Hero photo on top (or skipped when the memory has none) with title +
+/// optional date in the footer row. Tapping the card opens
+/// [MemoryDetailScreen].
+class _MemoryAttachmentCard extends StatelessWidget {
+  static const double _heroHeight = 180;
+
+  final MemoryAttachment attachment;
+  const _MemoryAttachmentCard({required this.attachment});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => MemoryDetailScreen(attachment: attachment),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (attachment.photoPath != null)
+              Hero(
+                tag: attachment,
+                child: _Photo(path: attachment.photoPath!, height: _heroHeight),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+              child: Row(
+                children: [
+                  Icon(Icons.auto_stories, color: colors.primary, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          attachment.memoryTitle,
+                          style: theme.textTheme.titleMedium,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (attachment.memoryDate != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            attachment.memoryDate!,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Take me home" CTA bubble. Shows when `where_am_i` returns
+/// `STEP=unknown_can_walk_home` or `get_help` returns `STEP=map_home`.
+/// Tap → opens the platform Maps app navigated to the patient's saved
+/// home address (Apple Maps on iOS, Google Maps navigation intent on
+/// Android). Same URL pattern as the today_tab "directions home" tile.
+class _MapHomeAttachmentCard extends StatelessWidget {
+  final MapHomeAttachment attachment;
+  const _MapHomeAttachmentCard({required this.attachment});
+
+  Future<void> _openMaps(BuildContext context) async {
+    final encoded = Uri.encodeComponent(attachment.homeAddress);
+    final uri = Platform.isIOS
+        ? Uri.parse('http://maps.apple.com/?daddr=$encoded&dirflg=w')
+        : Uri.parse('google.navigation:q=$encoded&mode=w');
+    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Couldn't open the map app — try again.")),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final distance = attachment.distanceKm;
+    final distanceLine = distance == null
+        ? 'Tap to open the map home'
+        : 'Home is about ${distance.toStringAsFixed(1)} km away — tap for the map';
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      color: colors.primaryContainer,
+      child: InkWell(
+        onTap: () => _openMaps(context),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(Icons.home_outlined, color: colors.onPrimaryContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Take me home',
+                        style: theme.textTheme.titleMedium
+                            ?.copyWith(color: colors.onPrimaryContainer)),
+                    const SizedBox(height: 4),
+                    Text(distanceLine,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(color: colors.onPrimaryContainer)),
+                  ],
+                ),
+              ),
+              Icon(Icons.map_outlined, color: colors.onPrimaryContainer),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CaregiverCallAttachmentCard extends StatelessWidget {
+  final CaregiverCallAttachment attachment;
+  const _CaregiverCallAttachmentCard({required this.attachment});
+
+  Future<void> _placeCall(BuildContext context) async {
+    // Strip everything that's not digits or '+' so the tel: URI parses
+    // cleanly even if the caregiver typed parens/dashes/spaces at onboarding.
+    final cleaned = attachment.phone.replaceAll(RegExp(r'[^\d+]'), '');
+    if (cleaned.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('The saved caregiver number looks empty.')),
+        );
+      }
+      return;
+    }
+    final uri = Uri(scheme: 'tel', path: cleaned);
+    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Couldn't open the dialler — try $cleaned manually.")),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final name = attachment.caregiverName?.trim();
+    final hasName = name != null && name.isNotEmpty;
+    final title = hasName ? 'Call $name' : 'Call your caregiver';
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      color: colors.errorContainer,
+      child: InkWell(
+        onTap: () => _placeCall(context),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(Icons.phone_in_talk, color: colors.onErrorContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: theme.textTheme.titleMedium
+                            ?.copyWith(color: colors.onErrorContainer)),
+                    const SizedBox(height: 4),
+                    Text(attachment.phone,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(color: colors.onErrorContainer)),
+                  ],
+                ),
+              ),
+              Icon(Icons.arrow_forward_ios,
+                  size: 16, color: colors.onErrorContainer),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Photo extends StatelessWidget {
+  final String path;
+  final double? width;
+  final double? height;
+  const _Photo({required this.path, this.width, this.height});
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: Image.file(
+        File(path),
+        width: width ?? double.infinity,
+        height: height,
+        fit: BoxFit.cover,
+      ),
+    );
+  }
+}
+
+class _OverflowTile extends StatelessWidget {
+  final int count;
+  const _OverflowTile({required this.count});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      width: _PersonAttachmentCard._stripThumb,
+      height: _PersonAttachmentCard._stripThumb,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        '+$count',
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
       ),
     );
   }
@@ -665,3 +1125,4 @@ class _TypingIndicator extends StatelessWidget {
     );
   }
 }
+

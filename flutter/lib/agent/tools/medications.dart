@@ -1,5 +1,6 @@
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
+import '../../services/notification_service.dart';
 import '../tool_state.dart';
 
 /// `check_meds` — today's medication status, one line per active schedule.
@@ -48,14 +49,23 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
 
   // Events on the calendar today — surface them so "what's on my calendar"
   // and "what's on for today" hit real data instead of the model improvising.
-  final todayPrefix = now.toIso8601String().substring(0, 10);
-  final events = store.listEvents()
-      .where((e) => e.eventDate.startsWith(todayPrefix))
-      .toList()
+  // Parse the stored ISO string rather than substring-match `YYYY-MM-DD`
+  // so a malformed `eventDate` is dropped instead of slicing into garbage.
+  final dayStartForEvents = DateTime(now.year, now.month, now.day);
+  final dayEndForEvents = dayStartForEvents.add(const Duration(days: 1));
+  final events = store.listEvents().where((e) {
+    final dt = DateTime.tryParse(e.eventDate)?.toLocal();
+    if (dt == null) return false;
+    return !dt.isBefore(dayStartForEvents) && dt.isBefore(dayEndForEvents);
+  }).toList()
     ..sort((a, b) => a.eventDate.compareTo(b.eventDate));
   if (events.isNotEmpty) {
     final lines = events.map((e) {
-      final time = e.eventDate.length >= 16 ? e.eventDate.substring(11, 16) : '';
+      final dt = DateTime.tryParse(e.eventDate)?.toLocal();
+      final time = dt == null
+          ? ''
+          : '${dt.hour.toString().padLeft(2, '0')}:'
+              '${dt.minute.toString().padLeft(2, '0')}';
       final who = e.person.target?.name;
       final whoSuffix = who != null && who.isNotEmpty ? ' with $who' : '';
       return '  - ${e.title}${time.isNotEmpty ? ' at $time' : ''}$whoSuffix';
@@ -150,12 +160,13 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
 /// `confirmedBy: 'patient_verbal'` so caregiver adherence rollups can
 /// distinguish a tap-confirmed dose from a chat-confirmed one if they need
 /// to weight reliability differently later.
-String logDoseTaken(
+Future<String> logDoseTaken(
   ZekraStore store,
   String medicationFilter,
   OverdueAlertRegistry alerts,
-  DateTime now,
-) {
+  DateTime now, {
+  NotificationScheduler? scheduler,
+}) async {
   final allActive = dedupedActiveSchedules(store);
   final List<MedScheduleEntity> targets;
   if (medicationFilter.isEmpty) {
@@ -187,13 +198,14 @@ String logDoseTaken(
     } else {
       scheduledFor = unverified.first;
     }
-    store.putMedLog(
+    await store.putMedLog(
       MedLogEntity(
         uid: 'ml_${now.millisecondsSinceEpoch}_${schedule.uid}',
         takenAt: scheduledFor.toIso8601String(),
         confirmedBy: 'patient_verbal',
       ),
       schedule: schedule,
+      scheduler: scheduler,
     );
     alerts.clear(schedule.uid);
     logged.add('${schedule.medication} ${schedule.dosage}');

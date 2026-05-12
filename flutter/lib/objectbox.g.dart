@@ -22,7 +22,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(1, 4988519288062943520),
     name: 'EventEntity',
-    lastPropertyId: const obx_int.IdUid(9, 4810621378300927716),
+    lastPropertyId: const obx_int.IdUid(10, 6173829450173856291),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -82,6 +82,12 @@ final _entities = <obx_int.ModelEntity>[
         indexId: const obx_int.IdUid(2, 1902499652387684942),
         relationField: 'person',
         relationTarget: 'PersonEntity',
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(10, 6173829450173856291),
+        name: 'location',
+        type: 9,
+        flags: 0,
       ),
     ],
     relations: <obx_int.ModelRelation>[],
@@ -994,7 +1000,10 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final eventTypeOffset = fbb.writeString(object.eventType);
         final createdAtOffset = fbb.writeString(object.createdAt);
         final updatedAtOffset = fbb.writeString(object.updatedAt);
-        fbb.startTable(10);
+        final locationOffset = object.location == null
+            ? null
+            : fbb.writeString(object.location!);
+        fbb.startTable(11);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, titleOffset);
@@ -1004,6 +1013,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(6, createdAtOffset);
         fbb.addOffset(7, updatedAtOffset);
         fbb.addInt64(8, object.person.targetId);
+        fbb.addOffset(9, locationOffset);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1031,10 +1041,14 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final updatedAtParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 18, '');
+        final locationParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGetNullable(buffer, rootOffset, 22);
         final object = EventEntity(
           uid: uidParam,
           title: titleParam,
           description: descriptionParam,
+          location: locationParam,
           eventDate: eventDateParam,
           eventType: eventTypeParam,
           createdAt: createdAtParam,
@@ -2121,6 +2135,11 @@ class EventEntity_ {
   /// See [EventEntity.person].
   static final person = obx.QueryRelationToOne<EventEntity, PersonEntity>(
     _entities[0].properties[8],
+  );
+
+  /// See [EventEntity.location].
+  static final location = obx.QueryStringProperty<EventEntity>(
+    _entities[0].properties[9],
   );
 }
 

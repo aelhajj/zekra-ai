@@ -55,10 +55,17 @@ class SpeechService {
   /// [pauseFor] auto-stops after that much silence so the patient doesn't
   /// have to tap stop. [listenFor] is a hard ceiling on the *whole* session
   /// (across silent re-arms) so a stuck session can't drain the mic forever.
+  /// Pre-load the platform speech plugin so the first `start()` skips the
+  /// one-time initialize cost. Call once from app startup. Permission is
+  /// only prompted on the first actual `start()` though — initialize itself
+  /// doesn't pop the prompt on Android.
+  Future<void> prewarm() => _ensureInitialized();
+
   Future<void> start({
     required void Function(String partial) onPartial,
     required void Function(String finalText) onFinal,
     required void Function(String message) onError,
+    void Function()? onReady,
     String localeId = 'en_US',
     Duration pauseFor = const Duration(milliseconds: 1200),
     Duration listenFor = const Duration(seconds: 30),
@@ -91,11 +98,13 @@ class SpeechService {
       onPartial: onPartial,
       onFinal: onFinal,
       onError: onError,
+      onReady: onReady,
       localeId: localeId,
       pauseFor: pauseFor,
       deadline: DateTime.now().add(listenFor),
     );
     _session = session;
+    _readyFired = false;
     try {
       await _listen();
     } catch (e) {
@@ -171,13 +180,28 @@ class SpeechService {
     try {
       _available = await _speech.initialize(
         onError: _onPlatformError,
-        onStatus: (status) => debugPrint('SpeechService: status=$status'),
+        onStatus: _onPlatformStatus,
       );
     } catch (e) {
       debugPrint('SpeechService: initialize threw: $e');
       _available = false;
     }
     return _available;
+  }
+
+  // Tracks whether we've already fired `onReady` for the current session.
+  // The plugin can emit "listening" multiple times across silent re-arms;
+  // we only want the *first* one to flip the UI.
+  bool _readyFired = false;
+
+  void _onPlatformStatus(String status) {
+    debugPrint('SpeechService: status=$status');
+    final session = _session;
+    if (session == null) return;
+    if (status == 'listening' && !_readyFired) {
+      _readyFired = true;
+      session.onReady?.call();
+    }
   }
 
   void _onPlatformError(SpeechRecognitionError e) {
@@ -229,6 +253,7 @@ class _SpeechSession {
   final void Function(String partial) onPartial;
   final void Function(String finalText) onFinal;
   final void Function(String message) onError;
+  final void Function()? onReady;
   final String localeId;
   final Duration pauseFor;
   final DateTime deadline;
@@ -237,6 +262,7 @@ class _SpeechSession {
     required this.onPartial,
     required this.onFinal,
     required this.onError,
+    this.onReady,
     required this.localeId,
     required this.pauseFor,
     required this.deadline,

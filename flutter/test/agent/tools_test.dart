@@ -88,10 +88,10 @@ void main() {
     });
   });
 
-  group('getHelpStep — verbal ramp (no GPS)', () {
+  group('getHelpStep — verbal ramp', () {
     test('first call returns STEP=presence', () {
       final state = HelpProtocolState();
-      final out = getHelpStep(state, '555-0101', null);
+      final out = getHelpStep(state, '555-0101');
       expect(out, startsWith('STEP=presence'));
       expect(out, isNot(contains('555-0101')),
           reason: 'caregiver phone must not leak before step 3');
@@ -100,8 +100,8 @@ void main() {
 
     test('second call returns STEP=reflect', () {
       final state = HelpProtocolState();
-      getHelpStep(state, '555-0101', null);
-      final out = getHelpStep(state, '555-0101', null);
+      getHelpStep(state, '555-0101');
+      final out = getHelpStep(state, '555-0101');
       expect(out, startsWith('STEP=reflect'));
       expect(out, isNot(contains('555-0101')));
       expect(state.nextStep, 2);
@@ -109,9 +109,9 @@ void main() {
 
     test('third call returns STEP=caregiver with phone verbatim', () {
       final state = HelpProtocolState();
-      getHelpStep(state, '555-0101', null);
-      getHelpStep(state, '555-0101', null);
-      final out = getHelpStep(state, '555-0101', null);
+      getHelpStep(state, '555-0101');
+      getHelpStep(state, '555-0101');
+      final out = getHelpStep(state, '555-0101');
       expect(out, startsWith('STEP=caregiver'));
       expect(out, contains('555-0101'));
     });
@@ -119,9 +119,9 @@ void main() {
     test('fourth+ call stays on STEP=caregiver (cap)', () {
       final state = HelpProtocolState();
       for (var i = 0; i < 3; i++) {
-        getHelpStep(state, '555-0101', null);
+        getHelpStep(state, '555-0101');
       }
-      final out = getHelpStep(state, '555-0101', null);
+      final out = getHelpStep(state, '555-0101');
       expect(out, startsWith('STEP=caregiver'));
     });
 
@@ -129,70 +129,72 @@ void main() {
       final state = HelpProtocolState()
         ..advance()
         ..advance();
-      final outNull = getHelpStep(state, null, null);
-      expect(outNull, contains('no caregiver phone'));
+      expect(getHelpStep(state, null), contains('no caregiver phone'));
 
       final state2 = HelpProtocolState()
         ..advance()
         ..advance();
-      final outEmpty = getHelpStep(state2, '', null);
-      expect(outEmpty, contains('no caregiver phone'));
+      expect(getHelpStep(state2, ''), contains('no caregiver phone'));
+    });
+
+    test('requestedStep:caregiver short-circuits to STEP=caregiver', () {
+      final state = HelpProtocolState();
+      final out = getHelpStep(state, '555-0101', requestedStep: 'caregiver');
+      expect(out, startsWith('STEP=caregiver'));
+      expect(out, contains('555-0101'));
     });
   });
 
-  group('getHelpStep — GPS-driven map_home branch', () {
-    test('first call inside the window emits STEP=map_home', () {
-      final state = HelpProtocolState();
-      final out = getHelpStep(state, '555-0101', 0.7);
-      expect(out, startsWith('STEP=map_home'));
-      expect(state.nextStep, 1,
-          reason: 'map_home consumes step 0 so a follow-up escalates');
+  group('whereAmIStep', () {
+    test('STEP=unknown_can_walk_home pushes a MapHomeAttachment', () {
+      final sink = ToolAttachmentSink();
+      final out = whereAmIStep(
+        'unknown',
+        distanceFromHomeKm: 0.8,
+        homeAddress: '123 Maple St',
+        attachments: sink,
+      );
+      expect(out, startsWith('STEP=unknown_can_walk_home'));
+      expect(sink.items, hasLength(1));
+      expect((sink.items.single as MapHomeAttachment).homeAddress,
+          '123 Maple St');
     });
 
-    test('boundary: distance == 0.1 (min) does NOT trigger map_home', () {
-      final state = HelpProtocolState();
-      final out = getHelpStep(state, '555-0101', mapHomeMinKm);
-      expect(out, startsWith('STEP=presence'),
-          reason: 'min boundary is exclusive — at-home GPS jitter shouldn\'t map');
+    test('STEP=at_known_place skips the map attachment', () {
+      final sink = ToolAttachmentSink();
+      final out = whereAmIStep(
+        'Home',
+        distanceFromHomeKm: 0.8,
+        homeAddress: '123 Maple St',
+        attachments: sink,
+      );
+      expect(out, startsWith('STEP=at_known_place'));
+      expect(sink.items, isEmpty,
+          reason: "we know where they are; no need to navigate them home");
     });
 
-    test('boundary: distance == 1.5 (max) does NOT trigger map_home', () {
-      final state = HelpProtocolState();
-      final out = getHelpStep(state, '555-0101', mapHomeMaxKm);
-      expect(out, startsWith('STEP=presence'),
-          reason: 'max boundary is exclusive — too far for map-home to help');
+    test('STEP=at_known_place appends event + event_details when nearby', () {
+      final event = EventEntity(
+        uid: 'e_1',
+        title: 'Check-up',
+        description: 'Dr. Hassan, annual review',
+        eventDate: DateTime.now().toIso8601String(),
+        eventType: 'appointment',
+      );
+      final out = whereAmIStep(
+        'Dr. Hassan\'s Clinic',
+        nearbyEvents: [event],
+      );
+      expect(out, contains('STEP=at_known_place'));
+      expect(out, contains('place: Dr. Hassan\'s Clinic'));
+      expect(out, contains('event: Check-up'));
+      expect(out, contains('event_details: Dr. Hassan, annual review'));
     });
 
-    test('at-home (< min) falls through to STEP=presence', () {
-      final state = HelpProtocolState();
-      final out = getHelpStep(state, '555-0101', 0.05);
-      expect(out, startsWith('STEP=presence'));
-    });
-
-    test('far away (> max) falls through to STEP=presence', () {
-      final state = HelpProtocolState();
-      final out = getHelpStep(state, '555-0101', 5.0);
-      expect(out, startsWith('STEP=presence'));
-    });
-
-    test('null distance falls through to STEP=presence', () {
-      final state = HelpProtocolState();
-      final out = getHelpStep(state, '555-0101', null);
-      expect(out, startsWith('STEP=presence'));
-    });
-
-    test('after map_home, follow-up call escalates to STEP=reflect', () {
-      final state = HelpProtocolState();
-      getHelpStep(state, '555-0101', 0.7);
-      final out = getHelpStep(state, '555-0101', 0.7);
-      expect(out, startsWith('STEP=reflect'),
-          reason: 'distance only branches the first call; subsequent calls follow the verbal ladder');
-    });
-
-    test('map_home branch is first-call only — distance ignored on second call', () {
-      final state = HelpProtocolState()..advance(); // already past step 0
-      final out = getHelpStep(state, '555-0101', 0.7);
-      expect(out, startsWith('STEP=reflect'));
+    test('STEP=at_known_place omits event lines when no nearby events', () {
+      final out = whereAmIStep('Home', nearbyEvents: const []);
+      expect(out, startsWith('STEP=at_known_place\nplace: Home'));
+      expect(out, isNot(contains('event:')));
     });
   });
 
@@ -202,7 +204,7 @@ void main() {
     setUp(() => handle = newTestStore());
     tearDown(() => handle.dispose());
 
-    test('routes get_help through helpState + GPS arg', () async {
+    test('routes get_help through helpState (verbal ramp)', () async {
       final state = HelpProtocolState();
       final out = await dispatchTool(
         'get_help',
@@ -210,9 +212,8 @@ void main() {
         handle.zekra,
         helpState: state,
         caregiverPhone: '555-0101',
-        distanceFromHomeKm: 0.7,
       );
-      expect(out, startsWith('STEP=map_home'));
+      expect(out, startsWith('STEP=presence'));
       expect(state.nextStep, 1);
     }, skip: objectBoxSkipReason);
 
@@ -489,7 +490,7 @@ void main() {
         uid: 'n_1',
         topic: 'glasses',
         content: 'on the kitchen counter',
-        category: DecayCategory.volatile_.value,
+        category: DecayCategory.object.value,
       ));
       final out = await dispatchTool(
         'lookup',

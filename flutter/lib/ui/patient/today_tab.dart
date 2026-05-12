@@ -11,6 +11,7 @@ import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
 import '../../services/location_service.dart';
+import '../../services/notification_service.dart';
 import '../../vision/relations.dart';
 import '../shared/theme.dart';
 
@@ -139,7 +140,7 @@ class _TodayTabState extends ConsumerState<TodayTab> {
   @override
   void initState() {
     super.initState();
-    _store = ZekraStore(objectboxStore);
+    _store = zekraStore;
     _profileRepo = PatientProfileRepository(_store);
     _locationService = LocationService(_store);
     _locationFuture = _locationService.inferLocation();
@@ -353,15 +354,16 @@ class _MedCard extends StatelessWidget {
     required this.onChanged,
   });
 
-  void _confirmTaken(BuildContext context, MedDose dose) {
+  Future<void> _confirmTaken(BuildContext context, MedDose dose) async {
     HapticFeedback.lightImpact();
-    final obxId = store.putMedLog(
+    final obxId = await store.putMedLog(
       MedLogEntity(
         uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
         takenAt: dose.scheduledFor.toIso8601String(),
         confirmedBy: 'patient',
       ),
       schedule: med,
+      scheduler: NotificationService.instance,
     );
     debugPrint(
       'today_tab: tapped Taken on ${med.medication} ${med.dosage} '
@@ -521,8 +523,11 @@ class _ReminderCard extends StatelessWidget {
           trailing: Semantics(
             label: 'Mark reminder done',
             child: IconButton(
-              onPressed: () {
-                store.markReminderDone(reminder.uid);
+              onPressed: () async {
+                await store.markReminderDone(
+                  reminder.uid,
+                  scheduler: NotificationService.instance,
+                );
                 onChanged();
               },
               icon: Icon(Icons.check, size: 28, color: colors.primary),
@@ -539,9 +544,6 @@ class _EventCard extends StatelessWidget {
   final RelationGraphSnapshot graph;
   const _EventCard({required this.event, required this.graph});
 
-  /// "3:00 PM" if the eventDate carries a time, empty otherwise. We accept
-  /// either a date-only ("2026-05-08") or full ISO ("2026-05-08T15:00:00")
-  /// since EventEntity stores it as a string.
   String _formatTime() {
     final parsed = DateTime.tryParse(event.eventDate);
     if (parsed == null) return '';
@@ -553,6 +555,88 @@ class _EventCard extends StatelessWidget {
     final ampm = parsed.hour < 12 ? 'AM' : 'PM';
     final minute = parsed.minute.toString().padLeft(2, '0');
     return '$hour12:$minute $ampm';
+  }
+
+  void _showDetails(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final person = event.person.target;
+    final time = _formatTime();
+    final relation = person == null
+        ? null
+        : composeNarrativeRelation(person.uid, graph);
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(event.title, style: theme.textTheme.headlineMedium),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (time.isNotEmpty)
+                _DetailRow(
+                  icon: Icons.access_time,
+                  label: 'Time',
+                  value: time,
+                  colors: colors,
+                  theme: theme,
+                ),
+              if (person != null) ...[
+                _DetailRow(
+                  icon: Icons.person,
+                  label: 'With',
+                  value: person.name,
+                  colors: colors,
+                  theme: theme,
+                ),
+                if (relation != null &&
+                    relation != 'unknown' &&
+                    relation != 'you')
+                  _DetailRow(
+                    icon: Icons.favorite_border,
+                    label: 'Relation',
+                    value: relation,
+                    colors: colors,
+                    theme: theme,
+                  ),
+              ],
+              if (event.location != null && event.location!.isNotEmpty)
+                _DetailRow(
+                  icon: Icons.place,
+                  label: 'Location',
+                  value: event.location!,
+                  colors: colors,
+                  theme: theme,
+                ),
+              if (event.description != null && event.description!.isNotEmpty)
+                _DetailRow(
+                  icon: Icons.notes,
+                  label: 'Description',
+                  value: event.description!,
+                  colors: colors,
+                  theme: theme,
+                ),
+              if (event.eventType.isNotEmpty)
+                _DetailRow(
+                  icon: Icons.label_outline,
+                  label: 'Type',
+                  value: event.eventType,
+                  colors: colors,
+                  theme: theme,
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Got it'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -573,64 +657,112 @@ class _EventCard extends StatelessWidget {
     ];
 
     return Card(
-      child: Semantics(
-        label: semanticParts.join(', '),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (person != null)
-                CircleAvatar(
-                  radius: 28,
-                  backgroundColor: colors.tertiaryContainer,
-                  child: Text(
-                    person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
-                    style: theme.textTheme.headlineMedium
-                        ?.copyWith(color: colors.onTertiaryContainer),
-                  ),
-                )
-              else
-                Icon(Icons.calendar_today,
-                    size: 32, color: colors.tertiary),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (person != null)
-                      Text(person.name, style: theme.textTheme.titleLarge)
-                    else
-                      Text(event.title, style: theme.textTheme.titleMedium),
-                    const SizedBox(height: 4),
-                    if (person != null) ...[
-                      if (relation != null &&
-                          relation != 'unknown' &&
-                          relation != 'you')
+      child: InkWell(
+        onTap: () => _showDetails(context),
+        borderRadius: BorderRadius.circular(16),
+        child: Semantics(
+          label: semanticParts.join(', '),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (person != null)
+                  CircleAvatar(
+                    radius: 28,
+                    backgroundColor: colors.tertiaryContainer,
+                    child: Text(
+                      person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
+                      style: theme.textTheme.headlineMedium
+                          ?.copyWith(color: colors.onTertiaryContainer),
+                    ),
+                  )
+                else
+                  Icon(Icons.calendar_today, size: 32, color: colors.tertiary),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (person != null)
+                        Text(person.name, style: theme.textTheme.titleLarge)
+                      else
+                        Text(event.title, style: theme.textTheme.titleMedium),
+                      const SizedBox(height: 4),
+                      if (person != null) ...[
+                        if (relation != null &&
+                            relation != 'unknown' &&
+                            relation != 'you')
+                          Text(
+                            relation,
+                            style: theme.textTheme.bodyMedium
+                                ?.copyWith(color: colors.primary),
+                          ),
                         Text(
-                          relation,
-                          style: theme.textTheme.bodyMedium
-                              ?.copyWith(color: colors.primary),
+                          time.isEmpty
+                              ? event.title
+                              : '$time — ${event.title}',
+                          style: theme.textTheme.bodyMedium,
                         ),
-                      Text(
-                        time.isEmpty
-                            ? event.title
-                            : '$time — ${event.title}',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ] else if (time.isNotEmpty)
-                      Text(time, style: theme.textTheme.bodyMedium)
-                    else
-                      Text(
-                        event.description ?? event.eventType,
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                  ],
+                      ] else if (time.isNotEmpty)
+                        Text(time, style: theme.textTheme.bodyMedium)
+                      else
+                        Text(
+                          event.description ?? event.eventType,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+                Icon(Icons.chevron_right, size: 24, color: colors.outlineVariant),
+              ],
+            ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  final ColorScheme colors;
+  final ThemeData theme;
+
+  const _DetailRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.colors,
+    required this.theme,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 22, color: colors.primary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: colors.onSurfaceVariant),
+                ),
+                const SizedBox(height: 2),
+                Text(value, style: theme.textTheme.bodyLarge),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

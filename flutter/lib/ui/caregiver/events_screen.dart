@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
+import '../../services/google_calendar_service.dart';
 
 /// Caregiver-only screen. Lists every [EventEntity] split into Upcoming / Past
 /// and lets the caregiver create, edit, or delete them.
@@ -22,6 +23,8 @@ class EventsScreen extends ConsumerStatefulWidget {
 
 class _EventsScreenState extends ConsumerState<EventsScreen> {
   late final ZekraStore _store;
+  final _calendarService = GoogleCalendarService();
+  bool _isSyncing = false;
 
   @override
   void initState() {
@@ -39,6 +42,38 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => _EventFormPage(existing: event)),
     );
+  }
+
+  Future<void> _syncFromGoogle() async {
+    if (_isSyncing) return;
+    setState(() => _isSyncing = true);
+    try {
+      final events = await _calendarService.fetchUpcoming();
+      if (events.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No upcoming events found.')),
+          );
+        }
+        return;
+      }
+      for (final event in events) {
+        _store.upsertEvent(event);
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Synced ${events.length} events from Google Calendar.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sync failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSyncing = false);
+    }
   }
 
   Future<void> _deleteEvent(EventEntity event) async {
@@ -88,10 +123,30 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: FilledButton.icon(
-                onPressed: _addEvent,
-                icon: const Icon(Icons.event_outlined),
-                label: const Text('Add event'),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _addEvent,
+                      icon: const Icon(Icons.event_outlined),
+                      label: const Text('Add event'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _isSyncing ? null : _syncFromGoogle,
+                      icon: _isSyncing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.calendar_month_outlined),
+                      label: Text(_isSyncing ? 'Syncing…' : 'Sync Google'),
+                    ),
+                  ),
+                ],
               ),
             ),
             if (all.isEmpty)
@@ -297,24 +352,34 @@ class _EventFormPageState extends ConsumerState<_EventFormPage> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _isSaving = true);
 
-    final existing = widget.existing;
-    final uid = existing?.uid ?? 'evt_${_uuid.v4()}';
-    final now = DateTime.now().toIso8601String();
-    final event = EventEntity(
-      uid: uid,
-      title: _titleController.text.trim(),
-      description: _descriptionController.text.trim().isEmpty
-          ? null
-          : _descriptionController.text.trim(),
-      eventDate: _when.toIso8601String(),
-      eventType: _eventType,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    );
-    if (_personUid != null) {
-      final person = _store.getPersonByUid(_personUid!);
-      if (person != null) event.person.target = person;
+    // On edit, refetch the live row by uid so the obxId is current — a fresh
+    // EventEntity(obxId=0) with the same unique uid would throw
+    // UniqueViolationException.
+    final widgetExisting = widget.existing;
+    final EventEntity event;
+    final String now = DateTime.now().toIso8601String();
+    final descriptionText = _descriptionController.text.trim();
+    if (widgetExisting != null) {
+      final live = _store.getEventByUid(widgetExisting.uid) ?? widgetExisting;
+      live.title = _titleController.text.trim();
+      live.description = descriptionText.isEmpty ? null : descriptionText;
+      live.eventDate = _when.toIso8601String();
+      live.eventType = _eventType;
+      live.updatedAt = now;
+      event = live;
+    } else {
+      event = EventEntity(
+        uid: 'evt_${_uuid.v4()}',
+        title: _titleController.text.trim(),
+        description: descriptionText.isEmpty ? null : descriptionText,
+        eventDate: _when.toIso8601String(),
+        eventType: _eventType,
+        createdAt: now,
+        updatedAt: now,
+      );
     }
+    event.person.target =
+        _personUid == null ? null : _store.getPersonByUid(_personUid!);
 
     try {
       _store.putEvent(event);

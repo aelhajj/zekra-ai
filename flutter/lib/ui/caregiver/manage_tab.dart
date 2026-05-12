@@ -42,7 +42,17 @@ class IngestDone extends IngestState {
   final int photoCount;
   final int clusterCount;
   final int assignedCount;
-  IngestDone({required this.photoCount, required this.clusterCount, required this.assignedCount});
+
+  /// UIDs of the photos imported in this run. Drives the per-photo
+  /// "Add memory" affordance on the done screen.
+  final List<String> photoIds;
+
+  IngestDone({
+    required this.photoCount,
+    required this.clusterCount,
+    required this.assignedCount,
+    required this.photoIds,
+  });
 }
 
 class IngestError extends IngestState {
@@ -164,7 +174,7 @@ class _ManageTabState extends State<ManageTab> {
   @override
   void initState() {
     super.initState();
-    _store = ZekraStore(objectboxStore);
+    _store = zekraStore;
   }
 
   void _reset() {
@@ -429,6 +439,7 @@ class _ManageTabState extends State<ManageTab> {
             photoCount: result.photoCount,
             clusterCount: 0,
             assignedCount: 0,
+            photoIds: result.photoIds,
           );
         });
       } else {
@@ -483,6 +494,7 @@ class _ManageTabState extends State<ManageTab> {
           photoCount: review.result.photoCount,
           clusterCount: displayClusters.length,
           assignedCount: assignedCount,
+          photoIds: review.result.photoIds,
         );
         _labels.clear();
         _merges.clear();
@@ -533,11 +545,14 @@ class _ManageTabState extends State<ManageTab> {
           photoCount: final photos,
           clusterCount: final clusters,
           assignedCount: final assigned,
+          photoIds: final ids,
         ) =>
           _DoneView(
             photoCount: photos,
             clusterCount: clusters,
             assignedCount: assigned,
+            photoIds: ids,
+            store: _store,
             onReset: _reset,
             onViewPeople: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => _PeopleListPage(store: _store)),
@@ -1482,10 +1497,12 @@ class _LoadingView extends StatelessWidget {
   }
 }
 
-class _DoneView extends StatelessWidget {
+class _DoneView extends StatefulWidget {
   final int photoCount;
   final int clusterCount;
   final int assignedCount;
+  final List<String> photoIds;
+  final ZekraStore store;
   final VoidCallback onReset;
   final VoidCallback onViewPeople;
 
@@ -1493,53 +1510,200 @@ class _DoneView extends StatelessWidget {
     required this.photoCount,
     required this.clusterCount,
     required this.assignedCount,
+    required this.photoIds,
+    required this.store,
     required this.onReset,
     required this.onViewPeople,
   });
 
   @override
+  State<_DoneView> createState() => _DoneViewState();
+}
+
+class _DoneViewState extends State<_DoneView> {
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    return Center(
-      child: Padding(
-        padding: edgeInsets,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.check_circle, size: 80, color: colors.primary),
-            gapMedium,
-            Text('Ingest Complete', style: theme.textTheme.headlineMedium),
-            gapSmall,
-            Text(
-              '$photoCount photos processed\n'
-              '$clusterCount clusters found\n'
-              '$assignedCount people assigned',
-              style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
-              textAlign: TextAlign.center,
-            ),
-            gapLarge,
-            FilledButton.icon(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const MemoryFormPage()),
+    final photos = widget.photoIds
+        .map((uid) => widget.store.getPhotoByUid(uid))
+        .whereType<PhotoEntity>()
+        .toList();
+
+    return ListView(
+      padding: edgeInsets,
+      children: [
+        gapLarge,
+        Icon(Icons.check_circle, size: 64, color: colors.primary),
+        gapSmall,
+        Text(
+          'Ingest Complete',
+          style: theme.textTheme.headlineMedium,
+          textAlign: TextAlign.center,
+        ),
+        gapSmall,
+        Text(
+          '${widget.photoCount} photos processed\n'
+          '${widget.clusterCount} clusters found\n'
+          '${widget.assignedCount} people assigned',
+          style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
+          textAlign: TextAlign.center,
+        ),
+        gapLarge,
+        if (photos.isNotEmpty) ...[
+          Text(
+            'Attach a memory to each photo',
+            style: theme.textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Memories give Zekra something to share when the patient sees this '
+            'photo. You can skip and add later from the Memories tab.',
+            style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+          ),
+          gapMedium,
+          for (final photo in photos)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _PhotoMemoryRow(
+                photo: photo,
+                store: widget.store,
+                onChanged: () => setState(() {}),
               ),
-              icon: const Icon(Icons.favorite_outline),
-              label: const Text('Create a Memory'),
             ),
-            gapSmall,
-            OutlinedButton.icon(
-              onPressed: onReset,
-              icon: const Icon(Icons.add_photo_alternate),
-              label: const Text('Upload More Photos'),
-            ),
-            gapSmall,
-            OutlinedButton.icon(
-              onPressed: onViewPeople,
-              icon: const Icon(Icons.people),
-              label: const Text('View People'),
-            ),
-          ],
+          gapMedium,
+        ],
+        OutlinedButton.icon(
+          onPressed: widget.onReset,
+          icon: const Icon(Icons.add_photo_alternate),
+          label: const Text('Upload More Photos'),
+        ),
+        gapSmall,
+        OutlinedButton.icon(
+          onPressed: widget.onViewPeople,
+          icon: const Icon(Icons.people),
+          label: const Text('View People'),
+        ),
+        gapLarge,
+      ],
+    );
+  }
+}
+
+/// One row per just-uploaded photo on the ingest-done screen. Shows the
+/// photo thumbnail, who Zekra detected in it, and an "Add memory" button
+/// that opens [MemoryFormPage] with the photo + people prefilled. Flips to
+/// "Memory attached" once the caregiver saves so the same row isn't tapped
+/// twice.
+class _PhotoMemoryRow extends StatelessWidget {
+  final PhotoEntity photo;
+  final ZekraStore store;
+  final VoidCallback onChanged;
+
+  const _PhotoMemoryRow({
+    required this.photo,
+    required this.store,
+    required this.onChanged,
+  });
+
+  /// People detected in this photo by the just-finished ingest run. Used to
+  /// pre-tag the memory so the caregiver doesn't repick names they already
+  /// labeled clusters with. Skips faces still unassigned to a person.
+  List<PersonEntity> _peopleInPhoto() {
+    final seen = <String>{};
+    final out = <PersonEntity>[];
+    for (final face in photo.faces) {
+      final person = face.person.target;
+      if (person == null) continue;
+      if (seen.add(person.uid)) out.add(person);
+    }
+    return out;
+  }
+
+  Future<void> _openForm(BuildContext context) async {
+    final people = _peopleInPhoto();
+    final attachedMemory = store.memoriesForPhoto(photo.uid).firstOrNull;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => MemoryFormPage(
+          existing: attachedMemory,
+          prefilledPhoto: attachedMemory == null ? photo : null,
+          prefilledPersonUids:
+              attachedMemory == null ? people.map((p) => p.uid).toSet() : const {},
+        ),
+      ),
+    );
+    if (saved == true) onChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final people = _peopleInPhoto();
+    final attached = store.memoriesForPhoto(photo.uid).firstOrNull;
+
+    final peopleLine = people.isEmpty
+        ? 'No people tagged yet'
+        : people.map((p) => p.name).join(', ');
+
+    return Material(
+      color: colors.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _openForm(context),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.file(
+                  File(photo.filePath),
+                  width: 64,
+                  height: 64,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Container(
+                    width: 64,
+                    height: 64,
+                    color: colors.surfaceContainer,
+                    child: Icon(Icons.broken_image, color: colors.onSurfaceVariant),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      peopleLine,
+                      style: theme.textTheme.titleSmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      attached != null
+                          ? '“${attached.title}”'
+                          : 'Tap to add a memory',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: attached != null ? colors.primary : colors.onSurfaceVariant,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                attached != null ? Icons.check_circle : Icons.add_circle_outline,
+                color: attached != null ? colors.primary : colors.onSurfaceVariant,
+              ),
+            ],
+          ),
         ),
       ),
     );

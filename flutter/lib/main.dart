@@ -32,7 +32,7 @@ import 'services/llm_service.dart';
 import 'services/notification_service.dart';
 import 'ui/patient/dose_due_screen.dart';
 import 'ui/shared/theme.dart';
-import 'ui/shell/zekra_shell.dart';
+import 'ui/shell/splash_screen.dart';
 import 'vision/face_embedder.dart';
 
 // ─── Global singletons ─────────────────────────────────────────────────────
@@ -78,6 +78,7 @@ LlmService _buildLlmService() {
 }
 
 late final Store objectboxStore;
+late final ZekraStore zekraStore;
 final LlmService gemmaService = _buildLlmService();
 final faceEmbedder = FaceEmbedder();
 
@@ -130,10 +131,22 @@ Future<void> main() async {
   objectboxStore = await openStore(directory: storeDir);
   debugPrint('ObjectBox store opened at $storeDir');
 
+  // One ZekraStore wrapper for the whole process. ChatAgent, the Riverpod
+  // override, and any direct lookups all share this instance — so writes
+  // through any path register with the same ObjectBox observer registry.
+  // Multiple wrappers were technically equivalent (Store.box<T>() returns
+  // the same Box per type) but made the data flow harder to follow when
+  // debugging chat-write → UI-rebuild propagation.
+  zekraStore = ZekraStore(objectboxStore);
+
+  // One-shot backfill for sibling rows written before eager closure landed.
+  // Idempotent — newly-closed groups already on disk produce zero writes.
+  zekraStore.backfillSiblingClosure();
+
   // Process-wide ChatAgent. UI + harness share this instance so harness runs
   // exercise the production compact/timeout/validation path.
   chatAgent = ChatAgent(
-    store: ZekraStore(objectboxStore),
+    store: zekraStore,
     gemma: gemmaService,
   );
 
@@ -208,7 +221,7 @@ Future<void> main() async {
   runApp(
     ProviderScope(
       overrides: [
-        zekraStoreProvider.overrideWithValue(ZekraStore(objectboxStore)),
+        zekraStoreProvider.overrideWithValue(zekraStore),
       ],
       child: ZekraApp(coldTapPayload: coldTapPayload),
     ),
@@ -221,8 +234,7 @@ Future<void> main() async {
 /// just start a fresh session on first message and pay the cold cost there.
 Future<void> _warmUpGemma() async {
   try {
-    final store = ZekraStore(objectboxStore);
-    final profile = PatientProfileRepository(store).get();
+    final profile = PatientProfileRepository(zekraStore).get();
     final patientName = profile?.preferredName.isNotEmpty == true
         ? profile!.preferredName
         : (profile?.name ?? '');
@@ -260,7 +272,7 @@ class ZekraApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: mode == AppMode.caregiver ? adminTheme() : patientTheme(),
       navigatorKey: navigatorKey,
-      home: ZekraShell(coldTapPayload: coldTapPayload),
+      home: SplashScreen(coldTapPayload: coldTapPayload),
     );
   }
 }

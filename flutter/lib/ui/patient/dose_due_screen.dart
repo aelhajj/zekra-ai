@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
+import '../../services/notification_service.dart';
 
 /// Calm, single-button screen reached when the patient taps a med-reminder
 /// notification. Tapping Done marks the reminder complete and writes a
@@ -101,7 +102,9 @@ class DoseDueScreen extends ConsumerWidget {
                 child: SizedBox(
                   height: 72,
                   child: FilledButton(
-                    onPressed: () => _markDone(context, store, reminder),
+                    onPressed: () async {
+                      await _markDone(context, store, reminder);
+                    },
                     child: const Text('Done', style: TextStyle(fontSize: 28)),
                   ),
                 ),
@@ -114,13 +117,14 @@ class DoseDueScreen extends ConsumerWidget {
     );
   }
 
-  void _markDone(
+  Future<void> _markDone(
     BuildContext context,
     ZekraStore store,
     ReminderEntity reminder,
-  ) {
+  ) async {
     HapticFeedback.lightImpact();
-    store.markReminderDone(reminder.uid);
+    final scheduler = NotificationService.instance;
+    await store.markReminderDone(reminder.uid, scheduler: scheduler);
     final schedule = reminder.medSchedule.target;
     if (schedule != null) {
       // Stamp takenAt with the dose's scheduled time, not "now". A patient
@@ -128,15 +132,17 @@ class DoseDueScreen extends ConsumerWidget {
       // intended dose so adherence stats and the today-view dose-claim
       // window match the home-page confirm path (today_tab._confirmTaken).
       final scheduled = DateTime.tryParse(reminder.triggerAt ?? '');
-      store.putMedLog(
+      await store.putMedLog(
         MedLogEntity(
           uid: const Uuid().v4(),
           takenAt: (scheduled ?? DateTime.now()).toIso8601String(),
           confirmedBy: 'patient',
         ),
         schedule: schedule,
+        scheduler: scheduler,
       );
     }
+    if (!context.mounted) return;
     Navigator.of(context).popUntil((r) => r.isFirst);
   }
 }

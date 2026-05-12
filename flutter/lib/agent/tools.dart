@@ -21,6 +21,10 @@ library;
 import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
+import '../models/entities.dart';
+import '../objectbox.g.dart';
+import '../services/notification_service.dart';
+import 'tool_attachments.dart';
 import 'tool_state.dart';
 import 'tools/medications.dart' as med;
 import 'tools/notes.dart' as note;
@@ -28,6 +32,7 @@ import 'tools/orientation.dart' as orient;
 import 'tools/people.dart' as ppl;
 import 'tools/reminders.dart' as rem;
 
+export 'tool_attachments.dart';
 export 'tool_state.dart';
 export 'tools/orientation.dart' show
     getHelpStep,
@@ -70,8 +75,9 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
             "for 'I called Sarah / drank water / went on my walk'. "
             "DO NOT CALL for greetings, small talk, or one-off acknowledgements."
         // ── runtime (lean) ──
-        : "Save a stated fact for later recall. `kind` picks "
-            "object|routine|preference|fact.",
+        : "Save a DECLARATIVE statement the patient just made (\"I left my "
+            "keys on the counter\"). NEVER for questions — \"where are my "
+            "keys\" → use `lookup`. `kind` picks object|routine|preference|fact.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -110,7 +116,9 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
         ? 'Search stored observations for a topic. Use when the patient asks '
             'where something is, what they usually do, or any question about '
             'their daily life and habits.'
-        : 'Search saved notes by topic. Returns content + kind + freshness.',
+        : "Look up a saved note by topic. Use for QUESTIONS — \"where "
+            "are my keys\", \"what's my morning routine\". Never `make_note` "
+            "for questions.",
     parameters: {
       'type': 'object',
       'properties': {
@@ -205,11 +213,23 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
   Tool(
     name: 'where_am_i',
     description: verbose
-        ? "Resolve the patient's current location. Call when patient asks "
-            "'where am I', 'where are we', or 'is this home'. Don't call for "
-            "object location ('where are my keys') — use lookup. Returns "
-            "STEP=at_known_place|unknown."
-        : "Resolve current location. STEP=at_known_place|unknown.",
+        ? "Resolve the patient's current location and check whether they have "
+            "a scheduled event nearby in time. Call when patient asks "
+            "'where am I', 'where are we', 'is this home', or is disoriented "
+            "about their location. Don't call for object location ('where are "
+            "my keys') — use lookup. "
+            "Returns STEP=at_known_place|unknown|unknown_can_walk_home. "
+            "When STEP=at_known_place, the result may include `event:` and "
+            "`event_details:` if a calendar event falls within ±1h of Now — "
+            "use these to explain why the patient is there: 'You're at the "
+            "clinic for your 2pm appointment.' "
+            "STEP=unknown_can_walk_home means we don't know the place name "
+            "but the patient is within walking distance of home — offer a "
+            "warm \"home is just <distance> away, would you like a map?\" "
+            "and the UI surfaces the map button."
+        : "Resolve current location; includes nearby calendar event if any. "
+            "STEP=at_known_place (+ event/event_details when scheduled) | "
+            "unknown | unknown_can_walk_home.",
     parameters: {'type': 'object', 'properties': {}},
   ),
   Tool(
@@ -229,13 +249,35 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
   Tool(
     name: 'get_help',
     description: verbose
-        ? "Surface caregiver contact and emotional support when the patient "
-            "expresses distress, fear, disorientation, or explicitly asks for "
-            "help. Skip for vague or calm uncertainty — reply in prose. "
-            "Returns STEP=presence|reflect|caregiver|map_home."
-        : "Distress, fear, or explicit request for help. "
-            "STEP=presence|reflect|caregiver|map_home.",
-    parameters: {'type': 'object', 'properties': {}},
+        ? "Surface presence, reflection, or caregiver contact when the "
+            "patient expresses distress, fear, or asks for help. Skip for "
+            "vague or calm uncertainty — reply in prose. For "
+            "orientation/lost-ness use `where_am_i` (it surfaces a map-home "
+            "button when the patient is near home). "
+            "Pass `step` to drive the action directly when intent is "
+            "clear: `caregiver` for explicit \"call my caregiver\" / \"I "
+            "need my daughter now\", `presence` for raw distress where the "
+            "right first move is just being there, `reflect` to mirror "
+            "feeling after a `presence` reply. Omit `step` to let the "
+            "dispatcher ramp presence → reflect → caregiver across calls. "
+            "Returns STEP=presence|reflect|caregiver."
+        : "Distress / fear / explicit help ask. "
+            "Pass `step:caregiver` for explicit caregiver ask, "
+            "`step:presence` for raw distress, or omit to auto-ramp. "
+            "STEP=presence|reflect|caregiver. For lost / home-finding use "
+            "`where_am_i`, not this.",
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'step': {
+          'type': 'string',
+          'enum': ['presence', 'reflect', 'caregiver'],
+          'description': verbose
+              ? "Which step to drive directly. Omit to auto-ramp."
+              : "presence | reflect | caregiver (optional).",
+        },
+      },
+    },
   ),
   Tool(
     name: 'mark_reminder_done',
@@ -243,27 +285,38 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
         ? "Mark a reminder as completed. Past tense only — patient confirmed "
             "they ALREADY did the thing. "
             "CALL: \"I called my daughter\", \"I drank my water\", \"already "
-            "did that\", \"I went on my walk\". "
+            "did the walk\", \"I went on my walk\". "
             "DO NOT CALL for future intent: \"I'll call her\", \"I'll do it "
             "later\", \"in a bit\", \"after this\". For those, reply in prose "
             "only — no tool. "
-            "Optional title scopes the mark to one reminder; without it, every "
-            "overdue reminder today is marked done. "
-            "Returns STEP=marked|nothing_due|unknown_reminder."
-        : "Mark a reminder completed (past tense). Optional `title` scopes "
-            "to one reminder. STEP=marked|nothing_due|unknown_reminder.",
+            "DO NOT CALL on vague affirmations without a specific reminder in "
+            "mind (\"yeah\", \"okay\", \"did that\"): you'd be guessing which "
+            "reminder. Ask which one. "
+            "Title is required and scopes the mark to one reminder. "
+            "Returns STEP=marked|no_pending|unknown_reminder|needs_title. "
+            "STEP=unknown_reminder includes a `pending:` list of titles — "
+            "retry with the closest match, or ask the patient if none fits. "
+            "STEP=no_pending means nothing was on the docket; give a warm "
+            "ack without mentioning the empty roster."
+        : "Mark a reminder completed (past tense). `title` is required — "
+            "substring of the reminder title. "
+            "STEP=marked|no_pending|unknown_reminder (+pending list)|"
+            "needs_title.",
     parameters: {
       'type': 'object',
       'properties': {
         'title': {
           'type': 'string',
           'description': verbose
-              ? "Substring of the reminder's title, if the patient mentioned "
-                  "a specific one (e.g. 'water', 'daughter', 'walk'). Omit when "
-                  "the patient says 'it' or 'that' generically."
-              : "Substring of the reminder title, optional.",
+              ? "Substring of the reminder's title. Required: pull it from "
+                  "what the patient just said (e.g. 'water' from \"drank my "
+                  "water\", 'walk' from \"did my walk\"). If the patient said "
+                  "\"yeah\" or \"did that\" with no specific reminder named, "
+                  "do NOT call this tool — ask them which reminder."
+              : "Substring of the reminder title. Required.",
         },
       },
+      'required': ['title'],
     },
   ),
   Tool(
@@ -306,6 +359,27 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
       'required': ['title', 'trigger_at'],
     },
   ),
+  Tool(
+    name: 'functionalities',
+    // Side-effect tool: the dispatcher shows a capabilities widget to the
+    // patient and returns a 3-token stub (`STEP=shown`). The full bulleted
+    // capability text never enters the model's KV cache. After the call the
+    // model produces a brief one-line nudge ("anything sound useful, X?")
+    // — it doesn't relay the content because the patient already saw it.
+    description: verbose
+        ? "Show Zekra's capability list to the patient as a UI panel. Call "
+            "when patient asks 'what can you do', 'how can you help me', "
+            "'what are you for', or after the patient says 'yes' to the "
+            "'want to know what I can help with?' offer. Returns STEP=shown — "
+            "do NOT try to repeat the capability list in your reply; the "
+            "patient already sees it. Just give a brief friendly nudge."
+        : "Show capability list to patient. STEP=shown. "
+            "Do NOT relay the content — give a brief nudge.",
+    parameters: {
+      'type': 'object',
+      'properties': {},
+    },
+  ),
 ];
 
 /// Dispatch a function-call from the model to the matching tool implementation.
@@ -320,10 +394,14 @@ Future<String> dispatchTool(
   HelpProtocolState? helpState,
   OverdueAlertRegistry? overdueAlerts,
   String? caregiverPhone,
+  String? caregiverName,
   double? distanceFromHomeKm,
   String? currentLocation,
   DateTime? now,
   Future<IdentificationOutcome> Function()? identifyFromCamera,
+  void Function()? showCapabilities,
+  ToolAttachmentSink? attachments,
+  NotificationScheduler? scheduler,
 }) async {
   // A null registry from a one-shot dispatch (tests, the macOS harness) gets
   // a fresh per-call ledger so the cooldown tag is well-defined; ChatAgent
@@ -342,17 +420,38 @@ Future<String> dispatchTool(
     case 'lookup':
       return note.lookup(store, _str(args, 'topic'));
     case 'tell_me_about':
-      return ppl.tellMeAbout(store, _str(args, 'query'));
+      return ppl.tellMeAbout(
+        store,
+        _str(args, 'query'),
+        attachments: attachments,
+      );
     case 'check_meds':
       return med.checkMeds(store, alerts, stamp);
     case 'log_dose_taken':
-      return med.logDoseTaken(store, _str(args, 'medication'), alerts, stamp);
+      return med.logDoseTaken(
+        store,
+        _str(args, 'medication'),
+        alerts,
+        stamp,
+        scheduler: scheduler,
+      );
     case 'mark_reminder_done':
-      return rem.markReminderDone(store, _str(args, 'title'), stamp);
+      return rem.markReminderDone(
+        store,
+        _str(args, 'title'),
+        stamp,
+        scheduler: scheduler,
+      );
     case 'today_summary':
       return med.todaySummary(store, alerts, stamp);
     case 'where_am_i':
-      return orient.whereAmIStep(currentLocation);
+      return orient.whereAmIStep(
+        currentLocation,
+        distanceFromHomeKm: distanceFromHomeKm,
+        homeAddress: _homeAddressFromStore(store),
+        nearbyEvents: _eventsNear(store, stamp),
+        attachments: attachments,
+      );
     case 'whos_with_me':
       final outcome = identifyFromCamera == null
           ? const IdentificationOutcome.unavailable()
@@ -362,7 +461,9 @@ Future<String> dispatchTool(
       return orient.getHelpStep(
         helpState ?? HelpProtocolState(),
         caregiverPhone,
-        distanceFromHomeKm,
+        requestedStep: _str(args, 'step').toLowerCase(),
+        caregiverName: caregiverName,
+        attachments: attachments,
       );
     case 'create_reminder':
       return rem.createReminder(
@@ -372,9 +473,46 @@ Future<String> dispatchTool(
         stamp,
         confirm: _bool(args, 'confirm'),
       );
+    case 'functionalities':
+      // Side-effect tool: render the capabilities widget for the patient,
+      // return a tiny stub so the model's KV cache stays clean. The actual
+      // capability text lives in the UI widget, never tokenized.
+      showCapabilities?.call();
+      return 'STEP=shown';
     default:
       return "Unknown tool '$name'. Reply to the patient without it.";
   }
+}
+
+/// Pulled from the singleton [PatientProfileEntity]. Cheap (one keyless box
+/// fetch); cached only across a single tool dispatch — re-read per call so a
+/// caregiver edit lands without any restart-the-chat dance.
+String? _homeAddressFromStore(ZekraStore store) {
+  final profile = store.patientProfileBox.getAll().firstOrNull;
+  final address = profile?.homeAddress;
+  return (address == null || address.trim().isEmpty) ? null : address.trim();
+}
+
+/// Events within ±1h of [stamp], sorted nearest-first. Passed to
+/// `whereAmIStep` so the model can explain why the patient is at a location.
+List<EventEntity> _eventsNear(ZekraStore store, DateTime stamp) {
+  final window = const Duration(hours: 1);
+  final lo = stamp.subtract(window).toIso8601String();
+  final hi = stamp.add(window).toIso8601String();
+  return store.eventBox
+      .query(EventEntity_.eventDate.greaterOrEqual(lo) &
+          EventEntity_.eventDate.lessOrEqual(hi))
+      .build()
+      .find()
+    ..sort((a, b) {
+      final da = (DateTime.tryParse(a.eventDate) ?? stamp)
+          .difference(stamp)
+          .abs();
+      final db = (DateTime.tryParse(b.eventDate) ?? stamp)
+          .difference(stamp)
+          .abs();
+      return da.compareTo(db);
+    });
 }
 
 String _str(Map<String, dynamic> args, String key) =>

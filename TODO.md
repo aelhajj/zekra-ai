@@ -126,6 +126,7 @@
 ### Wrap-up
 - [ ] Test the LoRA + agent updates end-to-end, document results and limitations
 - [ ] Investigate why Gemma 4 E2B skips the `note` tool on declarative observations ("I put my keys on the counter") — diagnose via Genkit OpenTelemetry traces. Should be addressed by Adapter 1 fine-tune signal once trained
+- [ ] **Conditional after SFT eval**: if fine-tuned model still hallucinates "I've made a note / set a reminder / logged the dose" without dispatching the matching `<|tool_call>` envelope, build a runtime claimed-action validator in `flutter/lib/agent/` that scans the assistant reply for action verbs and cross-checks against the tools dispatched in the same turn (mismatch → strip the false claim or re-prompt once with the failure surfaced). Designed but not built — fine-tune may make it unnecessary.
 
 ## Phase 5: Patient/Caregiver dual-mode shell
 > Single Flutter app, two modes on one device. See [decisions.md 2026-04-26](docs/decisions.md#2026-04-26-patientcaregiver-dual-mode-in-a-single-flutter-app). All Phase 6 / 7 screens live inside this shell.
@@ -148,6 +149,8 @@
 - [x] "Who's with me?" flow — tile now opens [`IdentifyTab`](flutter/lib/ui/patient/identify_tab.dart) directly (camera → ArcFace → narrative card with relation + memories), no longer routes through chat. Copy reframed per "never quiz, just tell" ("Let's see who's with you" not "Who is this?")
 - [x] Dementia-friendly design pass — fixed contrast violations on empty-state copy (outlineVariant → onSurfaceVariant), added Semantics container + button labels on `DoseDueScreen`, replaced hardcoded fontSize with theme styles. Theme already enforces 48px+ targets, sans-serif, no carousels, no auto-play
 - [x] Seed demo family — `seedDemoFamily` in [demo_seed.dart](flutter/lib/data/demo_seed.dart) writes 5 people + 5 atomic relationship edges + 3 memories + 2 today events + 1 med schedule + 2 reminders, then embeds reference photos via [seed_photos.dart](flutter/lib/data/seed_photos.dart) for each person whose `flutter/assets/seed_family/{omar,sarah,mike,layla,dr_khoury}/` folder is populated. Photos are gitignored, bundled per-build as Flutter assets, copied to app docs dir on first seed, then run through ArcFace + linked as `PhotoEntity` + `FaceDetectionEntity`. Idempotency-guarded (refuses if any non-SELF Person exists). Surfaced as "Load sample family" tile in [patient_profile_screen.dart](flutter/lib/ui/caregiver/patient_profile_screen.dart) with a progress dialog, only visible when family is empty
+- [x] Brand identity — Zekra purple theme (`#43135A`) replaces placeholder green across patient mode; `flutter_svg` added; splash screen ([splash_screen.dart](flutter/lib/ui/shell/splash_screen.dart)) shows `main_logo.svg` centred on primary colour for 2s then fades to `ZekraShell`; `small_logo.svg` rendered top-right of patient header. Adobe Illustrator CSS class fills (`class="st0"`) inlined to `fill="#..."` attributes so `flutter_svg` renders colours correctly
+- [x] Event card detail dialog — tap any event card on the patient home to open an `AlertDialog` showing all fields: time, with whom, relation, location, description, event type. Chevron hint added to the card. Uses `_DetailRow` (icon + small label above value) at the patient theme's large font sizes ([today_tab.dart](flutter/lib/ui/patient/today_tab.dart))
 
 ## Phase 7: Caregiver UI (in `CaregiverShell`)
 > All CRUD via `flutter/lib/data/zekra_store.dart` → ObjectBox. Naming: [docs/domain-model.md](docs/domain-model.md).
@@ -175,6 +178,8 @@
 - [x] Sync hook — `PatientProfileRepository.save` upserts the SELF Person in the same `runInTransaction` as the profile write; reused by both onboarding and the caregiver-mode profile editor
 - [x] Constrain `RelationshipEntity.relationType` to a closed set ([flutter/lib/models/relation_types.dart](flutter/lib/models/relation_types.dart)): `parent | spouse | sibling | doctor | friend | neighbor | caregiver`, exposed as `RelationType.kinship` / `RelationType.symmetric` / `RelationType.nonKin` / `RelationType.all`
 - [x] `writeRelationship(from, to, type)` helper — transactional, validates type, dedups identical edges, writes the inverse row for symmetric types (spouse / sibling), debug-asserts the MVP "≤1 spouse per person" invariant. `deleteRelationship` removes the inverse for symmetric types in the same transaction
+- [x] **Sibling closure on write** — `writeRelationship` for `sibling` now eagerly unions {a, b} with their existing sibling groups and writes every missing pairwise row, so "brother of my sister" is also "my brother" without needing a transitive query. `backfillSiblingClosure()` (idempotent, runs once at app start in [main.dart](flutter/lib/main.dart)) heals legacy data. People graph: `isInKinTree` accepts sibling endpoints; `_buildGraph` derives implicit `parent(P, Y)` for every sibling Y of any known child of P so siblings hang from the same node. `levelSeparation` bumped to 120 to stop adjacent generations visually colliding
+- [x] **Reactive snapshot for the People screen** — new `relationGraphSnapshotProvider` ([flutter/lib/data/zekra_providers.dart](flutter/lib/data/zekra_providers.dart)) merges Person + Relationship box watchers and re-emits a fresh `RelationGraphSnapshot` on any write. `PeopleGraphScreen` and `_PersonSheet` now consume it via `ref.watch`, so add/edit/delete refresh the tree immediately — replaces the post-pop `setState({})` hack that required tapping a card to repaint
 - [x] Drop `PersonEntity.relationship` from the schema (folded into the same change as the `isSelf` add)
 - [x] Add `graphview` to [pubspec.yaml](flutter/pubspec.yaml) — already present from prototype work
 - [x] [flutter/lib/vision/relations.dart](flutter/lib/vision/relations.dart) — pure-Dart traversal: `describeRelationToSelf` covers spouse / parent / child / sibling / grandparent / grandchild / parent-in-law / child-in-law / sibling-in-law / aunt-uncle / niece-nephew + non-kin tags via BFS depth 2 from SELF. Plus `composeNarrativeRelation` for the Phase 6 "your son-in-law" prefix
@@ -206,6 +211,7 @@
 - [ ] Publish a minimal privacy policy URL (required even in test mode) — covers scope used (`calendar.readonly`), retention, deletion path
 
 ### Caregiver shell — connect & manage
+- [x] Add `google_sign_in ^6.2.0` to [pubspec.yaml](flutter/pubspec.yaml)
 - [ ] "Connect Google Calendar" action in `CaregiverShell` settings — uses `google_sign_in` with `calendar.readonly` scope
 - [ ] Calendar picker — list user's calendars via `googleapis` package; caregiver ticks which to sync (default: primary only)
 - [ ] Persist refresh token in `flutter_secure_storage` (NOT ObjectBox — token is a secret)
