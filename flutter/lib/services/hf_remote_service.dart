@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 import 'package:http/http.dart' as http;
 
+import '../agent/chat_flow.dart' show parseGemma4ToolCalls;
 import 'llm_service.dart';
 
 /// Cloud LLM via Hugging Face Inference Providers (OpenAI-compatible).
@@ -100,16 +101,47 @@ class HfRemoteService implements LlmService {
     Map<String, dynamic> result,
   ) async {
     final content = _flattenResult(result);
+    debugPrint(
+      'HfRemoteService: tool $toolName result="${content.length > 200 ? "${content.substring(0, 200)}…" : content}"',
+    );
     final idx = _pendingTools.indexWhere((p) => p.name == toolName);
-    final id = idx >= 0
-        ? _pendingTools.removeAt(idx).id
-        : 'call_anon_${_messages.length}';
-    _messages.add({
-      'role': 'tool',
-      'tool_call_id': id,
-      'name': toolName,
-      'content': content,
-    });
+    final pending = idx >= 0 ? _pendingTools.removeAt(idx) : null;
+    final id = pending?.id ?? 'call_anon_${_messages.length}';
+
+    // Two protocols depending on how the assistant turn was framed:
+    //
+    // (1) Real OpenAI `tool_calls` from the provider (novita, auto when it
+    //     routes there) — feed back as `role: tool`. This is what HF docs
+    //     describe, and what providers that post-process Gemma 4's wire
+    //     format actually accept.
+    //
+    // (2) Fallback envelope parsed locally because the provider streamed
+    //     `<|tool_call>...<tool_call|>` as plain text (featherless-ai
+    //     verified 2026-05-13) — `role: tool` triggers HF/featherless 503
+    //     because there's no matching structured `tool_calls` array in the
+    //     prior assistant turn. Instead, append the tool result inline to
+    //     that assistant turn using Gemma's own `<|tool_response>` token
+    //     format. featherless echoes it back as continuation context the
+    //     model can read, and the next API call returns a normal assistant
+    //     reply that quotes the tool data.
+    final isFallback = pending?.isFallback ?? false;
+    if (isFallback && _messages.isNotEmpty) {
+      final last = _messages.last;
+      if (last['role'] == 'assistant') {
+        final existing = (last['content'] as String?) ?? '';
+        // Re-frame the assistant turn as plain-content (drop the synthetic
+        // tool_calls array we attached for symmetry) and inline the result.
+        last.remove('tool_calls');
+        last['content'] = '$existing\n<|tool_response>$toolName: $content<tool_response|>';
+      }
+    } else {
+      _messages.add({
+        'role': 'tool',
+        'tool_call_id': id,
+        'name': toolName,
+        'content': content,
+      });
+    }
     // Wait for the rest of a parallel batch before asking for the next
     // assistant turn — HF/OpenAI rejects if some tool messages are missing.
     if (_pendingTools.isNotEmpty) return const TextResponse('');
@@ -135,6 +167,47 @@ class HfRemoteService implements LlmService {
     }
     _pendingTools.clear();
     debugPrint('HfRemoteService: compacted (${replayHistory.length} replayed)');
+  }
+
+  @override
+  Future<ModelResponse> sendPrecalledTool({
+    required String userText,
+    required String toolName,
+    required Map<String, dynamic> toolArgs,
+    required String toolResult,
+  }) async {
+    final resultText = _flattenResult({'result': toolResult});
+    debugPrint(
+      'HfRemoteService: precalled tool $toolName result="${resultText.length > 200 ? "${resultText.substring(0, 200)}…" : resultText}"',
+    );
+    // Push a synthetic user turn — the patient effectively "asked", even if
+    // the UI affordance was a button. Without it the LLM has no anchor for
+    // what to reply to.
+    _messages.add({'role': 'user', 'content': userText});
+    // Synthesize a single assistant turn that already contains both the
+    // Gemma 4 tool-call envelope AND the tool-response envelope inline,
+    // matching the featherless fallback protocol. The next API call sees
+    // a coherent "we already called the tool, here's the result, now
+    // produce prose" history and replies with the warm/personalized
+    // sentence — no decide-and-call round trip.
+    final argBody = toolArgs.entries
+        .map((e) => '${e.key}:${_gemma4Quote(e.value)}')
+        .join(',');
+    _messages.add({
+      'role': 'assistant',
+      'content': '<|tool_call>call:$toolName{$argBody}<tool_call|>\n'
+          '<|tool_response>$toolName: $resultText<tool_response|>',
+    });
+    return _callApi();
+  }
+
+  /// Format a value for Gemma 4's tool-call envelope. Strings get the
+  /// `<|"|>...<|"|>` quoting; primitives are left bare. Mirrors what the
+  /// model itself emits, so the synthetic call shape is indistinguishable
+  /// from a real one.
+  String _gemma4Quote(dynamic value) {
+    if (value is bool || value is num) return value.toString();
+    return '<|"|>${value.toString()}<|"|>';
   }
 
   @override
@@ -164,18 +237,34 @@ class HfRemoteService implements LlmService {
       body['tool_choice'] = 'auto';
     }
 
-    final response = await http
-        .post(
-          Uri.parse(endpoint),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode(body),
-        )
-        .timeout(requestTimeout);
+    // featherless-ai occasionally returns a transient 503 (HTML error page,
+    // not a real API failure) on otherwise-valid requests, especially on
+    // tool-result followups. One retry after a short backoff usually clears
+    // it. 5xx is the only retryable class; 4xx means the body is wrong and
+    // retrying won't help.
+    http.Response? response;
+    final encodedBody = jsonEncode(body);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      response = await http
+          .post(
+            Uri.parse(endpoint),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+            body: encodedBody,
+          )
+          .timeout(requestTimeout);
+      if (response.statusCode == 200) break;
+      if (response.statusCode < 500 || attempt == 1) break;
+      debugPrint(
+        'HfRemoteService: ${response.statusCode} on attempt ${attempt + 1}, '
+        'retrying after 500ms',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
 
-    if (response.statusCode != 200) {
+    if (response!.statusCode != 200) {
       throw Exception(
         'HF Inference ${response.statusCode}: ${response.body}',
       );
@@ -191,8 +280,30 @@ class HfRemoteService implements LlmService {
     final toolCalls = msg['tool_calls'] as List<dynamic>?;
     final content = (msg['content'] as String?) ?? '';
 
-    // Append the assistant turn verbatim — including tool_calls, since the
-    // next user turn (with role:tool replies) needs those ids to match.
+    // Some providers (featherless-ai verified 2026-05-13) don't post-process
+    // Gemma 4's native `<|tool_call>...<tool_call|>` envelope into OpenAI
+    // tool_calls — they return it as raw text. When the structured array is
+    // empty but the envelope appears in the content, parse it locally with
+    // the same regex `chat_flow` uses on the on-device path.
+    final fallbackCalls = (toolCalls == null || toolCalls.isEmpty) &&
+            content.contains('<|tool_call>')
+        ? parseGemma4ToolCalls(content)
+        : const <FunctionCallResponse>[];
+    debugPrint(
+      'HfRemoteService: response tool_calls='
+      '${(toolCalls ?? const []).map((c) => (c['function'] as Map)['name']).toList()} '
+      'fallback=${fallbackCalls.map((c) => c.name).toList()} '
+      'content="${content.length > 120 ? "${content.substring(0, 120)}…" : content}"',
+    );
+
+    // Append the assistant turn.
+    //   - Structured tool_calls (novita/auto) → include the array so the next
+    //     `role: tool` followup can match by id.
+    //   - Fallback envelope (featherless) → keep the raw `<|tool_call>...`
+    //     in content; `sendToolResponse` will inline the `<|tool_response>`
+    //     against this same message. Don't attach a synthesized tool_calls
+    //     array — featherless 503s on `role: tool` followups even when the
+    //     prior assistant turn has matching ids (verified 2026-05-13).
     final assistantMsg = <String, dynamic>{
       'role': 'assistant',
       'content': content,
@@ -216,6 +327,20 @@ class HfRemoteService implements LlmService {
       }
       if (calls.length == 1) return calls.first;
       return ParallelFunctionCallResponse(calls: calls);
+    }
+
+    if (fallbackCalls.isNotEmpty) {
+      for (var i = 0; i < fallbackCalls.length; i++) {
+        _pendingTools.add(
+          _PendingToolCall(
+            'call_fb_${_messages.length}_$i',
+            fallbackCalls[i].name,
+            isFallback: true,
+          ),
+        );
+      }
+      if (fallbackCalls.length == 1) return fallbackCalls.first;
+      return ParallelFunctionCallResponse(calls: fallbackCalls);
     }
 
     return TextResponse(content);
@@ -260,8 +385,13 @@ class HfRemoteService implements LlmService {
 }
 
 class _PendingToolCall {
-  _PendingToolCall(this.id, this.name);
+  _PendingToolCall(this.id, this.name, {this.isFallback = false});
 
   final String id;
   final String name;
+  // True when the call came from the local `<|tool_call>` envelope parser
+  // because the provider didn't return structured `tool_calls`. The result
+  // followup has to use Gemma's `<|tool_response>` inline format instead of
+  // `role: tool`, see `sendToolResponse`.
+  final bool isFallback;
 }

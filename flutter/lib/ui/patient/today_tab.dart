@@ -136,6 +136,11 @@ class _TodayTabState extends ConsumerState<TodayTab> {
   late final PatientProfileRepository _profileRepo;
   late final LocationService _locationService;
   late Future<String> _locationFuture;
+  // Distance from home in km, refreshed alongside `_locationFuture`.
+  // Drives the soft fallback label on `_LocationCard` when the GPS hit
+  // isn't a named POI — "Somewhere close to home" vs "A bit far from
+  // home" rather than a raw street address.
+  late Future<double?> _distanceFromHomeFuture;
 
   @override
   void initState() {
@@ -144,11 +149,13 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     _profileRepo = PatientProfileRepository(_store);
     _locationService = LocationService(_store);
     _locationFuture = _locationService.inferLocation();
+    _distanceFromHomeFuture = _locationService.distanceFromHomeKm();
   }
 
   void _refresh() {
     setState(() {
       _locationFuture = _locationService.inferLocation();
+      _distanceFromHomeFuture = _locationService.distanceFromHomeKm();
     });
   }
 
@@ -204,6 +211,11 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     final activeMeds =
         ref.watch(activeMedSchedulesProvider).value ?? const [];
     final allEvents = ref.watch(allEventsProvider).value ?? const [];
+    // Watch the log box so a new MedLog (e.g. from agent `log_dose_taken`)
+    // forces this tab to rebuild — the per-schedule `_store.logsForSchedule`
+    // below is a one-shot read, so without this watch the dose card stays
+    // on "Upcoming" until the next manual refresh or app restart.
+    ref.watch(allMedLogsProvider);
 
     final reminders = _filterTodayReminders(pendingReminders);
     final events = _filterTodayEvents(allEvents);
@@ -234,20 +246,16 @@ class _TodayTabState extends ConsumerState<TodayTab> {
         child: ListView(
           padding: edgeInsets,
           children: [
-            gapMedium,
-            Text('Your Day', style: theme.textTheme.headlineLarge),
+            // Date is already shown in the patient shell header — no need
+            // to repeat it here. "Your Day" stays as the section title.
+            Text('Your Day', style: theme.textTheme.headlineMedium),
             gapSmall,
-            Text(
-              _formattedDate(),
-              style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
-            ),
-            gapMedium,
-
             _LocationCard(
               locationFuture: _locationFuture,
+              distanceFuture: _distanceFromHomeFuture,
               homeAddress: _profileRepo.get()?.homeAddress ?? '',
             ),
-            gapLarge,
+            gapMedium,
 
             if (isEmpty) ...[
               const SizedBox(height: 48),
@@ -308,15 +316,6 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     );
   }
 
-  String _formattedDate() {
-    final now = DateTime.now();
-    const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-    const months = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December',
-    ];
-    return '${weekdays[now.weekday - 1]}, ${months[now.month - 1]} ${now.day}';
-  }
 }
 
 class _SectionHeader extends StatelessWidget {
@@ -770,20 +769,28 @@ class _DetailRow extends StatelessWidget {
 
 class _LocationCard extends StatelessWidget {
   final Future<String> locationFuture;
+  final Future<double?> distanceFuture;
   final String homeAddress;
 
   const _LocationCard({
     required this.locationFuture,
+    required this.distanceFuture,
     required this.homeAddress,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
 
+    // Soft lavender card with deep purple text — friendlier than the
+    // saturated primaryContainer; reads as a comforting note rather than an
+    // alert, and stays in the brand purple/blue palette.
+    const cardColor = Color(0xFFEDE4F8);
+    const textColor = Color(0xFF43135A);
+    const accentColor = Color(0xFF6B4E8C);
     return Card(
-      color: colors.primaryContainer,
+      color: cardColor,
+      elevation: 0,
       child: InkWell(
         onTap: () => _openDirectionsHome(homeAddress),
         borderRadius: BorderRadius.circular(16),
@@ -791,36 +798,40 @@ class _LocationCard extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(Icons.place, size: 32, color: colors.onPrimaryContainer),
+              const Icon(Icons.place, size: 32, color: accentColor),
               const SizedBox(width: 16),
               Expanded(
                 child: FutureBuilder<String>(
                   future: locationFuture,
-                  builder: (context, snapshot) {
-                    final label = _labelFor(snapshot);
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'You are at',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onPrimaryContainer.withValues(alpha: 0.8),
+                  builder: (context, locationSnapshot) => FutureBuilder<double?>(
+                    future: distanceFuture,
+                    builder: (context, distanceSnapshot) {
+                      final (leadIn, label) =
+                          _labelFor(locationSnapshot, distanceSnapshot.data);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            leadIn,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: textColor.withValues(alpha: 0.7),
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          label,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            color: colors.onPrimaryContainer,
-                            fontWeight: FontWeight.w600,
+                          const SizedBox(height: 2),
+                          Text(
+                            label,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              color: textColor,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                      ],
-                    );
-                  },
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
-              Icon(Icons.directions, size: 28, color: colors.onPrimaryContainer),
+              const Icon(Icons.directions, size: 28, color: accentColor),
             ],
           ),
         ),
@@ -828,11 +839,39 @@ class _LocationCard extends StatelessWidget {
     );
   }
 
-  static String _labelFor(AsyncSnapshot<String> snapshot) {
-    if (snapshot.connectionState != ConnectionState.done) return 'Locating…';
+  /// Returns `(leadIn, label)` — the small grey label above and the big
+  /// reassuring title below. We deliberately avoid raw street addresses
+  /// like "1630 Avenue Lincoln" on the patient home: those land as
+  /// arbitrary numbers to someone who's already disoriented. A named POI
+  /// (café, park, hospital) is meaningful; everything else reads better
+  /// as "Somewhere new, close to home" with distance context softening
+  /// the unknown-place feeling.
+  static (String, String) _labelFor(
+    AsyncSnapshot<String> snapshot,
+    double? distanceKm,
+  ) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return ('Right now', 'Locating…');
+    }
     final value = snapshot.data ?? 'unknown';
-    if (value.isEmpty || value == 'unknown') return 'a place I don\'t know yet';
-    return value;
+    final isKnown = value.isNotEmpty && value != 'unknown';
+    if (isKnown) {
+      return ('You are at', value);
+    }
+    // Unknown place: phrase it softly with distance context if we have it.
+    if (distanceKm != null) {
+      if (distanceKm < 0.5) {
+        return ('Right now', 'Somewhere near home');
+      }
+      if (distanceKm < 3) {
+        return ('Right now', 'Somewhere close to home');
+      }
+      if (distanceKm < 15) {
+        return ('Right now', 'A short way from home');
+      }
+      return ('Right now', 'A bit far from home');
+    }
+    return ('Right now', 'Somewhere new');
   }
 }
 

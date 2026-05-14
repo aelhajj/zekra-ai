@@ -16,10 +16,15 @@ const maxHops = 3;
 /// Compact the KV cache every N completed patient turns. Each tool-using turn
 /// adds 4 messages to flutter_gemma's `_modelHistory` (user + tool-call
 /// envelope + tool response + assistant text), worth ~200-300 tokens of
-/// plumbing. Compacting every 8 turns keeps the recent window full-fidelity
+/// plumbing. Compacting every 6 turns keeps the recent window full-fidelity
 /// (tool calls visible to the model for follow-up coherence) while older
 /// turns get trimmed to user + final-assistant prose only.
-const compactEveryTurns = 8;
+///
+/// Lowered from 8 → 6 after seeing mid-stream script-drift corruption
+/// ("KV-cache contamination producing a Thai tail on an English reply")
+/// land at modest turn counts. The earlier compact lets the cache breathe
+/// before the LiteRT executor's working set grows enough to mis-sample.
+const compactEveryTurns = 6;
 
 /// Cap on slim history we replay. ~30 turns of user+assistant prose at ~50
 /// tokens each = ~3000 tokens, well under the 4096 cache. A patient session
@@ -192,6 +197,66 @@ class ChatAgent {
     if (caregiverName != null) this.caregiverName = caregiverName;
   }
 
+  /// Direct-action shortcut for unambiguous UI affordances (camera tile,
+  /// "I need help" button, etc.). Dispatches [toolName] against the real
+  /// store, then asks the LLM only for the prose follow-up — saves the
+  /// usual "decide which tool to call" round-trip (~1-3s). The tool
+  /// dispatch goes through the same `dispatchTool` path the agent uses
+  /// for model-emitted calls, so guarded outcomes (STEP=empty_profile,
+  /// STEP=unavailable, etc.) flow back to the model identically.
+  Future<String> invokeTool({
+    required String userText,
+    required String toolName,
+    Map<String, dynamic> toolArgs = const {},
+  }) async {
+    final previous = _busy;
+    final completer = Completer<void>();
+    _busy = completer.future;
+    try {
+      await previous;
+      _attachments.clear();
+      lastAttachments = const [];
+      String toolResult;
+      try {
+        toolResult = await dispatchTool(
+          toolName,
+          Map<String, dynamic>.from(toolArgs),
+          store,
+          helpState: helpState,
+          overdueAlerts: overdueAlerts,
+          caregiverPhone: caregiverPhone,
+          caregiverName: caregiverName,
+          distanceFromHomeKm: distanceFromHomeKm,
+          currentLocation: currentLocation,
+          identifyFromCamera: identifyFromCamera,
+          showCapabilities: showCapabilities,
+          attachments: _attachments,
+          scheduler: NotificationService.instance,
+        ).timeout(_timeoutFor(toolName));
+      } on TimeoutException {
+        toolResult = "Tool '$toolName' didn't finish in time. "
+            'Reply briefly and ask the patient to try again.';
+      }
+      toolResult = sanitizeToolResult(toolResult);
+      lastAttachments = _attachments.items;
+      final response = await gemma.sendPrecalledTool(
+        userText: userText,
+        toolName: toolName,
+        toolArgs: toolArgs,
+        toolResult: toolResult,
+      );
+      final text = validateResponse(_textOf(response)).sanitizedText;
+      _slimHistory.add(Message.text(text: userText, isUser: true));
+      _slimHistory.add(Message(text: text, isUser: false));
+      _turnCount++;
+      completer.complete(_runCompactIfDue());
+      return text;
+    } catch (e) {
+      completer.complete();
+      rethrow;
+    }
+  }
+
   Future<String> send(String userText) async {
     final previous = _busy;
     final completer = Completer<void>();
@@ -247,6 +312,28 @@ class ChatAgent {
     var response = await gemma.send(userText);
     response = await _resolveToolCalls(response);
     final text = validateResponse(_textOf(response)).sanitizedText;
+
+    // Silent-corruption recovery: if the reply mixes scripts in a way no
+    // patient turn ever does (e.g. an English head with a Thai tail), the
+    // KV cache is poisoned. flutter_gemma still returned "success" so the
+    // exception-based recovery path (_isKvCacheCrash) didn't fire. Reset
+    // the session here so the NEXT turn isn't generated against the same
+    // bad cache, and hand back the gentle fallback so the patient just
+    // re-asks rather than seeing the gibberish.
+    if (looksLikeCorruptedResponse(text) && recreateSession != null) {
+      debugPrint(
+        'ChatAgent: detected KV-cache corruption (script drift) — '
+        'resetting session and surfacing fallback. Raw reply: '
+        '"${text.length > 200 ? "${text.substring(0, 200)}…" : text}"',
+      );
+      await gemma.reset();
+      await recreateSession!();
+      _slimHistory.clear();
+      _turnCount = 0;
+      lastAttachments = const [];
+      return _emptyReplyFallback;
+    }
+
     lastAttachments = _attachments.items;
     _recordTurn(userText, text);
     return text.isEmpty ? _emptyReplyFallback : text;
@@ -332,14 +419,11 @@ class ChatAgent {
               'retry with stricter nudge',
             );
             final nudge = sanitizeToolResult(_strictRecoveryNudge);
-            final retried = await gemma.sendToolResponse(
+            response = await gemma.sendToolResponse(
               pendingRecoveryTool,
               {'result': nudge},
             );
-            if (retried != null) {
-              response = retried;
-              continue;
-            }
+            continue;
           }
         }
         return response;
@@ -422,7 +506,14 @@ class ChatAgent {
   List<FunctionCallResponse> _extractCalls(ModelResponse response) {
     if (response is FunctionCallResponse) return [response];
     if (response is ParallelFunctionCallResponse) return response.calls;
-    if (response is TextResponse) return _parseGemma4ToolCalls(response.token);
+    if (response is TextResponse) {
+      // Strip thought blocks before parsing tool calls — Gemma 4 may emit
+      // a `<|tool_call>...<tool_call|>` envelope inside a thought channel
+      // boundary, and the strict regex won't match across the wrappers.
+      final cleaned =
+          response.token.replaceAll(_gemma4ThoughtChannelPattern, '');
+      return parseGemma4ToolCalls(cleaned);
+    }
     return const [];
   }
 
@@ -434,6 +525,14 @@ class ChatAgent {
       // never reached the close marker.
       var stripped = response.token.replaceAll(_gemma4ToolCallPattern, '');
       stripped = stripped.replaceAll(_gemma4LenientToolCallPattern, '');
+      // Gemma 4 E4B on the ModelType.gemma4 SDK path emits its chain-of-
+      // thought as `<|channel>thought\n…<channel|>` blocks interleaved
+      // with the visible answer. flutter_gemma 0.15's `ModelThinkingFilter
+      // .removeThinkingFromText` uses the same regex — copied here so we
+      // don't depend on a non-exported helper. Strip *before* tool-call
+      // parsing only happens in `_extractCalls`, so wrap with mirroring
+      // logic there too if tool calls ever appear inside thought channels.
+      stripped = stripped.replaceAll(_gemma4ThoughtChannelPattern, '');
       return stripped.trim();
     }
     return '';
@@ -467,9 +566,16 @@ final _gemma4LenientToolCallPattern = RegExp(
 /// `<|"|>foo<|"|>` is the analogue of `"foo"`.
 const _gemma4StringQuote = '<|"|>';
 
-@visibleForTesting
-List<FunctionCallResponse> parseGemma4ToolCallsForTesting(String text) =>
-    _parseGemma4ToolCalls(text);
+/// Gemma 4 E2B/E4B's chain-of-thought channel. With `ModelType.gemma4` +
+/// `isThinking: false`, the FFI session still emits the model's reasoning
+/// trace as `<|channel>thought\n…<channel|>` blocks interleaved with the
+/// visible answer. Strip them out of the user-facing text. (flutter_gemma's
+/// `ModelThinkingFilter.removeThinkingFromText` uses the identical regex —
+/// duplicated here because `core/extensions.dart` isn't exported.)
+final _gemma4ThoughtChannelPattern = RegExp(
+  r'<\|channel>thought\n.*?<channel\|>',
+  dotAll: true,
+);
 
 @visibleForTesting
 Map<String, dynamic> gemma4ArgsToMapForTesting(String raw) =>
@@ -482,7 +588,7 @@ Map<String, dynamic> gemma4ArgsToMapForTesting(String raw) =>
 /// `<|tool_call>` open marker is present — Gemma 4 sometimes truncates the
 /// envelope and emits a partial call. Better to dispatch with whatever args
 /// we can recover than leak the raw envelope into the patient's chat bubble.
-List<FunctionCallResponse> _parseGemma4ToolCalls(String text) {
+List<FunctionCallResponse> parseGemma4ToolCalls(String text) {
   var matches = _gemma4ToolCallPattern.allMatches(text).toList();
   if (matches.isEmpty && text.contains('<|tool_call>')) {
     matches = _gemma4LenientToolCallPattern.allMatches(text).toList();
@@ -558,6 +664,23 @@ Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   jsonish = jsonish.replaceAllMapped(
     RegExp(r'(?<![\w"])([a-zA-Z_]\w*)\s*:'),
     (m) => '"${m.group(1)}":',
+  );
+  // 2b. Some providers (featherless-ai, verified 2026-05-13) strip the
+  //     `<|"|>` string-quote tokens before they reach us, leaving values
+  //     like `"title":call my daughter,"trigger_at":noon`. Wrap any
+  //     unquoted, non-numeric, non-boolean value in JSON quotes so the
+  //     decode step works. Match runs from `":` up to the next top-level
+  //     `,` or `}`.
+  jsonish = jsonish.replaceAllMapped(
+    RegExp(
+      r'":\s*(?!["\[{]|true\b|false\b|null\b)([^,}\]]+?)(?=\s*(?:[,}\]]|$))',
+    ),
+    (m) {
+      final value = m.group(1)!.trim();
+      // Escape embedded double quotes so jsonDecode survives.
+      final escaped = value.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+      return '":"$escaped"';
+    },
   );
   // 3. Strip trailing commas before `]` or `}` — `jsonDecode` rejects them
   //    but Gemma 4 emits them often.

@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"name": "zekra-ai",
+			"path": ".."
+		},
+		{
+			"name": "Colab GPU A100",
+			"uri": "colab://gpu-a100-s-kkb-usc1b2-3e54fb3z4s8sa/content"
+		}
+	],
+	"settings": {}
+}

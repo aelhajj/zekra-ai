@@ -280,8 +280,102 @@ class _MemoryFormPageState extends ConsumerState<MemoryFormPage> {
     super.dispose();
   }
 
+  bool _isAutoDetected(String personUid) =>
+      widget.prefilledPersonUids.contains(personUid);
+
+  /// SELF first, then anyone Zekra auto-detected in this photo (so the
+  /// caregiver sees those at the top and just confirms them), then the rest
+  /// alphabetically. Keeps the chip ordering stable across rebuilds.
+  List<PersonEntity> _sortPeopleForChips(List<PersonEntity> people) {
+    final sorted = [...people];
+    sorted.sort((a, b) {
+      if (a.isSelf != b.isSelf) return a.isSelf ? -1 : 1;
+      final aPriority = _isAutoDetected(a.uid) ? 0 : 1;
+      final bPriority = _isAutoDetected(b.uid) ? 0 : 1;
+      if (aPriority != bPriority) return aPriority - bPriority;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return sorted;
+  }
+
+  Future<void> _showAddPersonDialog() async {
+    final nameController = TextEditingController();
+    final relationController = TextEditingController();
+    final created = await showDialog<PersonEntity>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('Add someone'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameController,
+                autofocus: true,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Name',
+                  hintText: 'Sarah, Dr. Khoury',
+                ),
+                onSubmitted: (_) => Navigator.of(ctx).pop(_buildNewPerson(
+                  nameController.text,
+                  relationController.text,
+                )),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: relationController,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'How they know the patient (optional)',
+                  hintText: 'daughter, neighbour, doctor',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(_buildNewPerson(
+                nameController.text,
+                relationController.text,
+              )),
+              child: const Text('Add'),
+            ),
+          ],
+        );
+      },
+    );
+    nameController.dispose();
+    relationController.dispose();
+    if (created == null) return;
+    _store.putPerson(created);
+    if (!mounted) return;
+    setState(() => _selectedPersonUids.add(created.uid));
+  }
+
+  PersonEntity? _buildNewPerson(String name, String relation) {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) return null;
+    return PersonEntity(
+      uid: 'p_${_uuid.v4().substring(0, 12)}',
+      name: trimmedName,
+      relationship: relation.trim(),
+    );
+  }
+
   Future<void> _pickPhoto() async {
-    final result = await pickPhotoSource(context, _store);
+    final result = await pickPhotoSource(
+      context,
+      _store,
+      // Currently-tagged people float to the top of "From Zekra photos" so
+      // the caregiver lands on relevant photos when adding a memory for a
+      // specific person (the per-person Add memory entrypoint).
+      featuredPersonUids: _selectedPersonUids.toSet(),
+    );
     if (result == null) return;
     setState(() {
       _photoPath = result.filePath;
@@ -460,34 +554,46 @@ class _MemoryFormPageState extends ConsumerState<MemoryFormPage> {
               ),
               const SizedBox(height: 24),
               Text('People in this memory', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 8),
-              if (people.isEmpty)
-                Text(
-                  'No people in the graph yet — add people from the People tab '
-                  'first to link them to memories.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                )
-              else
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final person in people)
-                      FilterChip(
-                        label: Text(person.name),
-                        selected: _selectedPersonUids.contains(person.uid),
-                        onSelected: (selected) => setState(() {
-                          if (selected) {
-                            _selectedPersonUids.add(person.uid);
-                          } else {
-                            _selectedPersonUids.remove(person.uid);
-                          }
-                        }),
-                      ),
-                  ],
+              const SizedBox(height: 4),
+              Text(
+                'Tap to tag. Anyone Zekra already recognized in this photo is '
+                'pinned to the top.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final person in _sortPeopleForChips(people))
+                    FilterChip(
+                      avatar: _isAutoDetected(person.uid)
+                          ? Icon(Icons.face,
+                              size: 18, color: theme.colorScheme.primary)
+                          : null,
+                      label: Text(person.name),
+                      selected: _selectedPersonUids.contains(person.uid),
+                      onSelected: (selected) => setState(() {
+                        if (selected) {
+                          _selectedPersonUids.add(person.uid);
+                        } else {
+                          _selectedPersonUids.remove(person.uid);
+                        }
+                      }),
+                    ),
+                  // Inline "+ Add someone" affordance so the caregiver doesn't
+                  // have to back out to the People tab when a face wasn't
+                  // recognised — they can name them on the spot and the new
+                  // PersonEntity drops into the graph + this memory.
+                  ActionChip(
+                    avatar: const Icon(Icons.person_add_alt_1, size: 18),
+                    label: const Text('Add someone'),
+                    onPressed: _showAddPersonDialog,
+                  ),
+                ],
+              ),
               const SizedBox(height: 24),
               FilledButton.icon(
                 onPressed: _isSaving ? null : _save,

@@ -95,6 +95,61 @@ ValidationResult validateResponse(String text) {
   );
 }
 
+// ─── KV-cache corruption detector ────────────────────────────────────────────
+//
+// flutter_gemma 0.15 sometimes returns a successful response that's actually
+// KV-cache garbage — coherent English for the first chunk, then mid-stream
+// script switch into Thai/Chinese/Arabic, or system-prompt leakage. No
+// exception fires (chat_flow's _isKvCacheCrash only catches LiteRT executor
+// errors), so the patient sees the corrupted reply and the next turn is
+// likely to be just as bad because the cache is still poisoned.
+//
+// Cheap heuristic: count runs of script characters. A patient reply is
+// effectively monolingual (English or French or Arabic, but not all three).
+// If the response has a significant chunk of one script AND a significant
+// chunk of a different non-overlapping script, treat it as corruption and
+// have the caller force a session reset.
+
+/// Heuristic detector for mid-stream script drift / cache corruption. Returns
+/// true when the response mixes scripts in a way no human patient reply does
+/// — e.g. an English sentence followed by Thai or Chinese. Tolerates a few
+/// stray non-Latin chars (emoji, named entities) by requiring a minimum
+/// non-target-script run.
+bool looksLikeCorruptedResponse(String text) {
+  if (text.length < 20) return false; // too short to drift meaningfully
+  // Count chars by broad script family. Whitespace, digits, punctuation, and
+  // common symbols are ignored — they're neutral.
+  var latinCount = 0;
+  var arabicCount = 0;
+  var cjkOrThaiCount = 0;
+  for (final rune in text.runes) {
+    if (rune < 0x80) {
+      // ASCII — count letters only
+      if ((rune >= 0x41 && rune <= 0x5A) || (rune >= 0x61 && rune <= 0x7A)) {
+        latinCount++;
+      }
+    } else if (rune >= 0x0600 && rune <= 0x06FF) {
+      arabicCount++;
+    } else if ((rune >= 0x0E00 && rune <= 0x0E7F) || // Thai
+        (rune >= 0x3000 && rune <= 0x9FFF) || // CJK + Hiragana/Katakana
+        (rune >= 0xAC00 && rune <= 0xD7AF)) { // Hangul
+      cjkOrThaiCount++;
+    } else if (rune >= 0x00C0 && rune <= 0x024F) {
+      // Latin Extended (accented letters, fr/es/etc.)
+      latinCount++;
+    }
+  }
+  // Require both: significant primary script AND significant foreign script.
+  // 10 chars threshold = "a clause" worth, not just a stray accent or symbol.
+  final hasLatin = latinCount >= 10;
+  final hasArabic = arabicCount >= 10;
+  final hasCjkOrThai = cjkOrThaiCount >= 10;
+  // Drift = at least two distinct script families both passing the threshold.
+  final scriptsSeen =
+      (hasLatin ? 1 : 0) + (hasArabic ? 1 : 0) + (hasCjkOrThai ? 1 : 0);
+  return scriptsSeen >= 2;
+}
+
 // ─── Recoverable-failure steps ───────────────────────────────────────────────
 //
 // STEP sentinels that mean "the action FAILED but the model has enough info
@@ -108,8 +163,14 @@ ValidationResult validateResponse(String text) {
 // ("I've noted that you took it.") on the next response.
 const _recoverableFailureSteps = <String>[
   'unknown_med',
-  'unknown_reminder',
+  // `unknown_reminder` removed 2026-05-13: the strict "ask a question or
+  // re-call tool" nudge fought against the legitimate "this looks like
+  // narration, just acknowledge warmly" path. The tool's own guidance
+  // string in `reminders.dart` now lets the model judge between asking
+  // and acknowledging based on whether any pending title plausibly
+  // matches what the patient said.
   'needs_title',
+  'needs_time',
   'duplicate_check',
   'no_match',
   'low_confidence',

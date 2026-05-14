@@ -21,6 +21,40 @@ End-to-end recipe to push a `.litertlm` bundle into the running Zekra app and ca
 
 **Default to `adb install -r` over `flutter install`.** The latter uninstalls first and wipes `/data/data/com.zekra.zekra/`, taking the bundle, the ArcFace ONNX, and the entire ObjectBox store with it. After such a wipe Identify silently returns "0 people found" because the embedder model is gone *and* the database is empty — see Step 1 for the recovery recipe.
 
+## LLM backend selection — HF (default) vs on-device
+
+**`make deploy-pixel` / `bash scripts/deploy_pixel.sh` now defaults to HF Inference** because the on-device flutter_gemma path is broken with the 0.15 upgrade (see `feedback_kv_cache_not_window` and the script comment). With `HF_TOKEN` present in `.env` and `ZEKRA_LLM` unset, the script auto-routes through HF using `google/gemma-4-26B-A4B-it` via `featherless-ai`. Boot log to look for: `LLM backend: HF Inference (...)`.
+
+If a teammate (or sibling Claude) ships a build without these env vars, the script still resolves HF as the default — but only if `HF_TOKEN` exists in `.env`. **Confirm after every deploy** by grepping logcat:
+
+```bash
+adb logcat -d 2>&1 | grep "LLM backend" | tail -1
+```
+
+If you see `LLM backend: on-device flutter_gemma`, the build went out as on-device — chat will be broken (no persona, no tools). Rebuild with HF:
+
+```bash
+ZEKRA_LLM=hf make deploy-pixel
+```
+
+To explicitly force on-device (engine-init debugging only):
+
+```bash
+ZEKRA_LLM=local make deploy-pixel
+```
+
+Provider trade-offs (measured 2026-05-13 via single-call probe on `gemma-4-26B-A4B-it`):
+
+| Provider | Latency | Notes |
+|---|---|---|
+| `featherless-ai` | ~0.7s | default |
+| `novita` | ~5.3s | backup |
+| `auto` | ~9.4s | HF picks; can land on a slow one |
+| `deepinfra` | rejected | removed from HF unified providers 2026-05-10 |
+| `fireworks-ai` / `groq` / `cerebras` / `together` | rejected | don't serve this model |
+
+Override via env: `ZEKRA_HF_PROVIDER=novita make deploy-pixel`.
+
 ## Prerequisites to check before running
 
 ```bash

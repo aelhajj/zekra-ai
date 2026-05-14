@@ -42,6 +42,28 @@ class ZekraStore {
   Box<PatientProfileEntity> get patientProfileBox => store.box<PatientProfileEntity>();
   Box<PlaceEntity> get placeBox => store.box<PlaceEntity>();
 
+  /// Wipe every ObjectBox row across all 13 entities. Used by the caregiver
+  /// "Reset all data" action — clears profile + PIN + family + memories +
+  /// reminders + meds + notes + places, taking the app back to onboarding.
+  /// The downloaded Gemma model file in `app_flutter/model.litertlm` and
+  /// the ArcFace ONNX in `app_flutter/w600k_r50.onnx` are untouched (they
+  /// live outside ObjectBox), so no re-download is needed.
+  void wipeAll() {
+    personBox.removeAll();
+    photoBox.removeAll();
+    faceBox.removeAll();
+    memoryBox.removeAll();
+    eventBox.removeAll();
+    reminderBox.removeAll();
+    noteBox.removeAll();
+    medScheduleBox.removeAll();
+    medLogBox.removeAll();
+    relationshipBox.removeAll();
+    settingsBox.removeAll();
+    patientProfileBox.removeAll();
+    placeBox.removeAll();
+  }
+
   // ─── Person ──────────────────────────────────────────────────────────────
 
   int putPerson(PersonEntity person) => personBox.put(person);
@@ -57,13 +79,17 @@ class ZekraStore {
 
   List<PersonEntity> listPeople() => personBox.getAll();
 
-  /// Name search excluding the SELF row — the patient themselves never
-  /// surfaces in caregiver typeahead, agent fuzzy-match, or face-search hits.
-  List<PersonEntity> findPeopleByName(String name) => personBox
-      .query(PersonEntity_.name.contains(name, caseSensitive: false) &
-          PersonEntity_.isSelf.equals(false))
-      .build()
-      .find();
+  /// Name search. Default excludes the SELF row — the patient themselves
+  /// shouldn't surface in agent fuzzy-match or face-search hits. Caregiver
+  /// flows that build kinship edges (Add relative) pass [includeSelf]=true
+  /// so "Sarah's parent is Eleanor" can pick the patient as the parent.
+  List<PersonEntity> findPeopleByName(String name, {bool includeSelf = false}) {
+    final condition = includeSelf
+        ? PersonEntity_.name.contains(name, caseSensitive: false)
+        : PersonEntity_.name.contains(name, caseSensitive: false) &
+            PersonEntity_.isSelf.equals(false);
+    return personBox.query(condition).build().find();
+  }
 
   /// The singleton SELF Person (the patient). Created at onboarding by
   /// [PatientProfileRepository.saveWithSelfPerson] and kept in sync with
@@ -105,7 +131,18 @@ class ZekraStore {
 
   void deletePhoto(String uid) {
     final photo = getPhotoByUid(uid);
-    if (photo != null) photoBox.remove(photo.obxId);
+    if (photo == null) return;
+    // Cascade: drop face detections that lived on this photo BEFORE removing
+    // the photo row. Otherwise the FaceDetectionEntity rows stay in the box
+    // with `photo.target=null` but still pointing at their person — HNSW
+    // search continues matching that ghost embedding to the now-photo-less
+    // person, so "Possible matches" surfaces an entry with no thumbnail to
+    // render. Same cascade gap deletePerson has — fix locally for now;
+    // global cleanup is a separate pass.
+    for (final face in photo.faces.toList()) {
+      faceBox.remove(face.obxId);
+    }
+    photoBox.remove(photo.obxId);
   }
 
   // ─── FaceDetection ───────────────────────────────────────────────────────
@@ -439,16 +476,42 @@ class ZekraStore {
   /// the patient view stops showing these so AD patients aren't asked to
   /// recall whether they took a pill hours ago. The same `[dose-30min,
   /// dose+4h]` window used by the patient card defines "claimed" here.
-  List<DateTime> unverifiedDosesToday(MedScheduleEntity schedule) {
+  List<DateTime> unverifiedDosesToday(MedScheduleEntity schedule) =>
+      _pendingDosesToday(schedule, minPastDue: const Duration(hours: 6));
+
+  /// Today's scheduled doses the patient has *not* already logged, regardless
+  /// of time-of-day. Used by `log_dose_taken` so any verbal "I took my pills"
+  /// records the dose — including the early case ("just took my 9am at 8:45")
+  /// and the confused-patient case (a 1am claim about today's 9am dose). The
+  /// log carries `confirmedBy: 'patient_verbal'` so the caregiver UI can
+  /// surface it for verification rather than treating it as authoritative.
+  ///
+  /// Distinct from [unverifiedDosesToday], which uses a 6h-overdue gate for
+  /// the caregiver's "missed doses" banner — that gate is right for
+  /// surfacing missed adherence but wrong for accepting a verbal claim,
+  /// because it silently rejected every on-time and early confirmation.
+  List<DateTime> claimableDosesToday(MedScheduleEntity schedule) =>
+      _pendingDosesToday(schedule, minPastDue: null);
+
+  /// Shared body for [unverifiedDosesToday] + [claimableDosesToday]. When
+  /// `minPastDue` is non-null, a dose is included only when
+  /// `now >= dose + minPastDue` (e.g. `+6h` for "missed doses"). When it's
+  /// null, every today-scheduled dose qualifies — the claimable surface
+  /// accepts confirmations regardless of time-of-day. In both cases an
+  /// existing MedLog within `[dose - 30min, dose + 4h]` suppresses it.
+  List<DateTime> _pendingDosesToday(
+    MedScheduleEntity schedule, {
+    required Duration? minPastDue,
+  }) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final logs = logsForSchedule(schedule.uid, todayOnly: true);
     final logTimes = logs
-        .map((l) => (DateTime.tryParse(l.takenAt), l))
-        .where((p) => p.$1 != null)
+        .map((l) => DateTime.tryParse(l.takenAt))
+        .whereType<DateTime>()
         .toList();
 
-    final unverified = <DateTime>[];
+    final pending = <DateTime>[];
     for (final timeStr in schedule.times) {
       final parts = timeStr.split(':');
       if (parts.length != 2) continue;
@@ -456,16 +519,14 @@ class ZekraStore {
       final minute = int.tryParse(parts[1]);
       if (hour == null || minute == null) continue;
       final dose = today.add(Duration(hours: hour, minutes: minute));
-      if (now.isBefore(dose.add(const Duration(hours: 6)))) continue;
+      if (minPastDue != null && now.isBefore(dose.add(minPastDue))) continue;
       final earliest = dose.subtract(const Duration(minutes: 30));
       final latest = dose.add(const Duration(hours: 4));
-      final claimed = logTimes.any((p) {
-        final t = p.$1!;
-        return !t.isBefore(earliest) && !t.isAfter(latest);
-      });
-      if (!claimed) unverified.add(dose);
+      final claimed = logTimes.any(
+          (t) => !t.isBefore(earliest) && !t.isAfter(latest));
+      if (!claimed) pending.add(dose);
     }
-    return unverified;
+    return pending;
   }
 
   /// Med doses logged across all schedules. Lexicographic compare on
@@ -505,6 +566,63 @@ class ZekraStore {
   ///
   /// Returns the obxId of the primary row (the inverse, if any, is stored but
   /// not surfaced — `relationshipsForPerson` finds both directions).
+  /// Remove every [RelationshipEntity] row whose endpoints are exactly
+  /// `{uidA, uidB}` (either direction). Used by the "Edit relationship"
+  /// affordance on the People sheet so re-selecting a role replaces rather
+  /// than stacks edges. Runs in one transaction.
+  int clearRelationshipsBetween(String uidA, String uidB) {
+    return store.runInTransaction(TxMode.write, () {
+      final hits = relationshipBox.getAll().where((edge) {
+        final fromUid = edge.fromPerson.target?.uid;
+        final toUid = edge.toPerson.target?.uid;
+        return (fromUid == uidA && toUid == uidB) ||
+            (fromUid == uidB && toUid == uidA);
+      }).toList();
+      for (final edge in hits) {
+        relationshipBox.remove(edge.obxId);
+      }
+      return hits.length;
+    });
+  }
+
+  /// Delete every edge of [type] incident to [uid] (either direction). Used
+  /// to enforce singleton roles like `caregiver` and `spouse` — picking a
+  /// new caregiver should not silently leave the prior one wired up.
+  int removeAllRelationshipsOfTypeFor(String uid, String type) {
+    return store.runInTransaction(TxMode.write, () {
+      final hits = relationshipBox.getAll().where((edge) {
+        if (edge.relationType != type) return false;
+        final fromUid = edge.fromPerson.target?.uid;
+        final toUid = edge.toPerson.target?.uid;
+        return fromUid == uid || toUid == uid;
+      }).toList();
+      for (final edge in hits) {
+        relationshipBox.remove(edge.obxId);
+      }
+      return hits.length;
+    });
+  }
+
+  /// Delete every row of [type] (in either direction) between [uidA] and
+  /// [uidB]. Used by multi-select role chips so unticking "Spouse" removes
+  /// just the spouse edges while leaving e.g. a coexisting "Caregiver" edge
+  /// intact.
+  int removeRelationshipOfType(String uidA, String uidB, String type) {
+    return store.runInTransaction(TxMode.write, () {
+      final hits = relationshipBox.getAll().where((edge) {
+        if (edge.relationType != type) return false;
+        final fromUid = edge.fromPerson.target?.uid;
+        final toUid = edge.toPerson.target?.uid;
+        return (fromUid == uidA && toUid == uidB) ||
+            (fromUid == uidB && toUid == uidA);
+      }).toList();
+      for (final edge in hits) {
+        relationshipBox.remove(edge.obxId);
+      }
+      return hits.length;
+    });
+  }
+
   int writeRelationship(String fromUid, String toUid, String type) {
     if (!RelationType.all.contains(type)) {
       throw ArgumentError.value(type, 'type', 'unknown RelationType');
@@ -547,9 +665,20 @@ class ZekraStore {
 
       // Sibling is an equivalence relation: my sibling's siblings are also my
       // siblings. Eagerly close the group on write so reads stay simple and
-      // describeRelationToSelf doesn't fall through to 'family'.
+      // describeRelationToSelf doesn't fall through to 'family'. The closure
+      // also unions the parent set across the group (MVP no half/step), so
+      // adding a child via a sibling's card auto-creates the parent edge.
       if (type == RelationType.sibling) {
         _closeSiblingGroup(fromPerson, toPerson);
+      }
+
+      // Symmetric trigger: when adding a parent edge to a child who already
+      // has siblings, propagate the parent to those siblings too. Mirrors
+      // the sibling-write path above so both orderings (siblings-first +
+      // parent-later, or parent-first + siblings-later) end up with the
+      // same closed-parent invariant.
+      if (type == RelationType.parent) {
+        _propagateParentToSiblings(fromPerson, toPerson);
       }
 
       // MVP happy-path invariant: at most one spouse per person. Fires in
@@ -628,6 +757,74 @@ class ZekraStore {
             ..toPerson.target = y,
         );
       }
+    }
+
+    // Union the parent sets across the sibling group. MVP happy-path treats
+    // every sibling as a full sibling (no half/step distinctions), so a
+    // member's parents are everyone's parents. Without this, adding a
+    // sibling through a child's card (the common path — "this is Sarah's
+    // brother, my other son") leaves the new sibling unparented, and
+    // `describeRelationToSelf` falls through to 'family' instead of 'child'
+    // because no `parent(SELF, new_kid)` edge exists.
+    final allParents = <int, PersonEntity>{};
+    for (final m in members) {
+      final parentRows = relationshipBox
+          .query(RelationshipEntity_.toPerson.equals(m.obxId) &
+              RelationshipEntity_.relationType.equals(RelationType.parent))
+          .build()
+          .find();
+      for (final edge in parentRows) {
+        final parent = edge.fromPerson.target;
+        if (parent != null) allParents[parent.obxId] = parent;
+      }
+    }
+    for (final parent in allParents.values) {
+      for (final m in members) {
+        if (parent.obxId == m.obxId) continue;
+        final exists = relationshipBox
+            .query(RelationshipEntity_.fromPerson.equals(parent.obxId) &
+                RelationshipEntity_.toPerson.equals(m.obxId) &
+                RelationshipEntity_.relationType.equals(RelationType.parent))
+            .build()
+            .findFirst();
+        if (exists != null) continue;
+        relationshipBox.put(
+          RelationshipEntity(relationType: RelationType.parent)
+            ..fromPerson.target = parent
+            ..toPerson.target = m,
+        );
+      }
+    }
+  }
+
+  /// Write `parent(parent, sibling)` for every sibling of [child] that
+  /// doesn't already have an edge from [parent]. Called from
+  /// [writeRelationship] after a fresh `parent` row lands so the
+  /// shared-parents invariant for siblings stays closed even when parent
+  /// edges arrive later than the sibling edges. Caller owns the write
+  /// transaction.
+  void _propagateParentToSiblings(
+      PersonEntity parent, PersonEntity child) {
+    final siblingRows = relationshipBox
+        .query(RelationshipEntity_.fromPerson.equals(child.obxId) &
+            RelationshipEntity_.relationType.equals(RelationType.sibling))
+        .build()
+        .find();
+    for (final edge in siblingRows) {
+      final sibling = edge.toPerson.target;
+      if (sibling == null || sibling.obxId == parent.obxId) continue;
+      final exists = relationshipBox
+          .query(RelationshipEntity_.fromPerson.equals(parent.obxId) &
+              RelationshipEntity_.toPerson.equals(sibling.obxId) &
+              RelationshipEntity_.relationType.equals(RelationType.parent))
+          .build()
+          .findFirst();
+      if (exists != null) continue;
+      relationshipBox.put(
+        RelationshipEntity(relationType: RelationType.parent)
+          ..fromPerson.target = parent
+          ..toPerson.target = sibling,
+      );
     }
   }
 

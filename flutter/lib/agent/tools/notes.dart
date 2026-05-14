@@ -24,7 +24,11 @@ String makeNote(
   String kind = 'object',
 }) {
   if (topic.isEmpty || content.isEmpty) {
-    return 'STEP=skipped\nreason: empty topic or content';
+    return 'STEP=skipped\n'
+        'reason: empty topic or content\n'
+        "hint: The note couldn't be saved because either the topic or the "
+        "content was empty. Don't claim it was saved. Ask the patient to "
+        "repeat what they wanted noted.";
   }
   final note = NoteEntity(
     uid: 'n_${now.millisecondsSinceEpoch}',
@@ -33,7 +37,13 @@ String makeNote(
     category: NoteKind.fromValue(kind).value,
   );
   store.putNote(note);
-  return 'saved: $topic = $content';
+  return 'STEP=saved\n'
+      'topic: $topic\n'
+      'content: $content\n'
+      "hint: Note saved. Acknowledge briefly and warmly — echo back what was "
+      "saved so the patient knows you got it ('Got it, your $topic are "
+      "$content.' / 'OK, $content.'). Don't say 'noted' alone; restate the "
+      "value.";
 }
 
 /// `lookup` — search stored observations for [topic].
@@ -52,7 +62,10 @@ String lookup(ZekraStore store, String topic) {
   if (topic.isEmpty) {
     // Empty topic → substring fallback would match every note in the store
     // and dump them into the KV cache. Ask the model to retry with a topic.
-    return 'STEP=needs_topic';
+    return 'STEP=needs_topic\n'
+        "hint: No topic was given so there's nothing to look up. Ask the "
+        "patient what they were trying to find — 'What were you looking "
+        "for?' Don't pretend you searched.";
   }
   final notes = store.notesByTopic(topic);
   if (notes.isEmpty) {
@@ -62,10 +75,21 @@ String lookup(ZekraStore store, String topic) {
         final k = NoteKind.fromValue(n.category).value;
         return '- ${n.topic}: ${n.content} [kind=$k]';
       });
-      return "No exact match for '$topic'. Related saved notes:\n"
-          '${lines.join('\n')}';
+      return "STEP=fuzzy_match\n"
+          "query: $topic\n"
+          "related:\n${lines.join('\n')}\n"
+          "hint: No exact match, but related notes turned up. Offer the "
+          "closest one as a gentle suggestion — 'I don't have a note for "
+          "$topic specifically, but I have one for X — would that help?' "
+          "Don't claim certainty about a fuzzy match.";
     }
-    return "No observations saved for '$topic'.";
+    return "STEP=no_match\n"
+        "query: $topic\n"
+        "hint: Nothing saved for '$topic'. Be honest — 'I don't have a "
+        "note about that' / 'I haven't written anything down about $topic.' "
+        "Don't invent a location or a value. If it sounds like a routine "
+        "object (keys, glasses, phone), gently suggest the caregiver could "
+        "help track it down.";
   }
 
   final counts = <String, int>{};
@@ -85,15 +109,36 @@ String lookup(ZekraStore store, String topic) {
     }
   }
 
+  // CURRENT = the content whose most-recent observation is freshest. The
+  // previous count-DESC sort treated CURRENT as "most-frequent value", but
+  // that's wrong for the correction flow: when the patient says "actually
+  // they're on the dresser", we want the dresser to be CURRENT even though
+  // it's been observed once — same count as the original "kitchen counter"
+  // it's superseding, but more recent. Ties on lastObserved (sub-minute
+  // re-saves) break by insertion order, which is fine.
+  final mostRecentContent =
+      latest.entries.reduce((a, b) => a.value.isAfter(b.value) ? a : b).key;
+
   final sorted = counts.entries.toList()
-    ..sort((a, b) => b.value.compareTo(a.value));
+    ..sort((a, b) {
+      if (a.key == mostRecentContent) return -1;
+      if (b.key == mostRecentContent) return 1;
+      return b.value.compareTo(a.value);
+    });
   final lines = sorted.map((entry) {
-    final isCurrent = entry.key == sorted.first.key;
+    final isCurrent = entry.key == mostRecentContent;
     final tag = isCurrent ? 'CURRENT' : 'alternative (${entry.value}x)';
     final lastObserved = latest[entry.key]!;
     final kind = kinds[entry.key]!;
     return '- ${entry.key} [kind=$kind, $tag, last: '
         '${lastObserved.toIso8601String().substring(0, 16)}]';
   });
-  return "Observations for '$topic':\n${lines.join('\n')}";
+  return "STEP=found\n"
+      "topic: $topic\n"
+      "observations:\n${lines.join('\n')}\n"
+      "hint: Reply with the CURRENT value (the one tagged CURRENT — that's "
+      "the most recently observed). Don't recite alternatives unless asked. "
+      "Phrase naturally: 'Your $topic are on the kitchen counter.' If kind "
+      "is `routine`/`preference`/`fact`, you can be assertive. If kind is "
+      "`object`, phrase it as a known location.";
 }

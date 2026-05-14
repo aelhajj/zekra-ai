@@ -52,10 +52,31 @@ Future<String> markReminderDone(
       : pending.where((r) => r.title.toLowerCase().contains(needle)).toList();
   if (targets.isEmpty) {
     if (pending.isEmpty) {
-      return 'STEP=no_pending';
+      // No reminders at all — patient is just narrating an activity, not
+      // closing a tracked reminder. Soft path: acknowledge warmly, do not
+      // interrogate. Not on the recoverable-failure list so the model can
+      // reply naturally without the strict "do not say 'noted'" nudge.
+      return 'STEP=narration_only\n'
+          'hint: Nothing to mark — patient is just sharing. Reply with a '
+          "warm, short acknowledgment ('Glad to hear it.' / 'Nice.' / "
+          "'Good for you.'). Do not ask which reminder.";
     }
+    // Some reminders exist but none match the patient's phrasing. Two
+    // possibilities the model must judge between:
+    //   (a) Patient is narrating an activity NOT on the reminder list →
+    //       acknowledge warmly (the pending list is shown so the model can
+    //       see whether anything is even close).
+    //   (b) Patient meant one of the pending reminders but used different
+    //       wording → ask which one.
+    // Hint nudges (a) when the candidates look unrelated to the narration.
     final hint = pending.map((r) => '- ${r.title}').join('\n');
-    return 'STEP=unknown_reminder\ntitle: $titleFilter\npending:\n$hint';
+    return 'STEP=unknown_reminder\n'
+        'title: $titleFilter\n'
+        'pending:\n$hint\n'
+        'guidance: If the pending titles above are clearly unrelated to what '
+        'the patient just said, treat this as narration — acknowledge warmly '
+        'without asking "which one". Only ask if a pending title plausibly '
+        'matches.';
   }
 
   final marked = <String>[];
@@ -63,7 +84,11 @@ Future<String> markReminderDone(
     await store.markReminderDone(reminder.uid, scheduler: scheduler);
     marked.add(reminder.title);
   }
-  return 'STEP=marked\nreminders: ${marked.join('; ')}';
+  return 'STEP=marked\n'
+      'reminders: ${marked.join('; ')}\n'
+      "hint: Reminder(s) closed. Acknowledge warmly and briefly — 'Got it, "
+      "I marked it done.' / 'Glad you took care of that.' Don't recite the "
+      "full title back unless it's needed for clarity.";
 }
 
 /// `create_reminder` — schedule a reminder firing at a specific time. Runs
@@ -77,16 +102,18 @@ String createReminder(
   bool confirm = false,
 }) {
   if (title.isEmpty) {
-    return 'I need a short title to set a reminder. What should it be about?';
+    return 'STEP=needs_title\n'
+        'hint: Ask the patient what the reminder should be about.';
   }
   if (triggerAtRaw.isEmpty) {
-    return "I need a time too — say when, like 'at 5pm' or 'tomorrow morning'.";
+    return 'STEP=needs_time\n'
+        "hint: Ask when, like 'at 5pm' or 'tomorrow morning'.";
   }
 
-  final parsed = Chrono.parseDate(triggerAtRaw, ref: now);
+  final parsed = Chrono.parseDate(_normalizeTriggerAt(triggerAtRaw), ref: now);
   if (parsed == null) {
-    return "I couldn't read '$triggerAtRaw' as a time. "
-        "Try 'at 5pm' or 'tomorrow morning'.";
+    return 'STEP=needs_time\n'
+        "hint: '$triggerAtRaw' isn't a parseable time. Suggest 'at 5pm' or 'tomorrow morning'.";
   }
 
   if (!confirm) {
@@ -102,7 +129,12 @@ String createReminder(
             : 'anytime';
         return '- ${r.title} at $when';
       }).join('\n');
-      return 'STEP=duplicate_check\n$lines';
+      return 'STEP=duplicate_check\n'
+          '$lines\n'
+          "hint: A similar reminder is already on the list. DON'T create a "
+          "duplicate. Ask the patient if they meant the existing one, or if "
+          "they really want a second copy — and only re-call this tool with "
+          "`confirm: true` if they confirm.";
     }
   }
 
@@ -118,7 +150,10 @@ String createReminder(
   // 4-hours-shifted from what the patient said.
   return 'STEP=created\n'
       'title: $title\n'
-      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}';
+      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
+      "hint: Reminder set. Acknowledge briefly — 'That's set for <time>.' / "
+      "'I'll remind you about <title> at <time>.' Use natural language for "
+      "the time (3 PM not 15:00).";
 }
 
 /// Returns pending reminders whose title fuzzy-matches [title] and whose
@@ -161,6 +196,21 @@ List<ReminderEntity> _findDuplicateReminders(
     }
   }
   return matches;
+}
+
+/// Pre-normalize a few patterns that `chrono_dart` 0.1.5 mis-parses. Verified
+/// 2026-05-13: `"noon today"` / `"at noon today"` return the ref time instead
+/// of 12:00 (the "today" keyword wins, "noon" is dropped). Same for
+/// `"midnight today"`. Standalone `"noon"` and `"noon tomorrow"` work fine, so
+/// the rewrite is narrowly scoped to the broken combo.
+String _normalizeTriggerAt(String raw) {
+  return raw
+      .replaceAll(
+          RegExp(r'\b(at\s+)?noon\s+today\b', caseSensitive: false),
+          'today at 12:00')
+      .replaceAll(
+          RegExp(r'\b(at\s+)?midnight\s+today\b', caseSensitive: false),
+          'today at 00:00');
 }
 
 String _normalizeTitle(String title) {

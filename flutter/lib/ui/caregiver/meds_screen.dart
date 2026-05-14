@@ -98,6 +98,10 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
   @override
   Widget build(BuildContext context) {
     final all = ref.watch(allMedSchedulesProvider).value ?? const [];
+    // Force rebuild when any dose is logged — `unverifiedDosesToday` and the
+    // adherence rows below all do one-shot `logsForSchedule` reads that
+    // don't track medLogBox themselves.
+    ref.watch(allMedLogsProvider);
     final active = all.where((s) => s.active).toList();
     final paused = all.where((s) => !s.active).toList();
 

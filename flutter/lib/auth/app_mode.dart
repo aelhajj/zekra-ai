@@ -70,6 +70,13 @@ class PatientProfileController extends Notifier<PatientProfileEntity?> {
   @override
   PatientProfileEntity? build() {
     _repo = PatientProfileRepository(ref.read(zekraStoreProvider));
+    final profile = _repo.get();
+    // Reconcile the SELF PersonEntity with the canonical PatientProfileEntity
+    // on every load. PatientProfile owns name / preferredName / DOB /
+    // description; SELF Person mirrors them. Direct writes to SELF on the
+    // People-hub form (pre-2026-05-13) bypassed the repo and left stale
+    // values behind — re-running save here heals the divergence in place.
+    if (profile != null) _repo.save(profile);
     return _repo.get();
   }
 

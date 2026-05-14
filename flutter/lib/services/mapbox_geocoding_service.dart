@@ -193,8 +193,17 @@ class MapboxGeocodingService {
     return parseReverseResponse(response.body);
   }
 
-  /// Decode a Search Box `/reverse` response body into a short label
-  /// (POI name preferred, then street, then trimmed full address).
+  /// Decode a Search Box `/reverse` response body into a short label.
+  ///
+  /// **Only returns a label when the feature is a POI** — a named landmark
+  /// the patient might actually recognize (café, park, hospital, library).
+  /// Returns null for plain addresses / streets, so the caller can render
+  /// a soothing "somewhere new, close to home" message instead of dropping
+  /// a raw "1630 Avenue Lincoln" on a confused patient. Verified 2026-05-13:
+  /// showing the street address on the patient home read as stressful and
+  /// arbitrary because the patient doesn't know that street is where they
+  /// actually are.
+  ///
   /// Public so unit tests can exercise the parser without a live HTTP call.
   @visibleForTesting
   static String? parseReverseResponse(String body) {
@@ -203,16 +212,13 @@ class MapboxGeocodingService {
     for (final raw in features) {
       final feature = raw as Map<String, dynamic>;
       final properties = feature['properties'] as Map<String, dynamic>? ?? {};
+      final featureType =
+          (properties['feature_type'] as String?)?.toLowerCase().trim() ?? '';
+      // Only surface POIs — named places the patient can orient against.
+      // Skip street, address, place (city), neighborhood, etc.
+      if (featureType != 'poi') continue;
       final name = (properties['name'] as String?)?.trim();
       if (name != null && name.isNotEmpty) return name;
-      final placeFormatted = (properties['place_formatted'] as String?)?.trim();
-      if (placeFormatted != null && placeFormatted.isNotEmpty) {
-        return placeFormatted.split(',').take(2).join(',').trim();
-      }
-      final fullAddress = (properties['full_address'] as String?)?.trim();
-      if (fullAddress != null && fullAddress.isNotEmpty) {
-        return fullAddress.split(',').take(2).join(',').trim();
-      }
     }
     return null;
   }

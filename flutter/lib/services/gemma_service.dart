@@ -93,7 +93,15 @@ class GemmaService implements LlmService {
       temperature: 0.2,
       topK: 40,
       systemInstruction: systemInstruction,
-      modelType: ModelType.gemmaIt,
+      // flutter_gemma 0.15 routes ModelType.gemma4 through the native SDK
+      // path: tools are serialized as JSON, handed to the conversation at
+      // create-time, and rendered as `<|tool>declaration:...<tool|>` via
+      // minja templating. The gemmaIt path instead Dart-side-prepends a
+      // `createToolsPrompt()` block to the first user message, which on a
+      // Gemma 4 model double-wraps tools and overwrites the systemInstruction
+      // — manifests as the model dropping its persona ("I am Gemma 4...")
+      // and never emitting tool calls. Match the model we actually ship.
+      modelType: ModelType.gemma4,
       isThinking: false,
       tools: tools,
       supportsFunctionCalls: tools.isNotEmpty,
@@ -153,6 +161,24 @@ class GemmaService implements LlmService {
     if (calls.length == 1) return calls.first;
     if (calls.length > 1) return ParallelFunctionCallResponse(calls: calls);
     return TextResponse(text.toString());
+  }
+
+  @override
+  Future<ModelResponse> sendPrecalledTool({
+    required String userText,
+    required String toolName,
+    required Map<String, dynamic> toolArgs,
+    required String toolResult,
+  }) async {
+    // On the on-device path the user-message + assistant tool-call +
+    // tool-response would have to be addQueryChunk'd into the KV cache as
+    // separate turns, which double-counts tokens vs the HF inline-history
+    // path. For now (HF is the active demo backend) fall back to a regular
+    // send so the on-device path stays correct — slower, but it does call
+    // the right tool because the model already knows from systemInstruction.
+    final chat = _requireChat();
+    await chat.addQueryChunk(Message.text(text: userText, isUser: true));
+    return _drainAsync(chat.generateChatResponseAsync());
   }
 
   /// Send a tool result back to the model and generate its follow-up.

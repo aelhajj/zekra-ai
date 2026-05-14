@@ -71,7 +71,11 @@ class SettingsRepository {
   }
 
   bool get speakRepliesEnabled => _speakRepliesEnabledCache;
-  bool _speakRepliesEnabledCache = false;
+  // Default ON: replies are read aloud out of the box. Patients with
+  // Alzheimer's get more benefit from the audio than the screen, so the
+  // affordance is opt-out rather than opt-in. Toggling persists for the
+  // current process only (see setSpeakRepliesEnabled TODO).
+  bool _speakRepliesEnabledCache = true;
 
   PinAttemptOutcome verifyPin(String pin, {DateTime? now}) {
     final settings = get();

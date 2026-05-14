@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../models/relation_types.dart';
 import 'patient_profile_form.dart';
 
 // Caregiver step in onboarding + the matching section in the caregiver-mode
@@ -30,25 +31,34 @@ class CaregiverContactForm extends StatefulWidget {
   State<CaregiverContactForm> createState() => _CaregiverContactFormState();
 }
 
+// Ordered for likelihood in the caregiver context: the typical case is an
+// adult child, then a spouse, then a sibling, then "outer" relations.
+const _relationshipChoices = [
+  RelationRole.child,
+  RelationRole.spouse,
+  RelationRole.sibling,
+  RelationRole.parent,
+  RelationRole.friend,
+  RelationRole.neighbor,
+  RelationRole.caregiver,
+  RelationRole.doctor,
+];
+
 class _CaregiverContactFormState extends State<CaregiverContactForm> {
   late final TextEditingController _name;
   late final TextEditingController _phone;
-  late final TextEditingController _relationship;
 
   @override
   void initState() {
     super.initState();
     _name = TextEditingController(text: widget.draft.caregiverName);
     _phone = TextEditingController(text: widget.draft.caregiverPhone);
-    _relationship =
-        TextEditingController(text: widget.draft.emergencyContactRelationship);
   }
 
   @override
   void dispose() {
     _name.dispose();
     _phone.dispose();
-    _relationship.dispose();
     super.dispose();
   }
 
@@ -56,51 +66,134 @@ class _CaregiverContactFormState extends State<CaregiverContactForm> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFFCF9FD),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _Labeled(
+            icon: Icons.person_outline_rounded,
+            label: 'Your name',
+            required: true,
+            child: TextField(
+              controller: _name,
+              decoration: const InputDecoration(hintText: 'Your name'),
+              textInputAction: TextInputAction.next,
+              textCapitalization: TextCapitalization.words,
+              onChanged: (v) {
+                widget.draft.caregiverName = v;
+                _notify();
+              },
+            ),
+          ),
+          const SizedBox(height: 16),
+          _Labeled(
+            icon: Icons.phone_outlined,
+            label: 'Your phone',
+            required: true,
+            child: TextField(
+              controller: _phone,
+              decoration:
+                  const InputDecoration(hintText: 'Mobile number'),
+              keyboardType: TextInputType.phone,
+              textInputAction: TextInputAction.next,
+              onChanged: (v) {
+                widget.draft.caregiverPhone = v;
+                _notify();
+              },
+            ),
+          ),
+          const SizedBox(height: 16),
+          _Labeled(
+            icon: Icons.favorite_outline_rounded,
+            label: 'Relationship',
+            child: DropdownMenu<String>(
+              initialSelection: widget.draft.emergencyContactRelationship.isEmpty
+                  ? null
+                  : widget.draft.emergencyContactRelationship,
+              hintText: 'Type to search — daughter, spouse…',
+              expandedInsets: EdgeInsets.zero,
+              enableFilter: true,
+              requestFocusOnTap: true,
+              menuStyle: MenuStyle(
+                shape: WidgetStatePropertyAll(
+                  RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+              dropdownMenuEntries: [
+                for (final role in _relationshipChoices)
+                  DropdownMenuEntry<String>(
+                    value: role,
+                    label: RelationRole.label(role),
+                  ),
+              ],
+              onSelected: (role) {
+                widget.draft.emergencyContactRelationship = role ?? '';
+                _notify();
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Labeled extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool required;
+  final Widget child;
+
+  const _Labeled({
+    required this.icon,
+    required this.label,
+    required this.child,
+    this.required = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _name,
-          decoration: const InputDecoration(
-            labelText: 'Your name',
-            helperText:
-                'Auto-added to the People graph as the patient\'s caregiver',
-          ),
-          textInputAction: TextInputAction.next,
-          textCapitalization: TextCapitalization.words,
-          onChanged: (v) {
-            widget.draft.caregiverName = v;
-            _notify();
-          },
+        Row(
+          children: [
+            Icon(icon, size: 20, color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: theme.colorScheme.onSurface,
+                letterSpacing: 0.2,
+              ),
+            ),
+            if (!required) ...[
+              const SizedBox(width: 6),
+              Text(
+                'optional',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+          ],
         ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _phone,
-          decoration: const InputDecoration(
-            labelText: 'Your phone',
-            helperText: 'Surfaced when the patient asks for help in chat',
-          ),
-          keyboardType: TextInputType.phone,
-          textInputAction: TextInputAction.next,
-          onChanged: (v) {
-            widget.draft.caregiverPhone = v;
-            _notify();
-          },
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _relationship,
-          decoration: const InputDecoration(
-            labelText: 'Relationship to the patient (optional)',
-            helperText: 'e.g. daughter, son, spouse, neighbour',
-          ),
-          textInputAction: TextInputAction.done,
-          textCapitalization: TextCapitalization.words,
-          onChanged: (v) {
-            widget.draft.emergencyContactRelationship = v;
-            _notify();
-          },
-        ),
+        const SizedBox(height: 8),
+        child,
       ],
     );
   }

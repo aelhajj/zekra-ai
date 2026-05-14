@@ -56,7 +56,12 @@ String tellMeAbout(
     if (byRelation.isNotEmpty) {
       return _renderPeopleStep(store, query, byRelation, attachments);
     }
-    return 'STEP=none';
+    return 'STEP=none\n'
+        "hint: Nothing in the family graph or memories matches that query. "
+        "Be honest — 'I'm sorry, I don't have anything about <name>' / "
+        "'I don't have a memory of that.' Don't invent a relationship or a "
+        "story. If it sounds like a real person, suggest the caregiver "
+        "could add them so you remember next time.";
   }
 
   // 3. Memory keyword search — title first (high precision), then description.
@@ -101,6 +106,11 @@ String _renderPeopleStep(
         lines.add('  ${i + 1}. ${m.title}$dateBit — ${m.description}');
       }
     }
+    lines.add(
+      "hint: One person matched. Reply with their name and relationship "
+      "in plain language — '<Name> is your <relation>.' If memories are "
+      "saved, you can mention one warmly. Keep it short.",
+    );
     return lines.join('\n');
   }
 
@@ -115,6 +125,10 @@ String _renderPeopleStep(
     final desc = descRaw.isNotEmpty ? ' — $descRaw' : '';
     lines.add('  ${i + 1}. ${person.name} ($relation)$desc');
   }
+  lines.add(
+    "hint: Several people match. Ask the patient which one they meant — "
+    "name them gently with their relationships. Don't pick arbitrarily.",
+  );
   return lines.join('\n');
 }
 
@@ -144,6 +158,11 @@ String _renderMemoriesStep(
       final names = people.map((p) => p.name).join(', ');
       lines.add('With: $names');
     }
+    lines.add(
+      "hint: One memory matched. Share it warmly in 1-2 sentences — title "
+      "+ a sentence from the description, plus who was there. Don't recite "
+      "the whole description verbatim.",
+    );
     return lines.join('\n');
   }
 
@@ -157,6 +176,11 @@ String _renderMemoriesStep(
     final withBit = names.isEmpty ? '' : ' [with ${names.join(', ')}]';
     lines.add('  ${i + 1}. ${m.title}$dateBit$withBit');
   }
+  lines.add(
+    "hint: Several memories match. Offer them as a short list and ask "
+    "which one the patient wants to hear about. Don't dump all the "
+    "descriptions at once.",
+  );
   return lines.join('\n');
 }
 

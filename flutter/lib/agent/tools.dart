@@ -219,20 +219,38 @@ List<Tool> buildZekraTools({bool verbose = false}) => [
             "'where am I', 'where are we', 'is this home', or is disoriented "
             "about their location. Don't call for object location ('where are "
             "my keys') — use lookup. "
+            "Two-step orientation protocol: "
+            "(1) First call leaves `request_map` unset — answer the patient's "
+            "question plainly, soothe if confused. "
+            "(2) Only escalate to `request_map: true` when the patient EXPLICITLY "
+            "asks for navigation home: 'I want to go home', 'how do I get home', "
+            "'take me home', 'show me the way back'. Do not pre-empt the map on "
+            "first contact — it can feel pushy. "
             "Returns STEP=at_known_place|get_home. "
             "When STEP=at_known_place, the result may include `event:` and "
             "`event_details:` if a calendar event falls within ±1h of Now — "
             "use these to explain why the patient is there: 'You're at the "
             "clinic for your 2pm appointment.' "
-            "STEP=get_home means we don't know the place name "
-            "but a home address is saved — offer a warm \"would you like a "
-            "map home?\" and the UI surfaces the map button. If "
-            "`distance_from_home_km` is present, you may mention it; "
-            "otherwise keep it generic."
+            "STEP=get_home means a map-home button is now on screen — "
+            "offer a warm 'would you like a map home?' / 'here's a map to home'. "
+            "If `distance_from_home_km` is present, you may mention it."
         : "Resolve current location; includes nearby calendar event if any. "
+            "Two-step: first call orients, `request_map:true` escalates with map. "
             "STEP=at_known_place (+ event/event_details when scheduled) | "
             "get_home.",
-    parameters: {'type': 'object', 'properties': {}},
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'request_map': {
+          'type': 'boolean',
+          'description': verbose
+              ? "Only true when the patient explicitly asks for navigation "
+                  "home (e.g. 'I want to go home'). First-contact 'where am I' "
+                  "leaves this false."
+              : "true only when patient explicitly asks for the way home.",
+        },
+      },
+    },
   ),
   Tool(
     name: 'whos_with_me',
@@ -451,8 +469,23 @@ Future<String> dispatchTool(
         homeAddress: _homeAddressFromStore(store),
         nearbyEvents: _eventsNear(store, stamp),
         attachments: attachments,
+        requestMap: _bool(args, 'request_map'),
       );
     case 'whos_with_me':
+      // Short-circuit: with no non-SELF people in the graph yet, there's
+      // nothing to identify against. Skip the camera entirely and nudge
+      // the model to tell the patient to ask their caregiver to fill the
+      // profile — avoids a useless capture + STEP=no_match dance on a
+      // fresh / post-reset device.
+      final hasFamily = store.listPeople().any((p) => !p.isSelf);
+      if (!hasFamily) {
+        return 'STEP=empty_profile\n'
+            "hint: There is no one in the family yet, so there's nothing to "
+            "recognise. Do NOT say 'I don't see anyone with you' — that's "
+            "confusing because the camera never even opened. Phrase it as a "
+            "setup thing: 'Your family hasn't been added yet — ask your "
+            "caregiver to add some people, then I can help recognise them.'";
+      }
       final outcome = identifyFromCamera == null
           ? const IdentificationOutcome.unavailable()
           : await identifyFromCamera();
@@ -478,7 +511,11 @@ Future<String> dispatchTool(
       // return a tiny stub so the model's KV cache stays clean. The actual
       // capability text lives in the UI widget, never tokenized.
       showCapabilities?.call();
-      return 'STEP=shown';
+      return 'STEP=shown\n'
+          "hint: A capability card is now on screen — do NOT re-list the "
+          "tools in prose. Say something short and warm like 'Here are some "
+          "things I can help with.' / 'I'm here to help you with whatever "
+          "you need.' Let the card carry the detail.";
     default:
       return "Unknown tool '$name'. Reply to the patient without it.";
   }

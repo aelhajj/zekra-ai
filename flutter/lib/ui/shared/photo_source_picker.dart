@@ -34,19 +34,31 @@ class PhotoPickResult {
 /// [PhotoEntity] each time.
 Future<PhotoPickResult?> pickPhotoSource(
   BuildContext context,
-  ZekraStore store,
-) async {
+  ZekraStore store, {
+  /// Photos featuring any of these people (via face.person OR memory.people)
+  /// float to the top of the "From Zekra photos" grid. The caller passes the
+  /// memory's already-tagged people so the most relevant photos are easy to
+  /// reach when adding a memory for a specific person.
+  Set<String> featuredPersonUids = const {},
+}) async {
   return showModalBottomSheet<PhotoPickResult>(
     context: context,
     showDragHandle: true,
-    builder: (sheetCtx) => _PhotoSourceSheet(store: store),
+    builder: (sheetCtx) => _PhotoSourceSheet(
+      store: store,
+      featuredPersonUids: featuredPersonUids,
+    ),
   );
 }
 
 class _PhotoSourceSheet extends StatelessWidget {
   final ZekraStore store;
+  final Set<String> featuredPersonUids;
 
-  const _PhotoSourceSheet({required this.store});
+  const _PhotoSourceSheet({
+    required this.store,
+    required this.featuredPersonUids,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -95,7 +107,10 @@ class _PhotoSourceSheet extends StatelessWidget {
             onTap: () async {
               final chosen = await Navigator.of(context).push<PhotoEntity>(
                 MaterialPageRoute(
-                  builder: (_) => _ZekraPhotoGridPage(store: store),
+                  builder: (_) => _ZekraPhotoGridPage(
+                    store: store,
+                    featuredPersonUids: featuredPersonUids,
+                  ),
                 ),
               );
               if (chosen == null) {
@@ -128,13 +143,44 @@ class _PhotoSourceSheet extends StatelessWidget {
 /// — and avoid — them.
 class _ZekraPhotoGridPage extends StatelessWidget {
   final ZekraStore store;
+  final Set<String> featuredPersonUids;
 
-  const _ZekraPhotoGridPage({required this.store});
+  const _ZekraPhotoGridPage({
+    required this.store,
+    required this.featuredPersonUids,
+  });
+
+  /// Photos featuring any uid in [featuredPersonUids] — either via a face
+  /// embedding linked to that person, or via a memory tagged with them.
+  bool _featuresAny(PhotoEntity photo) {
+    if (featuredPersonUids.isEmpty) return false;
+    for (final face in photo.faces) {
+      final uid = face.person.target?.uid;
+      if (uid != null && featuredPersonUids.contains(uid)) return true;
+    }
+    for (final memory in store.memoriesForPhoto(photo.uid)) {
+      for (final person in memory.people) {
+        if (featuredPersonUids.contains(person.uid)) return true;
+      }
+    }
+    return false;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final photos = store.listPhotos()
-      ..sort((a, b) => b.uploadedAt.compareTo(a.uploadedAt));
+    final all = store.listPhotos();
+    // Two passes so the featured section keeps its newest-first ordering
+    // independent of the rest.
+    final featured = <PhotoEntity>[];
+    final rest = <PhotoEntity>[];
+    for (final photo in all) {
+      (_featuresAny(photo) ? featured : rest).add(photo);
+    }
+    int byUploaded(PhotoEntity a, PhotoEntity b) =>
+        b.uploadedAt.compareTo(a.uploadedAt);
+    featured.sort(byUploaded);
+    rest.sort(byUploaded);
+    final photos = [...featured, ...rest];
     final theme = Theme.of(context);
 
     return Scaffold(

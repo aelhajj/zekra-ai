@@ -41,6 +41,19 @@ abstract class LlmService {
     Map<String, dynamic> result,
   );
 
+  /// "We already know which tool to call." Push a synthetic user turn +
+  /// assistant tool-call + tool-response into the session history and ask
+  /// the model for prose only — skipping the model's usual "is whos_with_me
+  /// the right tool?" decide hop. Used by direct-action affordances (the
+  /// "Who's with me?" home tile) where the intent is unambiguous and the
+  /// extra LLM round-trip is wasted latency.
+  Future<ModelResponse> sendPrecalledTool({
+    required String userText,
+    required String toolName,
+    required Map<String, dynamic> toolArgs,
+    required String toolResult,
+  });
+
   /// Drop intermediate tool turns from the session, replaying [replayHistory]
   /// (user + assistant prose only). Used by `ChatAgent._maybeScheduleCompact`.
   Future<void> compactHistory(List<Message> replayHistory);

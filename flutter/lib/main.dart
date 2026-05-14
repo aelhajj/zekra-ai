@@ -88,6 +88,13 @@ late final ZekraStore zekraStore;
 final LlmService gemmaService = _buildLlmService();
 final faceEmbedder = FaceEmbedder();
 
+/// Cloud Gemma 4 31B-it has the headroom (and the KV budget) to consume the
+/// full teacher system prompt + verbose tool descriptions. The on-device E4B
+/// runs the lean variants because it was fine-tuned to absorb that guidance
+/// into weights. Both call sites — warm-up and `chat_tab._startFreshSession`
+/// — branch on this flag so they stay in lockstep.
+const useTeacherPrompts = _llmBackend == 'hf';
+
 /// Process-wide [ChatAgent]. One instance shared by the patient chat tab and
 /// the macOS DDS harness in `scripts/macos_chat_harness.py`, so harness runs
 /// exercise the production code path (compact, timeout, validation) instead
@@ -253,13 +260,13 @@ Future<void> _warmUpGemma() async {
         ? profile!.preferredName
         : (profile?.name ?? '');
     await gemmaService.startSession(
-      systemInstruction: buildSystemPrompt(
+      systemInstruction: (useTeacherPrompts ? buildTeacherPrompt : buildSystemPrompt)(
         now: DateTime.now(),
         patientName: patientName,
         patientDescription: profile?.description ?? '',
         homeAddress: profile?.homeAddress ?? '',
       ),
-      tools: buildZekraTools(),
+      tools: buildZekraTools(verbose: useTeacherPrompts),
     );
     final stopwatch = Stopwatch()..start();
     await gemmaService.send('Hi');

@@ -35,7 +35,12 @@ class ZekraFaceDetector {
       enableLandmarks: true,
       enableContours: false,
       performanceMode: FaceDetectorMode.accurate,
-      minFaceSize: 0.03,
+      // Bumped from 0.03 (Phase 4 default) — at 3% of frame ML Kit surfaces
+      // noise boxes and occasionally returns overlapping detections for the
+      // same face, which the downstream pipeline then turns into two
+      // FaceDetectionEntity rows / two cluster members for one person.
+      // 0.15 still catches portrait subjects comfortably.
+      minFaceSize: 0.15,
     ),
   );
 

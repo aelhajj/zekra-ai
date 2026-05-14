@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -18,11 +19,24 @@ class TtsService {
   final FlutterTts _tts;
   bool _configured = false;
 
+  /// Resolves when the currently-playing utterance finishes, errors, or is
+  /// cancelled. Bound to flutter_tts's completion/error/cancel handlers so
+  /// callers can `await speak(...)` and trust that the audio is done — the
+  /// raw `_tts.speak(...)` future resolves the moment the platform queues
+  /// the request, not when playback ends.
+  Completer<void>? _currentUtteranceDone;
+
   TtsService({FlutterTts? tts}) : _tts = tts ?? FlutterTts();
 
-  /// Speak [text] using the configured voice. Cancels any in-flight
+  /// Speak [text] and return when the platform synthesizer reports the
+  /// utterance is done (or errored / was cancelled). Cancels any in-flight
   /// utterance first so the latest reply is what the patient hears, not
   /// a backlog. No-ops on empty input.
+  ///
+  /// The hands-free chat loop relies on the returned future being a true
+  /// "playback finished" boundary — without it, mic restart fires while
+  /// TTS is still speaking and the recognizer captures the speaker output
+  /// as the patient's next message.
   Future<void> speak(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
@@ -30,11 +44,25 @@ class TtsService {
     // Stop any ongoing utterance and yield one event-loop tick so Android's
     // engine fully releases before we hand it the next utterance. Without
     // the yield, back-to-back stop+speak races on Pixel and the second
-    // speak() returns success but produces no audio.
+    // speak() returns success but produces no audio. The yield also lets
+    // the cancel handler land and resolve the prior utterance's completer
+    // before we install ours.
     await _tts.stop();
     await Future<void>.delayed(Duration.zero);
+    final completer = Completer<void>();
+    _currentUtteranceDone = completer;
     final result = await _tts.speak(trimmed);
     debugPrint('TtsService: speak() returned $result for "${_preview(trimmed)}"');
+    // If the platform rejected the speak (result != 1 on Android), no
+    // completion/error handler will fire — resolve eagerly so callers
+    // don't deadlock waiting for a non-event.
+    if (result != 1 && !completer.isCompleted) {
+      completer.complete();
+      if (identical(_currentUtteranceDone, completer)) {
+        _currentUtteranceDone = null;
+      }
+    }
+    return completer.future;
   }
 
   /// Cancel the current utterance. Call from UI when the patient toggles
@@ -54,9 +82,18 @@ class TtsService {
     if (_configured) return;
     _configured = true;
     _tts.setStartHandler(() => debugPrint('TtsService: start'));
-    _tts.setCompletionHandler(() => debugPrint('TtsService: completion'));
-    _tts.setErrorHandler((message) => debugPrint('TtsService: error $message'));
-    _tts.setCancelHandler(() => debugPrint('TtsService: cancel'));
+    _tts.setCompletionHandler(() {
+      debugPrint('TtsService: completion');
+      _resolveCurrentUtterance();
+    });
+    _tts.setErrorHandler((message) {
+      debugPrint('TtsService: error $message');
+      _resolveCurrentUtterance();
+    });
+    _tts.setCancelHandler(() {
+      debugPrint('TtsService: cancel');
+      _resolveCurrentUtterance();
+    });
     try {
       // Don't enable awaitSpeakCompletion: we explicitly stop+speak per turn
       // to interrupt the previous utterance, and awaitSpeakCompletion + an
@@ -82,6 +119,17 @@ class TtsService {
     } catch (e) {
       debugPrint('TtsService: configure threw: $e');
     }
+  }
+
+  /// Complete the current-utterance future and clear the slot. Idempotent
+  /// — flutter_tts can fire completion + cancel back-to-back on some
+  /// Android engines, and `Completer.complete()` would throw on the second
+  /// call if we didn't guard with `isCompleted`.
+  void _resolveCurrentUtterance() {
+    final completer = _currentUtteranceDone;
+    if (completer == null) return;
+    _currentUtteranceDone = null;
+    if (!completer.isCompleted) completer.complete();
   }
 
   String _preview(String text) =>

@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart';
-
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/notification_service.dart';
@@ -9,7 +7,10 @@ import '../tool_state.dart';
 String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
   final schedules = dedupedActiveSchedules(store);
   if (schedules.isEmpty) {
-    return 'No medication schedules found. A caregiver can set these up for you.';
+    return 'STEP=no_meds\n'
+        "hint: There are no medication schedules set up yet. Tell the "
+        "patient warmly that no medications are tracked and the caregiver "
+        "can set them up. Don't list anything.";
   }
 
   final lines = <String>[];
@@ -42,7 +43,14 @@ String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
         '- ${sched.medication} ${sched.dosage} at ${sched.times.join(', ')} — $status');
   }
 
-  return "Today's medications:\n${lines.join('\n')}";
+  return "STEP=meds\n"
+      "today:\n${lines.join('\n')}\n"
+      "hint: For each line, decode the status: TAKEN → 'you've already "
+      "taken it'; PENDING → 'your next dose is at <time>'; OVERDUE NOT "
+      "YET TAKEN → gently remind ('your <med> was due at <time>, want to "
+      "take it now?'); OVERDUE ALREADY MENTIONED → very brief, no nag "
+      "('your <med> is still due if you'd like'). Use natural time format "
+      "(8 AM, not 08:00).";
 }
 
 /// `today_summary` — events on the calendar, due reminders, overdue meds.
@@ -81,18 +89,6 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   // under "Due today".
   final dayStart = DateTime(now.year, now.month, now.day);
   final dayEnd = dayStart.add(const Duration(days: 1));
-  // TEMP DEBUG: dump every reminder (regardless of state/date) so we can see
-  // which got filtered out of today's window. Remove after the missing-reminder
-  // investigation lands.
-  final allReminders = store.listReminders();
-  debugPrint('today_summary DEBUG: ${allReminders.length} total reminders in '
-      'store; dayStart=$dayStart dayEnd=$dayEnd');
-  for (final r in allReminders) {
-    debugPrint('  - uid=${r.uid} done=${r.done} '
-        'category=${r.category} triggerAt=${r.triggerAt} '
-        'title="${r.title}" content="${r.content}" '
-        'medSchedule=${r.medSchedule.targetId} event=${r.event.targetId}');
-  }
   final reminders = store.listReminders(pendingOnly: true).where((r) {
     final triggerAt = r.triggerAt;
     if (triggerAt == null) return true; // anytime → always today
@@ -164,8 +160,18 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     );
   }
 
-  if (parts.isEmpty) return "Nothing scheduled for today. It's a quiet day!";
-  return parts.join('\n\n');
+  if (parts.isEmpty) {
+    return "STEP=nothing_today\n"
+        "hint: A quiet day — no events, reminders, or due meds. Say so "
+        "warmly: 'It's a quiet day, nothing scheduled.' / 'Your day is "
+        "clear.' Don't fabricate items.";
+  }
+  return "STEP=today\n${parts.join('\n\n')}\n\n"
+      "hint: Summarise the day in plain natural language. Mention scheduled "
+      "events first if any, then due reminders, then medications. Use "
+      "natural time format (10 AM, not 10:00). Keep it short — 2-3 "
+      "sentences. If there are overdue medications, mention them gently "
+      "but don't sound alarmed.";
 }
 
 /// `log_dose_taken` — patient verbally confirmed taking their meds; treat as
@@ -200,13 +206,19 @@ Future<String> logDoseTaken(
       final activeLine =
           active.isEmpty ? '(no active medications)' : '\n$active';
       return 'STEP=unknown_med\nmedication: $medicationFilter\n'
-          'active:$activeLine';
+          'active:$activeLine\n'
+          "hint: The medication name the patient mentioned doesn't match "
+          "any active prescription. Do NOT log it — there's no schedule to "
+          "log against. Gently ask if they meant one of the active "
+          "medications above, OR if it sounds non-medication ('I took a "
+          "walk', 'I had my coffee'), acknowledge warmly without trying to "
+          "log anything. Never say 'noted' or 'logged'.";
     }
   }
 
   final logged = <String>[];
   for (final schedule in targets) {
-    final unverified = store.unverifiedDosesToday(schedule)..sort();
+    final unverified = store.claimableDosesToday(schedule)..sort();
     if (unverified.isEmpty) continue;
     // Pick the slot the patient most likely meant:
     //   - If any dose is past-due → most-recent past slot. Typical case:
@@ -234,8 +246,19 @@ Future<String> logDoseTaken(
     logged.add('${schedule.medication} ${schedule.dosage}');
   }
 
-  if (logged.isEmpty) return 'STEP=nothing_due';
-  return 'STEP=logged\nmedications: ${logged.join('; ')}';
+  if (logged.isEmpty) {
+    return 'STEP=nothing_due\n'
+        "hint: The medication exists but no dose was due in the claim "
+        "window. Reply warmly and informatively — 'You've already taken "
+        "your <med> today' if a recent log exists, or 'Your next <med> "
+        "isn't due yet' if it's still upcoming. Don't say 'logged' / "
+        "'noted'.";
+  }
+  return 'STEP=logged\n'
+      'medications: ${logged.join('; ')}\n'
+      "hint: Dose recorded. Acknowledge briefly and warmly — 'Got it, "
+      "I marked your <med>.' / 'Logged your <med> dose.' / 'Glad you "
+      "took it.' Don't over-explain or recite the schedule.";
 }
 
 // ─── Helpers (also reused by ZekraStore.unverifiedDosesToday-style logic) ────

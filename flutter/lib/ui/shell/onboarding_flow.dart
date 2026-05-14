@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../auth/app_mode.dart';
 import '../shared/theme.dart';
@@ -77,20 +78,53 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Scaffold(
-      appBar: AppBar(
-        title: Text('Set up Zekra · Step ${_step + 1} of $_stepCount'),
-        leading: _step == 0
-            ? null
-            : IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: _back,
-              ),
-      ),
       body: SafeArea(
         child: Column(
           children: [
-            LinearProgressIndicator(value: (_step + 1) / _stepCount),
+            // Cleaner top: back chevron on the left (when applicable),
+            // step counter on the right, no full AppBar bar.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 12, 24, 8),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: _step == 0
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.arrow_back_rounded),
+                            onPressed: _back,
+                          ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    'Step ${_step + 1} of $_stepCount',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // Rounded segmented progress — softer than a hairline bar.
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  value: (_step + 1) / _stepCount,
+                  minHeight: 8,
+                  backgroundColor: colors.surfaceContainerHigh,
+                  valueColor: AlwaysStoppedAnimation(colors.primary),
+                ),
+              ),
+            ),
             Expanded(
               child: PageView(
                 controller: _pageController,
@@ -163,7 +197,11 @@ class _WelcomeStep extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(Icons.favorite, size: 96, color: theme.colorScheme.primary),
+          SvgPicture.asset(
+            'assets/icons/main_logo.svg',
+            width: 180,
+            height: 180,
+          ),
           gapLarge,
           Text('Welcome to Zekra',
               style: theme.textTheme.displayLarge,
@@ -202,17 +240,78 @@ class _ProfileStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(24),
+    return _StepBody(
+      title: 'Tell us about the patient',
+      subtitle:
+          'A few details so the app feels like it knows them. '
+          'Only the name and home address are required.',
+      onContinue: valid ? onNext : null,
+      child: PatientProfileForm(draft: draft, onChanged: onChanged),
+    );
+  }
+}
+
+/// Shared step scaffold: heading + subtitle, scrollable body, sticky bottom
+/// Continue button. Used by Profile + Emergency steps so the chrome stays
+/// consistent without each step re-rolling its own layout.
+class _StepBody extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final Widget child;
+  final VoidCallback? onContinue;
+
+  const _StepBody({
+    required this.title,
+    required this.subtitle,
+    required this.child,
+    required this.onContinue,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
       children: [
-        Text('Tell us about the patient',
-            style: Theme.of(context).textTheme.headlineMedium),
-        gapMedium,
-        PatientProfileForm(draft: draft, onChanged: onChanged),
-        gapLarge,
-        FilledButton(
-          onPressed: valid ? onNext : null,
-          child: const Text('Continue'),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+            children: [
+              Text(
+                title,
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                subtitle,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 28),
+              child,
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: onContinue,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(60),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                textStyle: theme.textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              child: const Text('Continue'),
+            ),
+          ),
         ),
       ],
     );
@@ -236,29 +335,13 @@ class _EmergencyStep extends StatelessWidget {
   Widget build(BuildContext context) {
     final canContinue = draft.caregiverName.trim().isNotEmpty &&
         draft.caregiverPhone.trim().isNotEmpty;
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        Text('About you, the caregiver',
-            style: Theme.of(context).textTheme.headlineMedium),
-        gapSmall,
-        Text(
-          "Your name appears in the patient's People graph as their "
-          "caregiver, and your phone is what the chat reaches for when they "
-          "ask for help. Both are required — they're how Zekra escalates if "
-          "the patient ever signals distress. If a separate emergency "
-          "contact lives elsewhere, you can add them later from caregiver "
-          "mode.",
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-        gapMedium,
-        CaregiverContactForm(draft: draft, onChanged: onChanged),
-        gapLarge,
-        FilledButton(
-          onPressed: canContinue ? onNext : null,
-          child: const Text('Continue'),
-        ),
-      ],
+    return _StepBody(
+      title: 'About you, the caregiver',
+      subtitle:
+          "Your name appears as the patient's caregiver, and your phone is "
+          "what Zekra reaches for if they ever ask for help.",
+      onContinue: canContinue ? onNext : null,
+      child: CaregiverContactForm(draft: draft, onChanged: onChanged),
     );
   }
 }
@@ -309,42 +392,29 @@ class _PinStepState extends State<_PinStep> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          gapLarge,
-          Text(widget.title, style: theme.textTheme.headlineMedium),
-          if (widget.subtitle != null) ...[
-            gapMedium,
-            Text(widget.subtitle!, style: theme.textTheme.bodyLarge),
-          ],
-          gapLarge,
-          TextField(
-            controller: _controller,
-            decoration: InputDecoration(
-              labelText: '4-digit PIN',
-              counterText: '',
-              errorText: widget.error,
-            ),
-            keyboardType: TextInputType.number,
-            obscureText: true,
-            maxLength: 4,
-            autofocus: true,
-            style: theme.textTheme.headlineLarge,
-            textAlign: TextAlign.center,
-            onChanged: (v) {
-              setState(() => _pin = v);
-            },
-          ),
-          gapLarge,
-          FilledButton(
-            onPressed: _pin.length == 4 ? () => widget.onPin(_pin) : null,
-            child: const Text('Continue'),
-          ),
-        ],
+    return _StepBody(
+      title: widget.title,
+      subtitle: widget.subtitle ?? '',
+      onContinue:
+          _pin.length == 4 ? () => widget.onPin(_pin) : null,
+      child: TextField(
+        controller: _controller,
+        decoration: InputDecoration(
+          labelText: '4-digit PIN',
+          counterText: '',
+          errorText: widget.error,
+        ),
+        keyboardType: TextInputType.number,
+        obscureText: true,
+        maxLength: 4,
+        autofocus: true,
+        style: theme.textTheme.headlineLarge?.copyWith(letterSpacing: 12),
+        textAlign: TextAlign.center,
+        onChanged: (v) {
+          setState(() => _pin = v);
+        },
       ),
     );
   }
 }
+

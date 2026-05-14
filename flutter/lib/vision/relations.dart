@@ -48,38 +48,84 @@ class RelationGraphSnapshot {
 String describeRelationToSelf(String personUid, RelationGraphSnapshot g) {
   final selfUid = g.selfUid;
   if (selfUid == null) return 'unknown';
-  if (!g.peopleByUid.containsKey(personUid)) return 'unknown';
+  final person = g.peopleByUid[personUid];
+  if (person == null) return 'unknown';
   if (personUid == selfUid) return 'you';
 
   final view = _GraphView(g);
+  final gender = person.gender;
 
   // Depth-1 kinship from SELF.
-  if (view.spousesOf(selfUid).contains(personUid)) return 'spouse';
-  if (view.childrenOf(selfUid).contains(personUid)) return 'child';
-  if (view.parentsOf(selfUid).contains(personUid)) return 'parent';
-  if (view.siblingsOf(selfUid).contains(personUid)) return 'sibling';
+  if (view.spousesOf(selfUid).contains(personUid)) {
+    return _byGender(gender, female: 'wife', male: 'husband', neutral: 'spouse');
+  }
+  if (view.childrenOf(selfUid).contains(personUid)) {
+    return _byGender(gender, female: 'daughter', male: 'son', neutral: 'child');
+  }
+  if (view.parentsOf(selfUid).contains(personUid)) {
+    return _byGender(gender, female: 'mother', male: 'father', neutral: 'parent');
+  }
+  if (view.siblingsOf(selfUid).contains(personUid)) {
+    return _byGender(gender, female: 'sister', male: 'brother', neutral: 'sibling');
+  }
 
   // Depth-2 kinship from SELF.
   for (final mid in view.childrenOf(selfUid)) {
-    if (view.childrenOf(mid).contains(personUid)) return 'grandchild';
-    if (view.spousesOf(mid).contains(personUid)) return 'child-in-law';
+    if (view.childrenOf(mid).contains(personUid)) {
+      return _byGender(gender,
+          female: 'granddaughter', male: 'grandson', neutral: 'grandchild');
+    }
+    if (view.spousesOf(mid).contains(personUid)) {
+      return _byGender(gender,
+          female: 'daughter-in-law',
+          male: 'son-in-law',
+          neutral: 'child-in-law');
+    }
   }
   for (final mid in view.parentsOf(selfUid)) {
-    if (view.parentsOf(mid).contains(personUid)) return 'grandparent';
+    if (view.parentsOf(mid).contains(personUid)) {
+      return _byGender(gender,
+          female: 'grandmother',
+          male: 'grandfather',
+          neutral: 'grandparent');
+    }
     if (view.spousesOf(mid).contains(personUid)) {
       // Step-parent territory in real life; for MVP we treat the spouse of a
       // parent as a parent unless they're already SELF's parent directly.
-      if (!view.parentsOf(selfUid).contains(personUid)) return 'parent';
+      if (!view.parentsOf(selfUid).contains(personUid)) {
+        return _byGender(gender,
+            female: 'mother', male: 'father', neutral: 'parent');
+      }
     }
-    if (view.siblingsOf(mid).contains(personUid)) return 'aunt/uncle';
+    if (view.siblingsOf(mid).contains(personUid)) {
+      return _byGender(gender, female: 'aunt', male: 'uncle', neutral: 'aunt/uncle');
+    }
   }
   for (final mid in view.spousesOf(selfUid)) {
-    if (view.parentsOf(mid).contains(personUid)) return 'parent-in-law';
-    if (view.siblingsOf(mid).contains(personUid)) return 'sibling-in-law';
+    if (view.parentsOf(mid).contains(personUid)) {
+      return _byGender(gender,
+          female: 'mother-in-law',
+          male: 'father-in-law',
+          neutral: 'parent-in-law');
+    }
+    if (view.siblingsOf(mid).contains(personUid)) {
+      return _byGender(gender,
+          female: 'sister-in-law',
+          male: 'brother-in-law',
+          neutral: 'sibling-in-law');
+    }
   }
   for (final mid in view.siblingsOf(selfUid)) {
-    if (view.spousesOf(mid).contains(personUid)) return 'sibling-in-law';
-    if (view.childrenOf(mid).contains(personUid)) return 'niece/nephew';
+    if (view.spousesOf(mid).contains(personUid)) {
+      return _byGender(gender,
+          female: 'sister-in-law',
+          male: 'brother-in-law',
+          neutral: 'sibling-in-law');
+    }
+    if (view.childrenOf(mid).contains(personUid)) {
+      return _byGender(gender,
+          female: 'niece', male: 'nephew', neutral: 'niece/nephew');
+    }
   }
 
   // Non-kin: flat tag stored on either direction of the SELF↔person edge.
@@ -93,6 +139,22 @@ String describeRelationToSelf(String personUid, RelationGraphSnapshot g) {
   }
 
   return 'family';
+}
+
+String _byGender(
+  String? gender, {
+  required String female,
+  required String male,
+  required String neutral,
+}) {
+  switch (gender) {
+    case 'female':
+      return female;
+    case 'male':
+      return male;
+    default:
+      return neutral;
+  }
 }
 
 /// Narrative wrapper: `"your son-in-law"` or `"your spouse, Omar"` style

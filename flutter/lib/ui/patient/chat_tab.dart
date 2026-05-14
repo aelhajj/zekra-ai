@@ -45,13 +45,28 @@ class _ChatTabState extends State<ChatTab> {
   final _messages = <_DisplayMessage>[];
   bool _sending = false;
   bool _listening = false;
-  bool _speakReplies = false;
+  bool _speakReplies = true;
+
+  // Hands-free mode: when true, the mic auto-restarts after each assistant
+  // reply (and after TTS playback, if any). Tapping the mic off flips this
+  // to false so the patient can opt out of the always-listening loop
+  // without it springing back on every reply. Re-enabled when the patient
+  // taps the mic back on.
+  bool _micAutoMode = true;
 
   // Serializes consecutive _send() calls so a voice message that lands while
   // a previous reply is still in flight gets queued instead of dropped.
   // Replaces the old `if (_sending) return` short-circuit, which made the
   // mic feel locked until the prior reply finished.
   Future<void> _sendChain = Future.value();
+
+  // Short pause between rendering an assistant bubble and starting TTS so
+  // the patient sees the message land before the voice starts. 500 ms is
+  // enough for the bubble's pop animation + a beat to orient. Cancelled
+  // when a new send fires, the user mutes, or the tab disposes — otherwise
+  // a stale reply could speak after the patient has already moved on.
+  static const _ttsLeadIn = Duration(milliseconds: 500);
+  Timer? _ttsSpeakDelay;
 
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
@@ -65,7 +80,14 @@ class _ChatTabState extends State<ChatTab> {
     _store = zekraStore;
     _profileRepo = PatientProfileRepository(_store);
     _settingsRepo = SettingsRepository(_store);
-    _speakReplies = _settingsRepo.get()?.speakRepliesEnabled ?? false;
+    // Read the live cache, not `get()?.speakRepliesEnabled` — that entity
+    // field isn't actually maintained right now (see SettingsRepository's
+    // `setSpeakRepliesEnabled` TODO; the setter is cache-only). Reading
+    // the entity meant existing installs were pinned to whatever value
+    // their SettingsEntity was first written with, ignoring later default
+    // changes — the bug that made "default speaker on" not stick on
+    // upgrade.
+    _speakReplies = _settingsRepo.speakRepliesEnabled;
     if (_speakReplies) {
       // User had the speaker on last session — warm the TTS engine now so
       // the first reply this session reads aloud without the cold delay.
@@ -86,6 +108,16 @@ class _ChatTabState extends State<ChatTab> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _controller.text = widget.initialMessage!;
         _send();
+      });
+    } else {
+      // No synthetic prompt — auto-start the mic so the patient can just
+      // speak when the chat opens, no button tap required. Matches the
+      // hands-free affordance the patient shell's `_TalkTile` already
+      // gives outside chat. `onFinal` auto-sends after `pauseFor` of
+      // silence, so the round trip is: open chat → speak → silence → reply.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_onMicTap());
       });
     }
   }
@@ -111,10 +143,19 @@ class _ChatTabState extends State<ChatTab> {
   ///      ChatTab mount → reset. The patient sees an empty conversation,
   ///      so the model must too — otherwise "where are my keys" gets
   ///      answered from KV-cached context the patient never saw.
+  // Snapshot at mount time so `_ensureSession` can tell "history from a
+  // previous mount" (reset) apart from "history we just built this mount"
+  // (keep — otherwise helpState ramps, slimHistory replay, and the model's
+  // KV cache all get nuked on every single send after the first).
+  bool _sessionPrimed = false;
+
   Future<void> _ensureSession() async {
-    if (!gemmaService.hasSession || _agent.hasHistory) {
+    final needsReset = !gemmaService.hasSession ||
+        (!_sessionPrimed && _agent.hasHistory);
+    if (needsReset) {
       await _startFreshSession();
     }
+    _sessionPrimed = true;
   }
 
   /// Build a fresh Gemma session against the current profile + tool set.
@@ -141,13 +182,13 @@ class _ChatTabState extends State<ChatTab> {
         ? profile!.preferredName
         : (profile?.name ?? '');
     await gemmaService.startSession(
-      systemInstruction: buildSystemPrompt(
+      systemInstruction: (useTeacherPrompts ? buildTeacherPrompt : buildSystemPrompt)(
         now: DateTime.now(),
         patientName: patientName,
         patientDescription: profile?.description ?? '',
         homeAddress: profile?.homeAddress ?? '',
       ),
-      tools: buildZekraTools(),
+      tools: buildZekraTools(verbose: useTeacherPrompts),
     );
   }
 
@@ -169,6 +210,12 @@ class _ChatTabState extends State<ChatTab> {
   }
 
   Future<void> _sendOnce(String text) async {
+    // Cancel any pending TTS lead-in from the prior assistant turn so a
+    // stale reply doesn't start speaking after the patient has moved on,
+    // and stop any in-flight playback for the same reason.
+    _ttsSpeakDelay?.cancel();
+    _ttsSpeakDelay = null;
+    unawaited(_tts.stop());
     setState(() {
       _messages.add(_DisplayMessage(role: 'user', text: text));
       _sending = true;
@@ -188,7 +235,18 @@ class _ChatTabState extends State<ChatTab> {
       ]);
       _agent.currentLocation = results[0] as String;
       _agent.distanceFromHomeKm = results[1] as double?;
-      final reply = await _agent.send(text);
+      // Direct-action shortcut: tapping the "Who's with me?" home tile
+      // sends the canonical prompt as the message. The intent is
+      // unambiguous, so we skip the model's "decide which tool" round
+      // trip and dispatch `whos_with_me` directly. The model still
+      // produces the warm/personalized prose afterwards — we just save
+      // ~1-3s of latency by not asking it to choose the tool.
+      final reply = text == _whosWithMePrompt
+          ? await _agent.invokeTool(
+              userText: text,
+              toolName: 'whos_with_me',
+            )
+          : await _agent.send(text);
       final attachments = _agent.lastAttachments;
       if (!mounted) return;
       setState(() {
@@ -198,14 +256,27 @@ class _ChatTabState extends State<ChatTab> {
           attachments: attachments,
         ));
       });
-      if (_speakReplies) {
-        unawaited(
-          _tts.speak(reply).catchError(
-            (Object e, StackTrace s) =>
-                debugPrint('chat_tab: tts.speak failed: $e\n$s'),
-          ),
-        );
-      }
+      _ttsSpeakDelay?.cancel();
+      _ttsSpeakDelay = Timer(_ttsLeadIn, () async {
+        if (!mounted) return;
+        if (_speakReplies) {
+          try {
+            // Await completion so mic restart waits for TTS to finish —
+            // otherwise the recognizer captures the speaker output as
+            // patient speech. flutter_tts resolves `speak` when the queue
+            // drains, which is exactly the boundary we want.
+            await _tts.speak(reply);
+          } catch (e, s) {
+            debugPrint('chat_tab: tts.speak failed: $e\n$s');
+          }
+        }
+        // Hands-free re-arm: only restart mic if the patient hasn't
+        // tapped it off and isn't already listening (a new turn may have
+        // started while TTS was playing).
+        if (mounted && _micAutoMode && !_listening) {
+          unawaited(_onMicTap());
+        }
+      });
     } catch (e, s) {
       debugPrint('chat_tab: send failed: $e\n$s');
       final reason = _gentleReasonFor(e);
@@ -242,6 +313,10 @@ class _ChatTabState extends State<ChatTab> {
       // doesn't pay the ~500-1000ms cold-start cost.
       unawaited(_tts.warmUp());
     } else {
+      // Cancel any pending 500ms lead-in so a muted reply can't fire
+      // through after the toggle.
+      _ttsSpeakDelay?.cancel();
+      _ttsSpeakDelay = null;
       await _tts.stop();
     }
   }
@@ -257,12 +332,16 @@ class _ChatTabState extends State<ChatTab> {
     // previous one. The send queue (`_sendChain`) handles ordering.
     if (_listening) {
       // Reset the icon immediately so the patient sees the tap landed, even
-      // if the platform recognizer takes a beat to release the mic.
+      // if the platform recognizer takes a beat to release the mic. Also
+      // disables hands-free so a tap-off isn't undone by the next reply.
       setState(() => _listening = false);
+      _micAutoMode = false;
       await _speech.cancel();
       return;
     }
     setState(() => _listening = true);
+    // Tapping mic on re-enables hands-free for subsequent replies.
+    _micAutoMode = true;
     await _speech.start(
       // Patients with Alzheimer's pause mid-thought to gather words —
       // a 1.2s silence threshold cuts them off mid-sentence. 3s is the
@@ -393,6 +472,7 @@ class _ChatTabState extends State<ChatTab> {
 
   @override
   void dispose() {
+    _ttsSpeakDelay?.cancel();
     _speech.cancel();
     _tts.stop();
     _controller.dispose();
@@ -616,7 +696,6 @@ class _MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     if (message.role == 'capabilities') return const _CapabilitiesCard();
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final isUser = message.role == 'user';
 
     final hasText = message.text.isNotEmpty;
@@ -624,6 +703,17 @@ class _MessageBubble extends StatelessWidget {
     final semanticLabel = hasText
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
+
+    // Soft, low-saturation bubbles — the seed-derived primaryContainer read
+    // as too vivid/neon against the pale lavender scaffold. Pull both toward
+    // the same off-white/lavender hue family as the input fields.
+    const userBubbleColor = Color(0xFFEADFF5);
+    const userBubbleText = Color(0xFF3A1F4F);
+    // Assistant bubble was near-invisible against the pale lavender scaffold
+    // (#F6F0FB) — bumped to a warm off-white so the bubble still reads as
+    // a distinct surface without going neon.
+    const assistantBubbleColor = Color(0xFFFFFFFF);
+    const assistantBubbleText = Color(0xFF2C2433);
 
     final bubble = Semantics(
       label: semanticLabel,
@@ -633,7 +723,7 @@ class _MessageBubble extends StatelessWidget {
           vertical: hasText ? 12 : 8,
         ),
         decoration: BoxDecoration(
-          color: isUser ? colors.primaryContainer : colors.surfaceContainerHighest,
+          color: isUser ? userBubbleColor : assistantBubbleColor,
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(16),
             topRight: const Radius.circular(16),
@@ -660,7 +750,7 @@ class _MessageBubble extends StatelessWidget {
               Text(
                 message.text,
                 style: theme.textTheme.bodyLarge?.copyWith(
-                  color: isUser ? colors.onPrimaryContainer : colors.onSurface,
+                  color: isUser ? userBubbleText : assistantBubbleText,
                 ),
               ),
             ],
@@ -1013,17 +1103,21 @@ class _CaregiverCallAttachmentCard extends StatelessWidget {
     final hasName = name != null && name.isNotEmpty;
     final title = hasName ? 'Call $name' : 'Call your caregiver';
 
+    // Reassuring lavender container (the app's primary tone) instead of the
+    // alarm-red `errorContainer`. The point of this card is "you have a
+    // person to reach out to" — should feel like an option, not a fire
+    // alarm. Plain `phone` outline icon for the same reason.
     return Card(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      color: colors.errorContainer,
+      color: colors.primaryContainer,
       child: InkWell(
         onTap: () => _placeCall(context),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(Icons.phone_in_talk, color: colors.onErrorContainer),
+              Icon(Icons.phone_outlined, color: colors.onPrimaryContainer),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -1031,16 +1125,16 @@ class _CaregiverCallAttachmentCard extends StatelessWidget {
                   children: [
                     Text(title,
                         style: theme.textTheme.titleMedium
-                            ?.copyWith(color: colors.onErrorContainer)),
+                            ?.copyWith(color: colors.onPrimaryContainer)),
                     const SizedBox(height: 4),
                     Text(attachment.phone,
                         style: theme.textTheme.bodyMedium
-                            ?.copyWith(color: colors.onErrorContainer)),
+                            ?.copyWith(color: colors.onPrimaryContainer)),
                   ],
                 ),
               ),
               Icon(Icons.arrow_forward_ios,
-                  size: 16, color: colors.onErrorContainer),
+                  size: 16, color: colors.onPrimaryContainer),
             ],
           ),
         ),

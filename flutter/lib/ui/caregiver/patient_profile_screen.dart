@@ -137,6 +137,52 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
     }
   }
 
+  Future<void> _resetAllData() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reset all data?'),
+        content: const Text(
+          'This permanently deletes:\n'
+          '• Patient profile, PIN, and settings\n'
+          '• Family (people, photos, faces, relationships)\n'
+          '• Memories and notes\n'
+          '• Reminders, events, medication schedules, and dose logs\n'
+          '• Saved places\n\n'
+          'The downloaded Gemma model is kept — you will NOT need to re-download it.\n\n'
+          'You will be taken back to onboarding.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Reset everything'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final store = ref.read(zekraStoreProvider);
+    store.wipeAll();
+    // Force AppModeController back to onboarding (no profile + no pinHash).
+    ref.invalidate(appModeProvider);
+    ref.invalidate(patientProfileProvider);
+    if (!mounted) return;
+    // Pop the caregiver shell so the root navigator's AppMode resolver
+    // routes to the onboarding screen on the next frame.
+    Navigator.of(context, rootNavigator: true)
+        .popUntil((route) => route.isFirst);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('All data cleared.')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -196,6 +242,26 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
               onTap: _loadDemoFamily,
             ),
           ],
+          gapLarge,
+          const Divider(),
+          gapMedium,
+          Text('Danger zone',
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    color: Theme.of(context).colorScheme.error,
+                  )),
+          gapSmall,
+          ListTile(
+            leading: Icon(Icons.restart_alt,
+                color: Theme.of(context).colorScheme.error),
+            title: const Text('Reset all data'),
+            subtitle: const Text(
+              'Clears profile, family, photos, memories, reminders, '
+              'meds, and notes. The Gemma model file is preserved — '
+              'no re-download needed.',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _resetAllData,
+          ),
         ],
         ),
       ),

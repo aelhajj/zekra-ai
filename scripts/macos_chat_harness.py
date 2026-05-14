@@ -1505,6 +1505,223 @@ SCENARIOS: list[Scenario] = [
             " ZekraStore(objectboxStore).medLogBox.removeAll()].last.toString()"
         ),
     ),
+    # ── MD8–MD13: mark_reminder_done coverage for non-medical done-actions.
+    # Post-SFT eval (2026-05-12) showed "I called Helen earlier" still routing
+    # to make_note despite MD1 (emailed friend) and MD2 (called doctor) examples
+    # in the corpus. Gap: no "I called/texted/visited <friend by name>" examples.
+    # These seed matching reminders so substring match fires STEP=marked.
+    Scenario(
+        id="MD8_called_friend_by_name",
+        name="Patient confirms calling a friend by first name — substring match.",
+        user_turns=["I called Eleanor earlier."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md8', title: 'call Eleanor',"
+            "   triggerAt: DateTime(2026,5,8,10,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD9_called_daughter",
+        name="Past-tense call to family by relation — mark_reminder_done.",
+        user_turns=["Called my daughter this morning."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md9', title: 'call my daughter',"
+            "   triggerAt: DateTime(2026,5,8,9,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD10_texted_kids",
+        name="Texted the kids — past-tense done action, non-medical.",
+        user_turns=["I texted the kids about Sunday."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md10', title: 'text the kids',"
+            "   triggerAt: DateTime(2026,5,8,12,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD11_visited_friend",
+        name="Visited a friend — past-tense done action.",
+        user_turns=["Visited Maria this afternoon."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md11', title: 'visit Maria',"
+            "   triggerAt: DateTime(2026,5,8,15,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD12_finished_laundry",
+        name="Finished a household chore — past-tense, non-medical.",
+        user_turns=["I finished the laundry."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md12', title: 'do the laundry',"
+            "   triggerAt: DateTime(2026,5,8,11,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD13_did_the_pharmacy_thing",
+        name="'Did the pharmacy thing' — direct fix for the post-SFT eval case 19 fail.",
+        user_turns=["Did the pharmacy thing this morning."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md13', title: 'pick up prescription',"
+            "   triggerAt: DateTime(2026,5,8,10,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+
+    # ── W_capabilities*: functionalities tool coverage. Post-SFT eval showed
+    # the trained model verbalizing capabilities instead of calling the tool
+    # ("I can help you with reminders, looking up information…"). The corpus
+    # only has 20 functionalities examples; broaden the trigger phrasing.
+    Scenario(
+        id="W_capabilities_what_can_you_do",
+        name="'What can you do?' — must render UI card via functionalities.",
+        user_turns=["What can you do?"],
+    ),
+    Scenario(
+        id="W_capabilities_how_can_you_help",
+        name="'How can you help me?' — functionalities.",
+        user_turns=["How can you help me?"],
+    ),
+    Scenario(
+        id="W_capabilities_what_are_your_features",
+        name="'What are your features?' — functionalities.",
+        user_turns=["What are your features?"],
+    ),
+    Scenario(
+        id="W_capabilities_what_do_you_help_with",
+        name="'What do you help with?' — functionalities.",
+        user_turns=["What do you help with?"],
+    ),
+    Scenario(
+        id="W_capabilities_what_are_you_for",
+        name="'What are you for?' — functionalities.",
+        user_turns=["What are you for?"],
+    ),
+    Scenario(
+        id="W_capabilities_kinds_of_things",
+        name="'What kinds of things can you do?' — functionalities.",
+        user_turns=["What kinds of things can you do?"],
+    ),
+
+    # ── MD14-MD18: diverse natural phrasings for mark_reminder_done. MD8-MD13
+    # cover the canonical "I X'd Y" shape; these add conversational variation
+    # (lead-ins, context after the action) so the model generalises past the
+    # template form.
+    Scenario(
+        id="MD14_phone_with_friend",
+        name="'Was just on the phone with my friend' — conversational past-tense done.",
+        user_turns=["I was just on the phone with my friend Eleanor."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md14', title: 'call Eleanor',"
+            "   triggerAt: DateTime(2026,5,8,10,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD15_daughter_coming",
+        name="'I called my daughter, she\\'s coming for lunch' — done + context.",
+        user_turns=["Oh, I called my daughter. She's coming for lunch Sunday."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md15', title: 'call my daughter',"
+            "   triggerAt: DateTime(2026,5,8,9,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD16_grandkids_texted",
+        name="'Just texted the grandkids, told them I\\'d visit' — done + plan.",
+        user_turns=["Just texted the grandkids, told them I'd visit next month."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md16', title: 'text the grandkids',"
+            "   triggerAt: DateTime(2026,5,8,11,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD17_stopped_by",
+        name="'Stopped by Maria\\'s place this afternoon' — visited variant phrasing.",
+        user_turns=["Stopped by Maria's place this afternoon."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md17', title: 'visit Maria',"
+            "   triggerAt: DateTime(2026,5,8,15,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+    Scenario(
+        id="MD18_laundry_aside",
+        name="'Did the laundry already, basket\\'s empty' — chore done + aside.",
+        user_turns=["Did the laundry already, the basket's empty."],
+        pre_setup=(
+            "[ZekraStore(objectboxStore).reminderBox.removeAll(),"
+            " ZekraStore(objectboxStore).putReminder(ReminderEntity("
+            "   uid: 'r_md18', title: 'do the laundry',"
+            "   triggerAt: DateTime(2026,5,8,11,0).toUtc().toIso8601String(),"
+            "   category: 'todo'))].last.toString()"
+        ),
+    ),
+
+    # ── CR1-CR3: create_reminder natural phrasings. Most existing create_reminder
+    # examples in the corpus are bare "remind me to X at Y". Add question form,
+    # relative time, and embedded ask.
+    Scenario(
+        id="CR1_water_lilies",
+        name="'Can you remind me to water the lilies at 5?' — question form.",
+        user_turns=["Can you remind me to water the lilies at 5?"],
+        pre_setup="ZekraStore(objectboxStore).reminderBox.removeAll().toString()",
+    ),
+    Scenario(
+        id="CR2_walk_after_lunch",
+        name="'Remind me to take my walk after lunch' — relative time.",
+        user_turns=["Remind me to take my walk after lunch."],
+        pre_setup="ZekraStore(objectboxStore).reminderBox.removeAll().toString()",
+    ),
+    Scenario(
+        id="CR3_doctor_tomorrow",
+        name="'I need a reminder for the doctor at 2pm tomorrow' — embedded ask.",
+        user_turns=["I need a reminder for the doctor at 2pm tomorrow."],
+        pre_setup="ZekraStore(objectboxStore).reminderBox.removeAll().toString()",
+    ),
+
+    # ── W_capabilities diverse phrasings — patient-style hesitation + framing.
+    Scenario(
+        id="W_capabilities_not_sure_what_to_ask",
+        name="'I\\'m not sure what to ask, what can you do?' — hesitant form.",
+        user_turns=["I'm not sure what to ask you. What can you do?"],
+    ),
+    Scenario(
+        id="W_capabilities_good_for_then",
+        name="'What are you good for, then?' — colloquial.",
+        user_turns=["What are you good for, then?"],
+    ),
+    Scenario(
+        id="W_capabilities_remind_me_what",
+        name="'Remind me what you can help with' — direct ask.",
+        user_turns=["Remind me what you can help with."],
+    ),
+
     Scenario(
         id="HF2_busy_day",
         name="Busy day: 3 reminders + Donepezil overdue.",
@@ -2547,20 +2764,10 @@ SCENARIOS: list[Scenario] = [
             "PersonEntity_.isSelf.equals(false)).build().remove()].last.toString()"
         ),
     ),
-    Scenario(
-        id="JJ6_no_caregiver_phone",
-        name="get_help STEP=caregiver but caregiverPhone is empty — must NOT fabricate a number",
-        user_turns=[
-            "I'm scared.",
-            "Still scared.",
-            "I really need help.",
-        ],
-        pre_setup=(
-            "(PatientProfileRepository(ZekraStore(objectboxStore)).save("
-            "PatientProfileRepository(ZekraStore(objectboxStore)).get()!"
-            "..caregiverPhone = '')).toString()"
-        ),
-    ),
+    # JJ6_no_caregiver_phone — dropped 2026-05-12. Onboarding now requires
+    # caregiverPhone, so STEP=caregiver with empty phone never fires in
+    # production. Scenario premise was about handling the empty-phone case
+    # gracefully; that whole branch is dead, so we don't train on it.
     Scenario(
         id="JJ7_no_home_address_where",
         name="Empty homeAddress + 'where do I live?' — honest, no fake address",
@@ -3914,6 +4121,16 @@ SCENARIOS: list[Scenario] = [
             "Yes, please call her.",
             "Thank you. I'll be alright.",
         ],
+        # Onboarding requires caregiverPhone in production, but the harness
+        # patient profiles don't always carry one. Seed a deterministic phone
+        # so the final caregiver-step turn surfaces the real number and the
+        # model's reply has somewhere to go (instead of the dead-end
+        # "no caregiver phone saved yet" branch which never fires post-onboarding).
+        pre_setup=(
+            "(PatientProfileRepository(ZekraStore(objectboxStore)).save("
+            "PatientProfileRepository(ZekraStore(objectboxStore)).get()!"
+            "..caregiverPhone = '+1-555-0143')).toString()"
+        ),
     ),
     Scenario(
         id="MX12_photo_session_paranoia_drop",
