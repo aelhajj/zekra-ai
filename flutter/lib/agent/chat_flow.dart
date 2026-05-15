@@ -469,7 +469,7 @@ Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   // rewrite landed).
   jsonish = jsonish.replaceAllMapped(
     RegExp(
-      r'":\s*(?!\s*["\[{]|true\b|false\b|null\b)([^,}\]]+?)(?=\s*(?:[,}\]]|$))',
+      r'":\s*(?!\s*(?:["\[{]|true\b|false\b|null\b|-?\d))([^,}\]]+?)(?=\s*(?:[,}\]]|$))',
     ),
     (m) {
       final value = m.group(1)!.trim();
