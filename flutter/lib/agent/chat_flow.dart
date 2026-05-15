@@ -329,9 +329,10 @@ class ChatAgent {
   static String get _strictRecoveryNudge =>
       PromptLoader.instance.prompt('strict_recovery_nudge');
 
-  /// flutter_gemma 0.14.0 only matches Gemma 3-style `<tool_code>` blocks,
-  /// so Gemma 4's native `<|tool_call>...<tool_call|>` envelope arrives as
-  /// plain text. We parse it here and synthesize structured calls.
+  /// Model emits `<|tool_call>...<tool_call|>` envelope strings as plain
+  /// text (SFT-trained format). Parse them out ourselves; the SDK's
+  /// FunctionCallResponse branch is kept for portability with canonical
+  /// models if we ever ship one.
   List<FunctionCallResponse> _extractCalls(ModelResponse response) {
     if (response is FunctionCallResponse) return [response];
     if (response is ParallelFunctionCallResponse) return response.calls;

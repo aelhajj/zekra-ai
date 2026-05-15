@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:uuid/uuid.dart';
 
 import '../models/entities.dart';
@@ -308,8 +309,9 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   const uuid = Uuid();
 
   // ─── Wipe transient graph ────────────────────────────────────────────────
-  // Keep med schedules (Donepezil canonical) + photos/faces. Remove
-  // everything that's pool-specific so re-seeding doesn't accumulate.
+  // Pool entries now carry their own med_schedules / reminders / events_today,
+  // so we wipe meds too. Photos/faces are KEPT so the ArcFace embedder rows
+  // stay valid across pool swaps.
   store.personBox.query(PersonEntity_.isSelf.equals(false)).build().remove();
   store.memoryBox.removeAll();
   store.eventBox.removeAll();
@@ -317,6 +319,7 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   store.reminderBox.removeAll();
   store.noteBox.removeAll();
   store.medLogBox.removeAll();
+  store.medScheduleBox.removeAll();
 
   // ─── Patient profile ─────────────────────────────────────────────────────
   final repo = PatientProfileRepository(store);
@@ -417,15 +420,87 @@ Future<DemoSeedSummary> seedFromPoolEntry({
     store.putPerson(person);
   });
 
+  // ─── Med schedules ───────────────────────────────────────────────────────
+  for (final mm in entry.medSchedules) {
+    store.putMedSchedule(MedScheduleEntity(
+      uid: uuid.v4(),
+      medication: mm.medication,
+      dosage: mm.dosage,
+      timesJson: jsonEncode(mm.times),
+      notes: mm.notes,
+    ));
+  }
+
+  // ─── Reminders (trigger_in_hours interpreted as offset from now) ─────────
+  final now = DateTime.now();
+  for (final rr in entry.reminders) {
+    final triggerAt = rr.triggerInHours == null
+        ? ''
+        : now.add(Duration(minutes: (rr.triggerInHours! * 60).round()))
+            .toIso8601String();
+    final reminder = ReminderEntity(
+      uid: uuid.v4(),
+      title: rr.title,
+      content: rr.content,
+      triggerAt: triggerAt,
+    );
+    if (rr.withPerson != null) {
+      final person = peopleByName[rr.withPerson];
+      if (person != null) reminder.person.target = person;
+    }
+    store.putReminder(reminder);
+  }
+
+  // ─── Events today (hours_from_now interpreted as offset from now) ────────
+  for (final ee in entry.eventsToday) {
+    final eventDate = ee.hoursFromNow == null
+        ? now.toIso8601String()
+        : now.add(Duration(minutes: (ee.hoursFromNow! * 60).round()))
+            .toIso8601String();
+    final event = EventEntity(
+      uid: uuid.v4(),
+      title: ee.title,
+      description: ee.description,
+      eventDate: eventDate,
+      eventType: ee.type,
+    );
+    if (ee.withPerson != null) {
+      final person = peopleByName[ee.withPerson];
+      if (person != null) event.person.target = person;
+    }
+    store.putEvent(event);
+  }
+
   return DemoSeedSummary(
     people: peopleByName.length,
     relationships: relationshipCount,
     memories: memoryEntities.length,
-    events: 0,
-    reminders: 0,
-    medSchedules: 0,
+    events: entry.eventsToday.length,
+    reminders: entry.reminders.length,
+    medSchedules: entry.medSchedules.length,
     photos: 0,
     faces: 0,
+  );
+}
+
+/// Convenience: read `assets/seed_pool.json` and seed the entry with the
+/// given `name`. Throws [DemoSeedRefused] if the entry isn't present.
+Future<DemoSeedSummary> seedFromPoolAsset({
+  required ZekraStore store,
+  required String name,
+}) async {
+  final raw = await rootBundle.loadString('assets/seed_pool.json');
+  final pool = jsonDecode(raw) as Map<String, dynamic>;
+  final entry = pool[name];
+  if (entry == null) {
+    throw DemoSeedRefused(
+      'Pool entry "$name" not found in assets/seed_pool.json. '
+      'Available: ${pool.keys.join(", ")}.',
+    );
+  }
+  return seedFromPoolEntry(
+    store: store,
+    poolEntry: entry as Map<String, dynamic>,
   );
 }
 
@@ -440,6 +515,9 @@ class PoolEntry {
   final String caregiverLabel;
   final List<PoolPerson> people;
   final List<PoolMemory> memories;
+  final List<PoolMedSchedule> medSchedules;
+  final List<PoolReminder> reminders;
+  final List<PoolEvent> eventsToday;
 
   const PoolEntry({
     required this.name,
@@ -449,6 +527,9 @@ class PoolEntry {
     required this.caregiverLabel,
     required this.people,
     required this.memories,
+    required this.medSchedules,
+    required this.reminders,
+    required this.eventsToday,
   });
 
   factory PoolEntry.fromJson(Map<String, dynamic> json) {
@@ -466,6 +547,90 @@ class PoolEntry {
           .cast<Map<String, dynamic>>()
           .map(PoolMemory.fromJson)
           .toList(),
+      medSchedules: ((json['med_schedules'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolMedSchedule.fromJson)
+          .toList(),
+      reminders: ((json['reminders'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolReminder.fromJson)
+          .toList(),
+      eventsToday: ((json['events_today'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolEvent.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class PoolMedSchedule {
+  final String medication;
+  final String dosage;
+  final List<String> times;
+  final String notes;
+
+  const PoolMedSchedule({
+    required this.medication,
+    required this.dosage,
+    required this.times,
+    required this.notes,
+  });
+
+  factory PoolMedSchedule.fromJson(Map<String, dynamic> json) {
+    return PoolMedSchedule(
+      medication: json['medication'] as String,
+      dosage: _str(json, 'dosage'),
+      times: ((json['times'] as List?) ?? const []).cast<String>(),
+      notes: _str(json, 'notes'),
+    );
+  }
+}
+
+class PoolReminder {
+  final String title;
+  final String content;
+  final num? triggerInHours;
+  final String? withPerson;
+
+  const PoolReminder({
+    required this.title,
+    required this.content,
+    required this.triggerInHours,
+    required this.withPerson,
+  });
+
+  factory PoolReminder.fromJson(Map<String, dynamic> json) {
+    return PoolReminder(
+      title: json['title'] as String,
+      content: _str(json, 'content'),
+      triggerInHours: json['trigger_in_hours'] as num?,
+      withPerson: json['with'] as String?,
+    );
+  }
+}
+
+class PoolEvent {
+  final String title;
+  final String description;
+  final num? hoursFromNow;
+  final String type;
+  final String? withPerson;
+
+  const PoolEvent({
+    required this.title,
+    required this.description,
+    required this.hoursFromNow,
+    required this.type,
+    required this.withPerson,
+  });
+
+  factory PoolEvent.fromJson(Map<String, dynamic> json) {
+    return PoolEvent(
+      title: json['title'] as String,
+      description: _str(json, 'description'),
+      hoursFromNow: json['hours_from_now'] as num?,
+      type: _str(json, 'type'),
+      withPerson: json['with'] as String?,
     );
   }
 }

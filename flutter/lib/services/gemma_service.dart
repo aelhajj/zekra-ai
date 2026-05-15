@@ -73,23 +73,22 @@ class GemmaService implements LlmService {
     await _closeChat();
 
     _chat = await _model!.createChat(
+      // Restored 2026-05-15: the canonical SDK contract (tools=schemas +
+      // supportsFunctionCalls=true) was re-tested with isThinking both true
+      // and false against base Gemma 4 E2B and consistently regressed graph
+      // reads (time disclaimer, no persona, no meds visible). The minja
+      // declarations crowd the system prompt's Now/Patient channels. Until
+      // SFT is trained on canonical-shaped data, run with tools-empty and
+      // rich textual descriptions in system.md. Custom parser stays on.
+      // Full evidence: docs/tool-calling-decision-2026-05-15.md.
       temperature: 0.2,
       topK: 40,
       systemInstruction: systemInstruction,
-      // tools INTENTIONALLY EMPTY for on-device. Verified 2026-05-15: passing
-      // OpenAI-format JSON schemas via flutter_gemma 0.15 + ModelType.gemma4
-      // renders them through minja into Gemma 4's native function-calling
-      // template, which conflicts with the model's SFT-trained `<|tool_call>`
-      // wire format. Tool firing breaks. The wire format example in the
-      // system prompt + the SFT weights carry routing; chat_flow.dart's
-      // parser handles emission.
       modelType: ModelType.gemma4,
       isThinking: false,
       tools: const [],
       supportsFunctionCalls: false,
       toolChoice: ToolChoice.auto,
-      // Default 2000 wastes context for our 30-100-token replies; 1024 frees
-      // ~1000 tokens for history before internal trim fires.
       tokenBuffer: 1024,
     );
     debugPrint('GemmaService: session started (${tools.length} tools)');

@@ -18,6 +18,7 @@ import 'agent/tools.dart';
 // ignore: unused_import — re-exposed for scripts/macos_chat_harness.py
 import 'agent/validation.dart' show augmentIfRecoverableFailure, sanitizeToolResult;
 import 'auth/app_mode.dart';
+import 'auth/settings_repository.dart';
 // ignore: unused_import — re-exposed for scripts/macos_chat_harness.py
 import 'data/demo_seed.dart';
 import 'data/patient_profile_repository.dart';
@@ -137,7 +138,12 @@ Future<void> main() async {
       ? profileFromFile
       : zekraSeedPool;
   if (profileName.isNotEmpty) {
-    unawaited(modelsReadyFuture.then((_) => _seedFromPool(profileName)));
+    // Seed BEFORE Gemma init so the home screen routes to the patient
+    // shell (not onboarding) the moment the first frame paints, and so a
+    // hung Gemma load doesn't leave the device on Step-1-of-6 onboarding.
+    // The seed only touches ObjectBox + the bundled assets/seed_pool.json
+    // — neither depends on the LLM.
+    await _seedFromPool(profileName);
   }
 
   final coldTapPayload = await NotificationService.instance.consumeLaunchPayload();
@@ -161,18 +167,36 @@ Future<void> _loadArcFace() async {
 }
 
 /// Reads the profile name written by the probe harness between rotations,
-/// so we don't rebuild the APK 100 times. Two paths in priority order:
-///   1. `<app_docs>/zekra-pool-profile.txt` — written via `run-as` from the
-///      debug harness. Always app-readable since it's in the app sandbox.
-///   2. `/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt`
-///      — app's external files dir. Writable by adb shell without MANAGE_
-///      EXTERNAL_STORAGE, readable by the app.
-/// Returns '' if neither file exists or is empty.
+/// so we don't rebuild the APK 100 times. Resolution order:
+///   1. `ZEKRA_SEED_POOL` runtime env var — pool-runner sets this per
+///      instance at `flutter run` spawn time, so each macOS pool member can
+///      seed a different profile despite sharing `$appDocumentsPath`.
+///   2. `<ZEKRA_OBJECTBOX_DIR>/../zekra-pool-profile.txt` — per-instance
+///      file inside the pool's isolated dir, written by the runner before
+///      each scenario for rotation without a respawn.
+///   3. `<app_docs>/zekra-pool-profile.txt` — single-instance / Android path.
+///   4. `/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt`
+///      — Android external-files fallback for adb-driven rotations.
+/// Returns '' if no source has a non-empty value.
 String _readSeedProfileFile() {
-  for (final path in [
-    '$appDocumentsPath/zekra-pool-profile.txt',
-    '/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt',
-  ]) {
+  // Runtime env wins: this is how the macOS FlutterPool rotates profiles
+  // per instance (compile-time `String.fromEnvironment` is fixed at build).
+  final envProfile = Platform.environment['ZEKRA_SEED_POOL']?.trim() ?? '';
+  if (envProfile.isNotEmpty) {
+    debugPrint('Seed profile from env ZEKRA_SEED_POOL → $envProfile');
+    return envProfile;
+  }
+  final candidates = <String>[];
+  final objectboxDir = Platform.environment['ZEKRA_OBJECTBOX_DIR'];
+  if (objectboxDir != null && objectboxDir.isNotEmpty) {
+    // Sit next to the pool instance dir, not inside the objectbox dir itself
+    // (so wiping objectbox doesn't drop the seed file).
+    final parent = File(objectboxDir).parent.path;
+    candidates.add('$parent/zekra-pool-profile.txt');
+  }
+  candidates.add('$appDocumentsPath/zekra-pool-profile.txt');
+  candidates.add('/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt');
+  for (final path in candidates) {
     try {
       final f = File(path);
       if (!f.existsSync()) continue;
@@ -191,6 +215,17 @@ String _readSeedProfileFile() {
 Future<void> _seedFromPool(String name) async {
   try {
     final summary = await seedFromPoolAsset(store: zekraStore, name: name);
+    // AppMode treats `settings.pinHash.isEmpty` as first-launch and routes
+    // to onboarding even when the patient profile exists. For seeded probe
+    // builds we need to bypass that — set a placeholder PIN so the home
+    // screen lands on the patient shell on the very first frame.
+    final settings = SettingsRepository(zekraStore);
+    if (settings.get() == null || settings.get()!.pinHash.isEmpty) {
+      settings.setPin('0000');
+      debugPrint(
+        'ZEKRA_SEED_POOL=$name: set placeholder PIN 0000 so app skips onboarding',
+      );
+    }
     debugPrint(
       'ZEKRA_SEED_POOL=$name: seeded ${summary.people} people, '
       '${summary.relationships} relationships, ${summary.memories} memories, '

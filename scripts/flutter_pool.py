@@ -55,10 +55,19 @@ class FlutterPool:
     after the script does)."""
 
     def __init__(self, n: int, flutter_dir: Path | None = None,
-                 base_dir: Path = POOL_DIR):
+                 base_dir: Path = POOL_DIR,
+                 seed_profiles: list[str] | None = None):
+        """
+        seed_profiles — one profile name per instance (or None to skip
+            seeding). When set, the pool writes the name to
+            `<instance_dir>/zekra-pool-profile.txt` BEFORE spawning so
+            main.dart's `_readSeedProfileFile()` picks it up at startup
+            (and via the env-var fallback we also set ZEKRA_SEED_POOL).
+        """
         self.n = n
         self.flutter_dir = flutter_dir or (REPO_ROOT / "flutter")
         self.base_dir = base_dir
+        self.seed_profiles = seed_profiles or []
         self.instances: list[FlutterInstance] = []
         self.queue: Queue[FlutterInstance] = Queue()
 
@@ -79,7 +88,7 @@ class FlutterPool:
         # dir (build.db is locked). Spawn instance 0 first, wait until it has
         # FULLY built and is mid-launch, THEN spawn the rest in parallel so they
         # reuse the warm build cache without contending.
-        spawn_descriptors: list[tuple[int, Path, Path]] = []
+        spawn_descriptors: list[tuple[int, Path, Path, str]] = []
         for i in range(self.n):
             inst_dir = self.base_dir / f"instance_{i:02d}"
             store_dir = inst_dir / "objectbox"
@@ -87,14 +96,31 @@ class FlutterPool:
             inst_dir.mkdir(parents=True, exist_ok=True)
             store_dir.mkdir(parents=True, exist_ok=True)
             log_path.write_text("")
-            spawn_descriptors.append((i, log_path, store_dir))
+            # Per-instance seed file at <instance_dir>/zekra-pool-profile.txt
+            # — main.dart's `_readSeedProfileFile()` resolves this via the
+            # `<ZEKRA_OBJECTBOX_DIR>/../zekra-pool-profile.txt` fallback the
+            # macOS agent added.
+            profile = (
+                self.seed_profiles[i]
+                if i < len(self.seed_profiles)
+                else ""
+            )
+            if profile:
+                (inst_dir / "zekra-pool-profile.txt").write_text(profile)
+            spawn_descriptors.append((i, log_path, store_dir, profile))
 
         spawned: list[tuple[int, subprocess.Popen, Path, Path]] = []
 
-        def _spawn(i: int, log_path: Path, store_dir: Path) -> tuple[int, subprocess.Popen, Path, Path]:
+        def _spawn(i: int, log_path: Path, store_dir: Path, profile: str) -> tuple[int, subprocess.Popen, Path, Path]:
             env = os.environ.copy()
-            env["ZEKRA_NO_GEMMA"] = "1"
+            # flutter_gemma 0.15.1 added macOS Metal support, so each pool
+            # instance can load its own Gemma 4 process now. Only set
+            # ZEKRA_NO_GEMMA=1 if explicitly requested (legacy non-LLM probes).
+            if os.environ.get("ZEKRA_POOL_NO_GEMMA") == "1":
+                env["ZEKRA_NO_GEMMA"] = "1"
             env["ZEKRA_OBJECTBOX_DIR"] = str(store_dir)
+            if profile:
+                env["ZEKRA_SEED_POOL"] = profile
             cmd = ["flutter", "run", "-d", "macos", "--debug"]
             log_fh = open(log_path, "wb")
             proc = subprocess.Popen(
@@ -110,8 +136,8 @@ class FlutterPool:
         # held during EVERY flutter run's build verification, even with cache
         # warm — so concurrent spawns hit the lock even after the first.
         # With cache warm, subsequent builds are ~5-10s each; cost is amortized.
-        for (i, lp, sd) in spawn_descriptors:
-            spawned.append(_spawn(i, lp, sd))
+        for (i, lp, sd, profile) in spawn_descriptors:
+            spawned.append(_spawn(i, lp, sd, profile))
             # Each instance has to clear xcodebuild before the next can start.
             self._wait_for_build_complete(i, lp, timeout_s=240)
 
