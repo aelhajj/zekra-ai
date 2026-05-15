@@ -35,25 +35,59 @@ class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
     super.dispose();
   }
 
+  /// Composes a warm, declarative read-aloud script. Placeholder for the
+  /// Gemma 4 multimodal `narrate_photo` tool — once that lands this method
+  /// becomes the fallback when the model is unreachable or still warming.
   String _composeNarrative(List<PersonEntity> people) {
     final a = widget.attachment;
-    final parts = <String>[a.memoryTitle];
-    if (a.memoryDate != null && a.memoryDate!.isNotEmpty) {
-      parts.add(_humanDate(a.memoryDate!));
+    final firstNames = people
+        .map((p) => p.name.split(' ').first.trim())
+        .where((n) => n.isNotEmpty)
+        .toList();
+    final withClause = _joinNames(firstNames);
+    final dateClause = _dateOpener(a.memoryDate);
+
+    final sentences = <String>[];
+    if (dateClause != null && withClause != null) {
+      sentences.add('$dateClause, $withClause');
+    } else if (dateClause != null) {
+      sentences.add(dateClause);
+    } else if (withClause != null) {
+      sentences.add('A moment ${withClause.replaceFirst("with ", "with ")}');
     }
-    if (a.memoryDescription.isNotEmpty) parts.add(a.memoryDescription);
-    if (people.isNotEmpty) {
-      final names = people.map((p) => p.name.split(' ').first).toList();
-      if (names.length == 1) {
-        parts.add('With ${names.first}.');
-      } else if (names.length == 2) {
-        parts.add('With ${names[0]} and ${names[1]}.');
-      } else {
-        parts.add(
-            'With ${names.take(names.length - 1).join(', ')}, and ${names.last}.');
-      }
+    sentences.add(a.memoryTitle.trim());
+    if (a.memoryDescription.trim().isNotEmpty) {
+      sentences.add(a.memoryDescription.trim());
     }
-    return parts.join('. ').replaceAll('..', '.');
+    return sentences.map(_endWithPeriod).join(' ');
+  }
+
+  String? _joinNames(List<String> names) {
+    if (names.isEmpty) return null;
+    if (names.length == 1) return 'with ${names.first}';
+    if (names.length == 2) return 'with ${names[0]} and ${names[1]}';
+    return 'with ${names.take(names.length - 1).join(', ')}, and ${names.last}';
+  }
+
+  /// "Twelve years ago" / "Last summer" / "On May 5th, 1985" — a warmer
+  /// opener than the bare ISO month-name date.
+  String? _dateOpener(String? iso) {
+    if (iso == null || iso.isEmpty) return null;
+    final d = DateTime.tryParse(iso);
+    if (d == null) return null;
+    final now = DateTime.now();
+    final years = now.year - d.year - (now.isBefore(DateTime(now.year, d.month, d.day)) ? 1 : 0);
+    if (years <= 0) return 'Earlier this year';
+    if (years == 1) return 'A year ago';
+    return '$years years ago';
+  }
+
+  String _endWithPeriod(String s) {
+    final trimmed = s.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final last = trimmed[trimmed.length - 1];
+    if (last == '.' || last == '!' || last == '?') return trimmed;
+    return '$trimmed.';
   }
 
   Future<void> _toggleSpeak(List<PersonEntity> people) async {
