@@ -82,7 +82,13 @@ class _ZekraShellState extends ConsumerState<ZekraShell>
     final store = ref.read(zekraStoreProvider);
     final materializer = ref.read(medScheduleMaterializerProvider);
     for (final schedule in store.listActiveSchedules()) {
-      await materializer.materialize(schedule);
+      final result = await materializer.materialize(schedule);
+      if (!result.success) {
+        debugPrint(
+          '[medMaterializer] resume topup for ${schedule.medication}: '
+          '${result.summary()}',
+        );
+      }
     }
     _runPruneSweep();
   }

@@ -1,26 +1,14 @@
-/// UI-only side channel from tools to the chat bubble.
-///
-/// Tools push attachments into a per-turn [ToolAttachmentSink] so the chat
-/// UI can render a gallery alongside the assistant bubble without those
-/// images ever entering the model's KV cache. The model receives the same
-/// `STEP=…` string it always has; the attachments ride on a parallel rail
-/// that the dispatcher and the UI both know about but the LM never sees.
-///
-/// Only [tellMeAbout] populates this today, and only on single-match
-/// branches (`STEP=person`, `STEP=memory`). Ambiguous and empty branches
-/// stay text-only — they're already the dispatcher asking the patient to
-/// clarify, and thumb-clutter would compete with that.
+/// UI-only side channel from tools to the chat bubble. Attachments ride a
+/// parallel rail so images never enter the model's KV cache — the LM only
+/// ever sees the `STEP=…` string.
 library;
 
 sealed class ToolAttachment {
   const ToolAttachment();
 }
 
-/// A single person resolved by `tell_me_about`. The bubble shows a card
-/// with [photoPaths] + name + relation; tapping it opens a full detail
-/// screen that re-queries the store via [personUid] for memories and
-/// extended context. Carrying name/relation/description directly lets the
-/// preview card paint without an ObjectBox round-trip per frame.
+/// Name/relation/description carried directly so the preview card paints
+/// without an ObjectBox round-trip per frame.
 class PersonAttachment extends ToolAttachment {
   final String personUid;
   final String personName;
@@ -37,15 +25,8 @@ class PersonAttachment extends ToolAttachment {
   });
 }
 
-/// "Take me home" CTA attached to a tool result that decided the patient
-/// needs route guidance — `where_am_i` returning `STEP=get_home`
-/// or `get_help` returning `STEP=map_home`. The chat bubble renders a tap
-/// target that opens the device's maps app navigated to [homeAddress].
-///
-/// [distanceKm] is the live GPS distance when available — surfaced so the
-/// bubble can read "home is just 0.8 km away, tap to open the map" instead
-/// of a context-free button. Null when the dispatcher couldn't compute it;
-/// the card falls back to a generic "Tap to open the map home" label.
+/// Emitted by `where_am_i` STEP=get_home and `get_help` STEP=map_home.
+/// [distanceKm] null → card uses a generic "Tap to open the map home" label.
 class MapHomeAttachment extends ToolAttachment {
   final String homeAddress;
   final double? distanceKm;
@@ -56,16 +37,8 @@ class MapHomeAttachment extends ToolAttachment {
   });
 }
 
-/// Tap-to-call CTA emitted when `get_help` returns `STEP=caregiver` AND a
-/// caregiver phone is saved in the patient profile. The chat bubble renders
-/// a button that launches a `tel:` URL via `url_launcher`. Without this
-/// attachment the patient has no way to actually dial — the model can only
-/// describe what to do.
-///
-/// [phone] is the raw number from `PatientProfileEntity.caregiverPhone`;
-/// the card encodes it for the `tel:` URI at launch. [caregiverName] is
-/// optional (the profile may have a phone but no name); the card falls
-/// back to "your caregiver" when null/empty so the button still reads.
+/// Tap-to-call button for `get_help` STEP=caregiver. Without this the model
+/// can only describe what to do — the patient has no way to actually dial.
 class CaregiverCallAttachment extends ToolAttachment {
   final String phone;
   final String? caregiverName;
@@ -76,10 +49,8 @@ class CaregiverCallAttachment extends ToolAttachment {
   });
 }
 
-/// A single memory resolved by `tell_me_about`. The memory→photo edge is
-/// 1:1 in the data model, so [photoPath] is null when the caregiver saved
-/// the memory without an image. The detail screen re-queries the people
-/// connected to the memory via [memoryUid].
+/// Memory→photo is 1:1; [photoPath] null when the caregiver saved a memory
+/// without an image.
 class MemoryAttachment extends ToolAttachment {
   final String memoryUid;
   final String memoryTitle;
@@ -96,9 +67,7 @@ class MemoryAttachment extends ToolAttachment {
   });
 }
 
-/// Per-turn collector. Created once by [ChatAgent], reset on every `send()`,
-/// passed by reference into the tool dispatcher. Tools call [add]; the UI
-/// reads [items] after the turn settles.
+/// Per-turn collector. Created once by [ChatAgent], reset on every `send()`.
 class ToolAttachmentSink {
   final List<ToolAttachment> _items = [];
 

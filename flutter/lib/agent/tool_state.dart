@@ -1,34 +1,20 @@
 /// Session-scoped state types shared across the agent's tool layer.
-///
-/// These live one-per-`ChatAgent` (not per-call) so multi-turn protocols
-/// like the `get_help` 3-step ramp and the medication-overdue cooldown
-/// survive across turns within a session and reset cleanly when the chat
-/// is restarted.
+/// One-per-`ChatAgent` so multi-turn protocols (get_help 3-step ramp,
+/// overdue-med cooldown) survive across turns and reset on session restart.
 library;
 
 import '../vision/face_search.dart';
 
-/// Per-conversation state for the `get_help` 3-step protocol.
-///
-/// Step 1 (`presence`) — acknowledge the patient's feeling without solving.
-/// Step 2 (`reflect`) — mirror what they're experiencing back to them.
-/// Step 3 (`caregiver`) — surface the caregiver phone verbatim.
-///
-/// Step 1 has a GPS-driven variant: when `distanceFromHomeKm` is in the
-/// close-to-home-but-disoriented window (roughly 0.1–1.5 km), the dispatcher
-/// emits `STEP=map_home` instead of `STEP=presence` — surfacing a map button
-/// is more actionable than verbal acknowledgement when the patient just needs
-/// to find their way back. Subsequent calls fall through to reflect →
-/// caregiver as normal if the patient remains distressed.
-///
-/// State must be reset when a new chat session starts so a returning patient
-/// gets the gentle ramp again rather than landing on step 3 cold.
+/// 3-step protocol: presence → reflect → caregiver.
+/// GPS variant: when distanceFromHomeKm is in the close-to-home-but-
+/// disoriented window (~0.1–1.5 km), step 1 emits `STEP=map_home` instead
+/// of `STEP=presence`. Reset on new session so a returning patient gets
+/// the gentle ramp rather than landing on step 3 cold.
 class HelpProtocolState {
   int _step = 0;
 
   int get nextStep => _step;
 
-  /// Advance one step and return the value that was current before the bump.
   int advance() {
     final current = _step;
     if (_step < 2) _step += 1;
@@ -38,35 +24,24 @@ class HelpProtocolState {
   void reset() => _step = 0;
 }
 
-/// Window during which an overdue dose, once surfaced to the patient, is
-/// returned with a softer "ALREADY MENTIONED" tag rather than a fresh
-/// OVERDUE alert. Stops the agent re-nagging when the patient asks again.
+/// Window after surfacing an overdue dose during which we tag it
+/// "ALREADY MENTIONED" instead of re-alerting. Stops re-nagging.
 const overdueMentionCooldown = Duration(minutes: 30);
 
-/// Tracks when an overdue medication dose was last surfaced to the patient,
-/// keyed by `MedScheduleEntity.uid`. Owned by `ChatAgent` so each chat
-/// session has its own cooldown ledger — process-global state would carry
-/// stale alerts across logout/login and make tests interfere with each other.
-///
-/// Implementation note: every method is purely synchronous, so the registry
-/// is safe to share across concurrent tool dispatches inside one session
-/// without any explicit locking (the host event loop is single-threaded).
+/// Per-session ledger keyed by `MedScheduleEntity.uid`. Owned by `ChatAgent`
+/// (process-global state would leak across logout/login and tests).
 class OverdueAlertRegistry {
   final Map<String, DateTime> _lastMentioned = {};
 
-  /// Mark [scheduleUid] as just-surfaced at [now]. Idempotent.
   void mark(String scheduleUid, DateTime now) {
     _lastMentioned[scheduleUid] = now;
   }
 
-  /// Forget any prior mention for [scheduleUid] — call once a TAKEN log
-  /// lands so a future overdue (skipped next dose) re-alerts cleanly.
+  /// Call once a TAKEN log lands so a future overdue re-alerts cleanly.
   void clear(String scheduleUid) => _lastMentioned.remove(scheduleUid);
 
-  /// Minutes since this schedule was last surfaced, or null when no mention
-  /// is on file or the cooldown has expired. A negative diff (system clock
-  /// jumped backward) is treated as expired so we re-alert rather than
-  /// echoing a future-dated mention.
+  /// Negative diff (system clock jumped back) is treated as expired so we
+  /// re-alert rather than echoing a future-dated mention.
   int? minutesSinceMention(String scheduleUid, DateTime now) {
     final last = _lastMentioned[scheduleUid];
     if (last == null) return null;
@@ -75,9 +50,8 @@ class OverdueAlertRegistry {
     return diff.inMinutes;
   }
 
-  /// Drop entries whose mention falls on a calendar day other than [now]'s.
   /// Called once per turn so yesterday's "ALREADY MENTIONED" tag doesn't
-  /// shadow today's miss when the chat session spans midnight.
+  /// shadow today's miss when the chat spans midnight.
   void dropEntriesOlderThanDay(DateTime now) {
     final today = DateTime(now.year, now.month, now.day);
     _lastMentioned.removeWhere((_, when) {
@@ -86,24 +60,13 @@ class OverdueAlertRegistry {
     });
   }
 
-  /// Drop everything. Call on session reset.
   void reset() => _lastMentioned.clear();
 }
 
-// ─── Identification outcomes (whos_with_me) ──────────────────────────────────
-
-/// Outcome of a `whos_with_me` camera capture + face search round-trip.
-///
-/// The chat tab supplies the `identifyFromCamera` callback that produces
-/// these. `whos_with_me` is the only tool that drives a UI interaction
-/// mid-dispatch — every other tool is a pure data lookup.
-///
-/// `unavailable` and `error` look similar but mean different things to the
-/// patient: `unavailable` is "the feature isn't set up yet" (no embedder, no
-/// callback wired), `error` is "we tried and something went wrong"
-/// (corrupted photo, failed search, broken ToOne relation). The model is
-/// told to apologise generically on `error` rather than say "I don't
-/// recognize them" — silence about a real failure misleads the patient.
+/// `unavailable` = feature not set up yet (no embedder/callback wired);
+/// `error` = we tried and failed (corrupted photo, broken ToOne). Model
+/// apologises generically on error rather than say "I don't recognize them"
+/// — silence about a real failure misleads the patient.
 enum IdentifyStatus { matched, noMatch, noFace, cancelled, unavailable, error }
 
 class IdentificationOutcome {

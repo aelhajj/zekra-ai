@@ -56,7 +56,14 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
       live.done = false;
       live.updatedAt = DateTime.now().toIso8601String();
       _store.putReminder(live);
-      await _scheduler.scheduleReminder(live);
+      try {
+        await _scheduler.scheduleReminder(live);
+      } on ReminderScheduleException catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Couldn't reschedule: ${e.message}")),
+        );
+      }
     } else {
       await _store.markReminderDone(live.uid, scheduler: _scheduler);
     }

@@ -19,14 +19,9 @@ import 'chat_tab/display_message.dart';
 import 'chat_tab/empty_chat.dart';
 import 'chat_tab/message_bubble.dart';
 
-/// Synthetic user message the patient-shell tile and the in-chat camera
-/// button send to trigger the `whos_with_me` tool. Same wording as the tile
-/// label so the chat history stays self-explanatory.
 const _whosWithMePrompt = "Who's with me?";
 
 class ChatTab extends StatefulWidget {
-  /// Optional message auto-sent on first frame. Used by the patient-shell
-  /// "Who's with me?" tile to drop straight into the conversational tool flow.
   final String? initialMessage;
 
   const ChatTab({super.key, this.initialMessage});
@@ -38,18 +33,16 @@ class ChatTab extends StatefulWidget {
 class _ChatTabState extends State<ChatTab> {
   final _controller = TextEditingController();
   final _scrollController = ScrollController();
-  final _picker = ImagePicker();
-  final _speech = SpeechService();
-  final _tts = TtsService();
+  late final ImagePicker _picker;
+  late final SpeechService _speech;
+  late final TtsService _tts;
   final _messages = <DisplayMessage>[];
   bool _sending = false;
   bool _listening = false;
   bool _speakReplies = false;
 
-  // Serializes consecutive _send() calls so a voice message that lands while
-  // a previous reply is still in flight gets queued instead of dropped.
-  // Replaces the old `if (_sending) return` short-circuit, which made the
-  // mic feel locked until the prior reply finished.
+  // Serializes _send() calls so a voice message landing during an in-flight
+  // reply is queued, not dropped.
   Future<void> _sendChain = Future.value();
 
   late final ZekraStore _store;
@@ -61,20 +54,19 @@ class _ChatTabState extends State<ChatTab> {
   @override
   void initState() {
     super.initState();
+    _picker = ImagePicker();
+    _speech = SpeechService();
+    _tts = TtsService();
     _store = zekraStore;
     _profileRepo = PatientProfileRepository(_store);
     _settingsRepo = SettingsRepository(_store);
     _speakReplies = _settingsRepo.get()?.speakRepliesEnabled ?? false;
     if (_speakReplies) {
-      // User had the speaker on last session — warm the TTS engine now so
-      // the first reply this session reads aloud without the cold delay.
       unawaited(_tts.warmUp());
     }
     _locationService = LocationService(_store);
-    // Wire per-session context onto the process-wide ChatAgent. We don't
-    // create a fresh agent here so the macOS DDS harness can drive the same
-    // instance the UI uses — keeps compact/timeout/validation in the
-    // production path under test.
+    // Reuse the process-wide ChatAgent so the macOS DDS harness drives the
+    // same instance the UI uses.
     _agent = chatAgent
       ..caregiverPhone = _profileRepo.get()?.caregiverPhone ?? ''
       ..caregiverName = _profileRepo.get()?.caregiverName ?? ''
@@ -89,39 +81,14 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
-  /// Lazily start the Gemma session on first use. We defer this past
-  /// initState so the model has time to load (see HomeScreen._initializeServices)
-  /// and so we don't create a dangling session if the user never chats.
-  ///
-  /// Each fresh session bakes in `Now:`, `Location:`, and the caregiver phone
-  /// so the model has those grounded from turn one. Location resolves via
-  /// Wi-Fi-first → GPS-fallback against caregiver-saved Places; defaults to
-  /// 'unknown' when no signal matches or permissions are denied.
-  ///
-  /// flutter_gemma trims context internally as the chat grows past
-  /// `maxTokens - tokenBuffer` (sliding window over `_modelHistory`,
-  /// systemInstruction preserved). We don't manage that here.
-  /// Make sure the underlying Gemma session matches the *visible* state of
-  /// this ChatTab. Three cases:
-  ///   1. No session yet (cold first chat) → start fresh.
-  ///   2. Warm-up session exists, no replayable turns yet → keep it. The
-  ///      caller pays no setup cost on the first message.
-  ///   3. Session exists AND the agent has prior turns from a previous
-  ///      ChatTab mount → reset. The patient sees an empty conversation,
-  ///      so the model must too — otherwise "where are my keys" gets
-  ///      answered from KV-cached context the patient never saw.
+  // Reset when the agent carries prior turns from a previous mount —
+  // otherwise the model answers from KV-cached context the patient never saw.
   Future<void> _ensureSession() async {
     if (!gemmaService.hasSession || _agent.hasHistory) {
       await _startFreshSession();
     }
   }
 
-  /// Build a fresh Gemma session against the current profile + tool set.
-  /// Used both by [_ensureSession] (first turn) and by [ChatAgent]'s KV
-  /// cache auto-recovery (after a `Failed to invoke the compiled model`
-  /// crash). Pulled out so the recreate callback can reuse the exact same
-  /// systemInstruction + tools shape — drift between the two would mean a
-  /// post-recovery session has subtly different grounding.
   Future<void> _startFreshSession() async {
     final profile = _profileRepo.get();
     final caregiverPhone = profile?.caregiverPhone ?? '';
@@ -151,14 +118,8 @@ class _ChatTabState extends State<ChatTab> {
     );
   }
 
-  /// Callback handed to [ChatAgent] for automatic KV cache crash recovery.
   Future<void> _recreateSession() => _startFreshSession();
 
-  /// Queue a turn. Concurrent calls (e.g. mic onFinal landing while a prior
-  /// reply is still in flight) are chained, so each runs to completion in
-  /// the order it was triggered. The single-flight contract ChatAgent.send
-  /// also relies on lives one layer down; this wrapper just stops messages
-  /// from getting silently swallowed by the old `_sending` guard.
   Future<void> _send() {
     final text = _controller.text.trim();
     if (text.isEmpty) return Future.value();
@@ -177,11 +138,8 @@ class _ChatTabState extends State<ChatTab> {
 
     try {
       await _ensureSession();
-      // Refresh the agent's location grounding before each turn — Wi-Fi
-      // SSID can flip mid-conversation, and `where_am_i` needs the live
-      // value rather than whatever was set at session start. Pull location
-      // and home-distance in parallel since the dispatcher's map-home
-      // gating reads both.
+      // Refresh location grounding before each turn — Wi-Fi SSID can flip
+      // mid-conversation.
       final results = await Future.wait([
         _locationService.inferLocation(),
         _locationService.distanceFromHomeKm(),
@@ -228,65 +186,49 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
-  /// Camera button shortcut — sends the same synthetic prompt the patient
-  /// shell uses, so the model takes the same `whos_with_me` tool path.
   Future<void> _onCameraTap() async {
     if (_sending) return;
     _controller.text = _whosWithMePrompt;
     await _send();
   }
 
-  /// Speaker toggle — flip between silent and read-aloud. When turning off
-  /// mid-utterance, cancel the in-flight speech so the patient isn't talked
-  /// over by stale audio. Persisted in `SettingsEntity` so the choice
-  /// survives app restart.
   Future<void> _onSpeakerTap() async {
     setState(() => _speakReplies = !_speakReplies);
     _settingsRepo.setSpeakRepliesEnabled(_speakReplies);
     if (_speakReplies) {
-      // Pre-warm the platform engine in the background so the first reply
-      // doesn't pay the ~500-1000ms cold-start cost.
       unawaited(_tts.warmUp());
     } else {
       await _tts.stop();
     }
   }
 
-  /// Mic button — push-to-talk dictation that auto-sends on end-of-speech.
-  /// The recognizer fires `onFinal` after `pauseFor` of silence (2s by
-  /// default in `SpeechService`), and we send immediately so the patient
-  /// doesn't have to find the Send button after speaking. Tapping mic
-  /// again mid-listen cancels without sending.
+  // Mic is intentionally NOT gated on `_sending` — patients can start their
+  // next message while the model is still answering.
   Future<void> _onMicTap() async {
-    // Mic is intentionally NOT gated on `_sending` — patients should be able
-    // to start their next message while the model is still answering the
-    // previous one. The send queue (`_sendChain`) handles ordering.
     if (_listening) {
-      // Reset the icon immediately so the patient sees the tap landed, even
-      // if the platform recognizer takes a beat to release the mic.
       setState(() => _listening = false);
       await _speech.cancel();
       return;
     }
     setState(() => _listening = true);
     await _speech.start(
-      // Patients with Alzheimer's pause mid-thought to gather words —
-      // a 1.2s silence threshold cuts them off mid-sentence. 3s is the
-      // dementia-care UX rule of thumb (long enough for word-finding,
-      // short enough that a finished sentence still feels snappy to send).
+      // 3s silence is the dementia-care UX rule of thumb: long enough for
+      // word-finding, short enough that a finished sentence still feels snappy.
       pauseFor: const Duration(seconds: 3),
       onPartial: (partial) {
+        if (!mounted) return;
         _controller.value = TextEditingValue(
           text: partial,
           selection: TextSelection.collapsed(offset: partial.length),
         );
       },
       onFinal: (finalText) {
+        if (!mounted) return;
         _controller.value = TextEditingValue(
           text: finalText,
           selection: TextSelection.collapsed(offset: finalText.length),
         );
-        if (mounted) setState(() => _listening = false);
+        setState(() => _listening = false);
         if (finalText.trim().isNotEmpty) {
           unawaited(_send());
         }
@@ -304,16 +246,9 @@ class _ChatTabState extends State<ChatTab> {
     );
   }
 
-  /// Camera + face-search callback the `whos_with_me` tool dispatches.
-  /// Returns an [IdentificationOutcome] for the agent's tool dispatcher;
-  /// the model produces the prose reply from the resulting STEP marker.
-  ///
-  /// `unavailable` and `error` are deliberately separate: `unavailable`
-  /// means the feature isn't set up (no ArcFace model, picker plugin
-  /// missing) — telling the patient "I can't recognize them" is fine here.
-  /// `error` means we tried and the embed/search crashed — the patient
-  /// should hear a generic "something went wrong" so they don't conclude
-  /// the person isn't in their graph.
+  // `unavailable` vs `error` is load-bearing: unavailable surfaces a
+  // "not set up yet" message, error stays generic so the patient doesn't
+  // conclude the person isn't in their graph.
   Future<IdentificationOutcome> _identifyFromCamera() async {
     final XFile? picked;
     try {
@@ -337,9 +272,6 @@ class _ChatTabState extends State<ChatTab> {
     _scrollToBottom();
 
     if (!faceEmbedder.isReady) {
-      // ArcFace model wasn't on disk at app boot — patient probably opened
-      // the camera before the caregiver pushed it. Surface a clear "not set
-      // up yet" rather than a generic crash bubble downstream.
       debugPrint('chat_tab: face identification attempted before ArcFace init');
       return const IdentificationOutcome.unavailable();
     }
@@ -361,9 +293,6 @@ class _ChatTabState extends State<ChatTab> {
     }
     if (embedding == null) return const IdentificationOutcome.noFace();
 
-    // Search + context lookup were unguarded — an empty people graph or a
-    // stale FaceDetectionEntity with a missing person ToOne would surface
-    // as a chat-error bubble rather than a graceful "I don't recognise them".
     try {
       final candidates = searchByVector(_store, embedding, topK: 1);
       if (candidates.isEmpty) return const IdentificationOutcome.noMatch();
@@ -378,8 +307,6 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
-  /// Map a thrown error from the chat send pipeline to a short, patient-safe
-  /// reason. Anything we can't classify gets the generic gentle copy.
   String _gentleReasonFor(Object error) {
     if (error is TimeoutException) return 'that took too long';
     if (error is StateError) return 'my session was reset';
@@ -400,6 +327,8 @@ class _ChatTabState extends State<ChatTab> {
 
   @override
   void dispose() {
+    // Cancel speech + TTS FIRST so late platform callbacks land after
+    // `mounted` is false and skip the disposed controllers.
     _speech.cancel();
     _tts.stop();
     _controller.dispose();
@@ -414,7 +343,6 @@ class _ChatTabState extends State<ChatTab> {
     return SafeArea(
       child: Column(
         children: [
-          // Header
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: Text(
@@ -423,7 +351,6 @@ class _ChatTabState extends State<ChatTab> {
             ),
           ),
 
-          // Message list
           Expanded(
             child: _messages.isEmpty
                 ? const EmptyChat()
@@ -436,7 +363,6 @@ class _ChatTabState extends State<ChatTab> {
                     itemCount: _messages.length + (_sending ? 1 : 0),
                     itemBuilder: (context, index) {
                       if (index == _messages.length) {
-                        // Typing indicator
                         return const TypingIndicator();
                       }
                       return MessageBubble(message: _messages[index]);

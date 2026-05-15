@@ -1,10 +1,6 @@
-// Google Calendar read-only sync for the caregiver.
-//
-// Setup required before this works:
-//   Android: drop google-services.json into flutter/android/app/
-//   iOS:     set REVERSED_IOS_CLIENT_ID in Info.plist CFBundleURLTypes
-//   Both:    create OAuth 2.0 client IDs at console.cloud.google.com
-//            and enable the Google Calendar API.
+// Read-only sync. Setup: google-services.json on Android,
+// REVERSED_IOS_CLIENT_ID in Info.plist on iOS, Calendar API enabled in
+// console.cloud.google.com.
 import 'dart:convert';
 
 import 'package:google_sign_in/google_sign_in.dart';
@@ -17,9 +13,6 @@ class GoogleCalendarService {
     scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
   );
 
-  /// Signs in (reuses existing session if already signed in) and fetches
-  /// events from the user's primary calendar for the next [days] days.
-  /// Returns an empty list if the user cancels sign-in.
   Future<List<EventEntity>> fetchUpcoming({int days = 90}) async {
     GoogleSignInAccount? account = _googleSignIn.currentUser;
     account ??= await _googleSignIn.signInSilently();
@@ -44,7 +37,6 @@ class GoogleCalendarService {
 
     final response = await http.get(uri, headers: headers);
     if (response.statusCode == 401) {
-      // Token expired — force re-auth and retry once.
       await _googleSignIn.signOut();
       final fresh = await _googleSignIn.signIn();
       if (fresh == null) return [];

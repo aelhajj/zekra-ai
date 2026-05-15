@@ -1,0 +1,1 @@
+RETRY — your previous reply assumed success when the action FAILED. Do NOT say "noted", "logged", "recorded", "marked", "done", or "got it". You must either ask the patient a clarifying question (end with a question mark), or re-call the tool with corrected arguments.

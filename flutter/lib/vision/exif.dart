@@ -3,21 +3,12 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:native_exif/native_exif.dart';
 
-/// EXIF metadata extracted from a photo. All fields are optional — the photo
-/// may be a screenshot, a downloaded image stripped of EXIF, or a HEIC on a
-/// platform without HEIC support.
 class PhotoMetadata {
   /// ISO date 'YYYY-MM-DD' parsed from DateTimeOriginal.
   final String? dateTaken;
-
-  /// WGS-84 latitude in decimal degrees, sign applied from GPSLatitudeRef.
   final double? gpsLatitude;
-
-  /// WGS-84 longitude in decimal degrees, sign applied from GPSLongitudeRef.
   final double? gpsLongitude;
-
-  /// EXIF orientation tag (1–8). Helpful when displaying the original file
-  /// without re-encoding — the renderer can rotate accordingly.
+  /// EXIF orientation tag (1–8).
   final int? orientation;
 
   const PhotoMetadata({
@@ -34,13 +25,9 @@ class PhotoMetadata {
       orientation == null;
 }
 
-/// Read EXIF from [imagePath] using the OS-native EXIF library (iOS / Android).
-///
-/// Best-effort: returns an empty [PhotoMetadata] when EXIF is missing,
-/// unreadable, or the platform doesn't support the format. Never throws.
-///
-/// On desktop (macOS dev runs) `native_exif` throws on the platform channel;
-/// we catch and degrade to empty rather than failing the ingest pipeline.
+/// Best-effort EXIF read. Returns an empty [PhotoMetadata] when EXIF is
+/// missing, unreadable, or the platform channel fails (e.g. desktop dev runs).
+/// Never throws.
 Future<PhotoMetadata> extractMetadata(String imagePath) async {
   if (!File(imagePath).existsSync()) return const PhotoMetadata();
 
@@ -69,7 +56,7 @@ Future<PhotoMetadata> extractMetadata(String imagePath) async {
   }
 }
 
-/// EXIF DateTimeOriginal is "YYYY:MM:DD HH:MM:SS". Strip to "YYYY-MM-DD".
+/// EXIF DateTimeOriginal is "YYYY:MM:DD HH:MM:SS"; strip to "YYYY-MM-DD".
 String? _parseDateTaken(String? raw) {
   if (raw == null || raw.length < 10) return null;
   final datePart = raw.substring(0, 10);
@@ -77,8 +64,7 @@ String? _parseDateTaken(String? raw) {
   return datePart.replaceAll(':', '-');
 }
 
-/// Convert EXIF GPS rational ("deg/1,min/1,sec/100") + hemisphere ref to a
-/// signed decimal degree. Returns null if either input is missing/malformed.
+/// EXIF GPS rational ("deg/1,min/1,sec/100") + hemisphere ref → signed decimal.
 double? _parseGpsCoordinate(String? rational, String? ref) {
   if (rational == null || ref == null) return null;
   final parts = rational.split(',').map((s) => s.trim()).toList();

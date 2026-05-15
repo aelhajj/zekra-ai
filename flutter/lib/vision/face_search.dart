@@ -1,12 +1,11 @@
 import '../data/zekra_store.dart';
 import 'relations.dart';
 
-/// Cosine similarity thresholds (from docs/decisions.md guardrail 2).
+/// Cosine similarity thresholds (docs/decisions.md guardrail 2).
 const confidenceHigh = 0.7;
 const confidenceLow = 0.4;
 const autoAssignHigh = 0.75;
 
-/// One KG match for a query embedding.
 class FaceCandidate {
   final String personId;
   final String personName;
@@ -27,45 +26,30 @@ class FaceCandidate {
   }
 }
 
-/// Search ObjectBox HNSW for face matches and resolve each to a Person.
-///
-/// Hits below [confidenceLow] and unlabeled faces (no person link) are dropped.
-/// Self matches are NOT filtered — a patient pointing the camera at a mirror
-/// should get a "That's you" reply, and a caregiver bulk-uploading the
-/// patient's own photos should see them auto-attach to the patient's node.
-/// The agent layer handles the self-recognition wording.
+/// Search ObjectBox HNSW and resolve each hit to a Person. Self matches are
+/// NOT filtered — a mirror/selfie should still resolve; the agent layer
+/// handles self-recognition wording.
 List<FaceCandidate> searchByVector(
   ZekraStore store,
   List<double> queryEmbedding, {
   int topK = 3,
 }) {
-  // Oversample so dedup-per-person can collapse multiple labeled photos of
-  // the same person down to one candidate while still yielding `topK`
-  // *distinct* people. Without this, querying for the husband returns 3
-  // FaceCandidates all resolving to him because his 3 labeled photos own
-  // the top-3 nearest slots.
+  // Oversample so per-person dedupe still yields topK *distinct* people —
+  // without this, a person with N labeled photos owns the top-N slots.
   final results =
       store.searchFaces(queryEmbedding, topK: topK * 5, labeledOnly: true);
   final candidates = <FaceCandidate>[];
   final seenPersonUids = <String>{};
 
   for (final result in results) {
-    // ObjectBox HNSW with the default Euclidean metric returns squared L2
-    // distance. For L2-normalized embeddings (which ArcFace + the embedder
-    // produces), L2² and cosine similarity relate as:
-    //   ||a - b||² = 2 - 2·cos(θ)   ⇒   cos = 1 - L2²/2
-    // The previous formula treated the result as if it were cosine
-    // distance, squashing scores so hard that two angles of the same
-    // person (cos≈0.5, distance≈1.0) ended up at score 0.0 and fell
-    // below `confidenceLow` — no candidate was ever surfaced.
+    // ObjectBox HNSW returns squared L2 distance. For L2-normalized
+    // embeddings: cos = 1 - L2²/2.
     final score = 1.0 - (result.score / 2.0);
 
     if (score < confidenceLow) continue;
 
     final person = result.object.person.target;
     if (person == null) continue;
-    // Dedupe: results are sorted best-first so the first hit for each
-    // person is the strongest evidence — keep that, drop the rest.
     if (!seenPersonUids.add(person.uid)) continue;
 
     candidates.add(FaceCandidate(
@@ -80,9 +64,6 @@ List<FaceCandidate> searchByVector(
   return candidates;
 }
 
-/// One memory associated with a candidate, denormalised for rendering on
-/// the patient identify card and for the agent prompt. `photoFilePath` and
-/// `placeLabel` come from the optional [MemoryEntity.photo] link.
 class MemoryDisplay {
   final String title;
   final String description;
@@ -99,7 +80,6 @@ class MemoryDisplay {
   });
 }
 
-/// A face candidate enriched with KG context (profile + memories).
 class CandidateContext {
   final FaceCandidate candidate;
   final String relationship;
@@ -113,7 +93,6 @@ class CandidateContext {
     required this.memories,
   });
 
-  /// Format for LLM consumption.
   String toPromptString() {
     final lines = [
       'Match: ${candidate.personName} ($relationship)',
@@ -133,11 +112,6 @@ class CandidateContext {
   }
 }
 
-/// Fetch KG context (profile + memories) for each candidate. The
-/// `relationship` field on [CandidateContext] is a bare label
-/// ("daughter", "doctor") via [describeRelationToSelf] — the agent prompt
-/// composes the narrative; the patient UI wraps it via
-/// [composeNarrativeRelation] at render time.
 List<CandidateContext> getCandidateContext(
   ZekraStore store,
   List<FaceCandidate> candidates,

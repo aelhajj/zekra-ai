@@ -2,6 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
+
+import '../shared/gradient_avatar.dart';
 
 import '../../auth/app_mode.dart';
 import '../../data/zekra_providers.dart';
@@ -112,8 +115,9 @@ class _PeopleCardsScreenState extends ConsumerState<PeopleCardsScreen> {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 16, 8),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
                   child: Text(
@@ -126,6 +130,7 @@ class _PeopleCardsScreenState extends ConsumerState<PeopleCardsScreen> {
                 ),
                 IconButton(
                   tooltip: 'All memories',
+                  visualDensity: VisualDensity.compact,
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => Scaffold(
@@ -134,12 +139,21 @@ class _PeopleCardsScreenState extends ConsumerState<PeopleCardsScreen> {
                       ),
                     ),
                   ),
-                  icon: const Icon(Icons.favorite_outline),
+                  icon: Icon(
+                    PhosphorIconsDuotone.heart,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
                 ),
+                const SizedBox(width: 4),
                 FilledButton.icon(
                   onPressed: () => _openPhotoIngest(context),
-                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 20),
+                  icon: const Icon(PhosphorIconsDuotone.imagesSquare, size: 20),
                   label: const Text('Add photos'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                    minimumSize: const Size(0, 44),
+                  ),
                 ),
               ],
             ),
@@ -165,17 +179,11 @@ class _PeopleCardsScreenState extends ConsumerState<PeopleCardsScreen> {
             )
           else
             Expanded(
-              child: GridView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                gridDelegate:
-                    const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 220,
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 0.66,
-                ),
+              child: ListView.separated(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                 itemCount: people.length,
-                itemBuilder: (_, i) => _PersonCard(
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                itemBuilder: (_, i) => _PersonRow(
                   person: people[i],
                   snapshot: snapshot,
                   patientName: patientName,
@@ -272,13 +280,15 @@ class _FilterChipsRow extends StatelessWidget {
   }
 }
 
-class _PersonCard extends StatelessWidget {
+/// Single-row person tile — gradient avatar + name + relation/photo count
+/// + chevron. Replaces the earlier 2-column GridView card layout.
+class _PersonRow extends StatelessWidget {
   final PersonEntity person;
   final RelationGraphSnapshot? snapshot;
   final String patientName;
   final VoidCallback onTap;
 
-  const _PersonCard({
+  const _PersonRow({
     required this.person,
     required this.snapshot,
     required this.patientName,
@@ -287,8 +297,6 @@ class _PersonCard extends StatelessWidget {
 
   String? _bestThumbnailPath() {
     if (person.faceDetections.isEmpty) return null;
-    // ObjectBox ToMany has no inherent ordering — sort by detection score
-    // descending so the clearest face wins.
     final sorted = person.faceDetections.toList()
       ..sort((a, b) => b.detectionScore.compareTo(a.detectionScore));
     final path = sorted.first.thumbnailPath;
@@ -301,7 +309,6 @@ class _PersonCard extends StatelessWidget {
     if (snap == null) return null;
     final relation = composeNarrativeRelation(person.uid, snap);
     if (relation == 'unknown' || relation == 'you') return null;
-    // Patient-side "your X" → caregiver-side "<patient>'s X".
     if (relation.startsWith('your ')) {
       return "$patientName's ${relation.substring(5)}";
     }
@@ -311,95 +318,96 @@ class _PersonCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final thumb = _bestThumbnailPath();
     final relation = _relation();
     final photoCount = person.faceDetections.length;
+    final subtitle = _composeSubtitle(relation, photoCount);
 
     return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(20),
+      color: colors.surface,
+      elevation: 0,
+      borderRadius: BorderRadius.circular(18),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              AspectRatio(
-                aspectRatio: 1,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: thumb != null && File(thumb).existsSync()
-                      ? Image.file(File(thumb), fit: BoxFit.cover)
-                      : _InitialAvatar(name: person.name),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                person.name.isEmpty ? '(unnamed)' : person.name,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (relation != null)
-                Text(
-                  relation,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontWeight: FontWeight.w500,
+      child: Ink(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: colors.outlineVariant.withValues(alpha: 0.3),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: colors.primary.withValues(alpha: 0.05),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                ClipOval(
+                  child: SizedBox(
+                    width: 56,
+                    height: 56,
+                    child: thumb != null && File(thumb).existsSync()
+                        ? Image.file(File(thumb), fit: BoxFit.cover)
+                        : GradientAvatar(seed: person.name, size: 56),
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
-              const Spacer(),
-              Row(
-                children: [
-                  Icon(Icons.photo_outlined,
-                      size: 14, color: theme.colorScheme.onSurfaceVariant),
-                  const SizedBox(width: 4),
-                  Text(
-                    photoCount == 0
-                        ? 'No photos yet'
-                        : '$photoCount ${photoCount == 1 ? 'photo' : 'photos'}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        person.name.isEmpty ? '(unnamed)' : person.name,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
                   ),
-                ],
-              ),
-            ],
+                ),
+                const SizedBox(width: 8),
+                Icon(Icons.chevron_right, color: colors.outline),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
-}
 
-class _InitialAvatar extends StatelessWidget {
-  final String name;
-  const _InitialAvatar({required this.name});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final letter = name.isEmpty ? '?' : name[0].toUpperCase();
-    return Container(
-      color: theme.colorScheme.surfaceContainerHigh,
-      child: Center(
-        child: Text(
-          letter,
-          style: theme.textTheme.displayLarge?.copyWith(
-            color: theme.colorScheme.primary,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
-    );
+  String? _composeSubtitle(String? relation, int photoCount) {
+    final bits = <String>[];
+    if (relation != null) bits.add(relation);
+    bits.add(photoCount == 0
+        ? 'No photos yet'
+        : '$photoCount ${photoCount == 1 ? 'photo' : 'photos'}');
+    if (bits.isEmpty) return null;
+    return bits.join(' · ');
   }
 }
+
 
 class _EmptyState extends StatelessWidget {
   final VoidCallback onAddPhotos;

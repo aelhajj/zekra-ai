@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../auth/app_mode.dart';
 import '../../auth/inactivity_timer.dart';
@@ -67,13 +68,7 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
     );
   }
 
-  String _handBackLabel() {
-    final profile = ref.watch(patientProfileProvider);
-    final name = profile?.preferredName.isNotEmpty == true
-        ? profile!.preferredName
-        : profile?.name ?? 'patient';
-    return 'Done, hand back to $name';
-  }
+  String _handBackLabel() => 'Hand back';
 
   @override
   Widget build(BuildContext context) {
@@ -125,16 +120,25 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
               ],
             ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              child: FilledButton.icon(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              child: TextButton.icon(
                 onPressed: _handBack,
-                icon: const Icon(Icons.logout, size: 18),
-                label: Text(_handBackLabel()),
-                style: FilledButton.styleFrom(
+                icon: Icon(
+                  PhosphorIconsDuotone.signOut,
+                  size: 20,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                label: Text(
+                  _handBackLabel(),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.primary,
                   padding: const EdgeInsets.symmetric(
-                      horizontal: 16, vertical: 12),
+                      horizontal: 12, vertical: 10),
                   textStyle: const TextStyle(
                       fontSize: 14, fontWeight: FontWeight.w600),
+                  minimumSize: const Size(0, 40),
                 ),
               ),
             ),
@@ -163,23 +167,23 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
           onDestinationSelected: (i) => setState(() => _tab = i),
           destinations: const [
             NavigationDestination(
-              icon: Icon(Icons.home_outlined),
-              selectedIcon: Icon(Icons.home),
+              icon: Icon(PhosphorIconsRegular.house),
+              selectedIcon: Icon(PhosphorIconsFill.house),
               label: 'Home',
             ),
             NavigationDestination(
-              icon: Icon(Icons.assignment_outlined),
-              selectedIcon: Icon(Icons.assignment),
+              icon: Icon(PhosphorIconsRegular.clipboardText),
+              selectedIcon: Icon(PhosphorIconsFill.clipboardText),
               label: 'Care plan',
             ),
             NavigationDestination(
-              icon: Icon(Icons.people_outline),
-              selectedIcon: Icon(Icons.people),
+              icon: Icon(PhosphorIconsRegular.usersThree),
+              selectedIcon: Icon(PhosphorIconsFill.usersThree),
               label: 'People',
             ),
             NavigationDestination(
-              icon: Icon(Icons.bar_chart_outlined),
-              selectedIcon: Icon(Icons.bar_chart),
+              icon: Icon(PhosphorIconsRegular.chartBar),
+              selectedIcon: Icon(PhosphorIconsFill.chartBar),
               label: 'Activity',
             ),
           ],

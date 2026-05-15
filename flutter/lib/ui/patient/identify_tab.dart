@@ -50,45 +50,12 @@ class _IdentifyTabState extends State<IdentifyTab> {
     final embedding = await faceEmbedder.embed(imagePath);
 
     if (embedding == null) {
-      // No face detected or ONNX model not loaded
-      // Fall back to showing first person (useful for demo/testing)
-      final people = store.listPeople();
-      if (people.isEmpty) {
-        setState(() => _errorMessage = 'No family added yet. '
-            'Your caregiver can add photos of the people you love.');
-        return;
-      }
-
-      final person = people.first;
-      final memories = store.memoriesForPerson(person.uid);
-      final memoryDisplays = memories.take(5).map((m) {
-        final photo = m.photo.target;
-        return MemoryDisplay(
-          title: m.title,
-          description: m.description,
-          date: m.date,
-          photoFilePath: photo?.filePath,
-          placeLabel: photo?.place.target?.label,
-        );
-      }).toList();
-
-      final relation = describeRelationToSelf(person.uid, store.relationGraphSnapshot());
-      setState(() {
-        _results = [
-          CandidateContext(
-            candidate: FaceCandidate(
-              personId: person.uid,
-              personName: person.name,
-              faceId: 'demo',
-              score: 0.0,
-            ),
-            relationship: relation,
-            description: person.description ?? '',
-            memories: memoryDisplays,
-          ),
-        ];
-        _errorMessage = 'Face model not loaded — showing demo result.';
-      });
+      // Embedder returns null when ML Kit found no face OR the ONNX runtime
+      // couldn't run. Either way, surfacing a "match" here would be a
+      // confidently-wrong answer — the worst failure mode for a dementia
+      // patient. Ask for another photo instead.
+      setState(() => _errorMessage = "Zekra couldn't see a face in this photo. "
+          'Try again with the face well-lit and centred.');
       return;
     }
 

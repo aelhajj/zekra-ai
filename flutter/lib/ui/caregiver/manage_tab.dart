@@ -454,9 +454,10 @@ class _ManageTabState extends State<ManageTab> {
           }
         });
       }
-    } catch (e) {
+    } catch (e, s) {
+      debugPrint('Ingest pipeline crashed: $e\n$s');
       setState(() {
-        _state = IngestError('Pipeline failed: $e');
+        _state = IngestError(e.toString());
       });
     }
   }
@@ -1788,7 +1789,8 @@ class _ErrorView extends StatelessWidget {
           children: [
             Icon(Icons.error_outline, size: 80, color: colors.error),
             gapMedium,
-            Text('Something went wrong', style: theme.textTheme.headlineMedium),
+            Text("Couldn't process those photos",
+                style: theme.textTheme.headlineMedium),
             gapSmall,
             Text(
               message,

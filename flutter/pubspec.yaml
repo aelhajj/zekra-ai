@@ -83,6 +83,10 @@ dependencies:
   # SVG rendering for branded logos/icons (main_logo, small_logo, second_logo)
   flutter_svg: ^2.0.0
 
+  # Phosphor icon set — duotone, rounded variants land friendlier than the
+  # stock Material outlines on the welcome / patient-home / caregiver hero.
+  phosphor_flutter: ^2.1.0
+
   # Curated Material 3 colour schemes + better surface tinting than the
   # raw `ColorScheme.fromSeed` flow gives us. Drives [patientTheme] /
   # [adminTheme] in ui/shared/theme.dart.
@@ -120,6 +124,8 @@ flutter:
   assets:
     - assets/icons/
     - assets/models/arcface_zekra_r50_fp16.onnx
+    - assets/prompts/
+    - assets/tools/
 
     # Demo "Load sample family" reference photos. Each subfolder maps to one
     # seeded PersonEntity (uid in flutter/lib/data/demo_seed.dart). Drop 1-3

@@ -97,6 +97,44 @@ Future<IngestResult> runIngestPipeline(
   const uuid = Uuid();
   final sessionId = 'sess_${uuid.v4().substring(0, 12)}';
   final thumbnailDir = await _thumbnailDirectory();
+  final photoDir = await _photoDirectory();
+
+  // Track every photo we insert so we can cascade-delete on a mid-run crash.
+  // Without this, a detector wedge after the first few photos persists
+  // PhotoEntity + FaceDetectionEntity rows that the caregiver can't see in
+  // the review payload but still bloat HNSW search results on next ingest.
+  final insertedPhotoUids = <String>[];
+
+  try {
+    return await _runIngestPipelineInner(
+      store,
+      embedder,
+      imagePaths,
+      sessionId: sessionId,
+      thumbnailDir: thumbnailDir,
+      photoDir: photoDir,
+      batchLabel: batchLabel,
+      insertedPhotoUids: insertedPhotoUids,
+    );
+  } catch (_) {
+    for (final uid in insertedPhotoUids) {
+      store.deletePhoto(uid);
+    }
+    rethrow;
+  }
+}
+
+Future<IngestResult> _runIngestPipelineInner(
+  ZekraStore store,
+  FaceEmbedder embedder,
+  List<String> imagePaths, {
+  required String sessionId,
+  required String thumbnailDir,
+  required String photoDir,
+  required String? batchLabel,
+  required List<String> insertedPhotoUids,
+}) async {
+  const uuid = Uuid();
 
   // Step 1: Import photos
   final photos = <PhotoEntity>[];
@@ -106,10 +144,11 @@ Future<IngestResult> runIngestPipeline(
     final photoUid = 'ph_${uuid.v4().substring(0, 12)}';
     final metadata = await extractMetadata(path);
     final dateTaken = metadata.dateTaken;
+    final persistedPath = await _persistPickedPhoto(path, photoUid, photoDir);
 
     final photo = PhotoEntity(
       uid: photoUid,
-      filePath: path,
+      filePath: persistedPath,
       label: batchLabel ?? '',
       dateTaken: dateTaken,
       gpsLatitude: metadata.gpsLatitude,
@@ -128,6 +167,7 @@ Future<IngestResult> runIngestPipeline(
     }
 
     store.putPhoto(photo);
+    insertedPhotoUids.add(photoUid);
     photos.add(photo);
     photoDates[photoUid] = dateTaken;
   }
@@ -398,4 +438,31 @@ Future<String> _thumbnailDirectory() async {
   final d = Directory(thumbDir);
   if (!d.existsSync()) d.createSync(recursive: true);
   return thumbDir;
+}
+
+Future<String> _photoDirectory() async {
+  final dir = await getApplicationDocumentsDirectory();
+  final photoDir = '${dir.path}/zekra-photos';
+  final d = Directory(photoDir);
+  if (!d.existsSync()) d.createSync(recursive: true);
+  return photoDir;
+}
+
+/// Copies a picker-cache file into the app-private photo dir and returns the
+/// stable path. The image_picker plugin writes to a system temp cache the OS
+/// can evict at any time — without this copy, `Image.file(...)` in the
+/// patient memories view silently `FileSystemException`s after restart. The
+/// original extension is preserved when present so HEIC stays HEIC.
+Future<String> _persistPickedPhoto(
+  String sourcePath,
+  String photoUid,
+  String photoDir,
+) async {
+  final dotIndex = sourcePath.lastIndexOf('.');
+  final extension = dotIndex >= 0 && dotIndex > sourcePath.lastIndexOf('/')
+      ? sourcePath.substring(dotIndex)
+      : '.jpg';
+  final destPath = '$photoDir/$photoUid$extension';
+  await File(sourcePath).copy(destPath);
+  return destPath;
 }

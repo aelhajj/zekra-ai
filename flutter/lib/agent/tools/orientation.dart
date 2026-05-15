@@ -3,35 +3,20 @@ import '../../vision/face_search.dart';
 import '../tool_attachments.dart';
 import '../tool_state.dart';
 
-/// Cap on memories surfaced inside a `whos_with_me` identified card —
-/// keeps the tool reply digestible for the model's reply layer.
 const int _maxMemoriesSurfaced = 10;
 
-/// Pure dispatcher for `where_am_i`. `currentLocation` is the live result of
-/// `LocationService.inferLocation()` — a saved `PlaceEntity.label` ("Home",
-/// "Doctor's Office") on a Wi-Fi or GPS hit, otherwise `'unknown'` (or null
-/// if the agent hasn't refreshed location yet).
-///
-/// When location is unknown, returns `STEP=get_home` and emits
-/// a [MapHomeAttachment] so the UI surfaces a tap-to-open-map button. Home
-/// address is required at onboarding so it's always present here. Distance
-/// is included when GPS has it; the attachment renders with or without it.
-///
-/// [nearbyEvents] is a pre-filtered list of events within ±1h of Now (queried
-/// in dispatchTool). When the place is known, the nearest event is appended
-/// so the model can explain WHY the patient is there: "You're at the clinic
-/// for your 2pm check-up."
+/// `currentLocation` is `LocationService.inferLocation()`'s output — a saved
+/// `PlaceEntity.label` on a Wi-Fi/GPS hit, otherwise `'unknown'`/null.
+/// [nearbyEvents] are events within ±1h (pre-filtered in dispatchTool).
 String whereAmIStep(
   String? currentLocation, {
   double? distanceFromHomeKm,
   required String homeAddress,
   List<EventEntity>? nearbyEvents,
   ToolAttachmentSink? attachments,
-  // True only when the model decides the patient is asking for navigation
-  // home (not just orientation). First "where am I" should answer the
-  // location plainly; an escalation like "I want to go home" / "how do I
-  // get home" / "take me home" is what flips this. Forces a map_home
-  // attachment regardless of whether the current place is known.
+  /// True only when the patient asks for navigation home, not just
+  /// orientation ("take me home" / "how do I get home"). Forces a map
+  /// attachment regardless of whether the current place is known.
   bool requestMap = false,
 }) {
   final hasPlace = currentLocation != null &&
@@ -40,9 +25,6 @@ String whereAmIStep(
 
   final String step;
   if (requestMap && homeAddress.trim().isNotEmpty) {
-    // Explicit "I want to go home" — surface the map regardless of
-    // current-location grounding. Same STEP as the unknown-location
-    // path so the model's prose hint stays consistent.
     step = 'get_home';
     attachments?.add(MapHomeAttachment(
       homeAddress: homeAddress,
@@ -94,11 +76,8 @@ String whereAmIStep(
   return lines.join('\n');
 }
 
-/// Pure dispatcher for `whos_with_me`. Maps the [IdentificationOutcome] to a
-/// STEP-prefixed string the model branches on. `matched` splits into
-/// `identified` / `low_confidence` based on the cosine score crossing
-/// [confidenceHigh] — `searchByVector` already drops anything below
-/// [confidenceLow], so a `matched` outcome is guaranteed at least low-tier.
+/// `matched` splits into `identified` / `low_confidence` at
+/// [confidenceHigh]; `searchByVector` already drops below [confidenceLow].
 String whosWithMeStep(IdentificationOutcome outcome) {
   switch (outcome.status) {
     case IdentifyStatus.unavailable:
@@ -107,9 +86,6 @@ String whosWithMeStep(IdentificationOutcome outcome) {
           "trying again — do NOT say 'I don't see anyone'; the camera never "
           "opened.";
     case IdentifyStatus.error:
-      // Hint the model toward a generic apology rather than "I don't know
-      // them" — the failure is on our side, not the patient's, and an
-      // unrecognised-person framing would be a fabrication here.
       return 'STEP=error\n'
           'hint: Photo identification failed on our side. Apologise briefly '
           'and ask the patient to try again. Do NOT phrase this as "I don\'t '
@@ -137,12 +113,8 @@ String whosWithMeStep(IdentificationOutcome outcome) {
     case IdentifyStatus.matched:
       final match = outcome.match!;
       final candidate = match.candidate;
-      // `relationship: you` comes back when the matched face is the
-      // patient's own profile (mirror selfie, photo of themselves). Tag a
-      // dedicated step so the model can reply "That's you, <name>" instead
-      // of treating it as a third-party identification. Compare loosely
-      // (lowercase + trim) so a future formatting change in
-      // `describeRelationToSelf` doesn't silently miss this branch.
+      // Loose compare so a future formatting change in
+      // describeRelationToSelf doesn't silently miss the self branch.
       if (match.relationship.trim().toLowerCase() == 'you') {
         return 'STEP=self\n'
             'name: ${candidate.personName}\n'
@@ -185,20 +157,9 @@ String whosWithMeStep(IdentificationOutcome outcome) {
   }
 }
 
-/// Pure protocol logic for `get_help`. Public so it can be unit-tested
-/// without spinning up a `ZekraStore`. Ramps presence → reflect →
-/// caregiver across calls based on `state.nextStep`.
-///
-/// Map-home / "where am I" / orientation lives in `where_am_i` — this tool
-/// is purely about emotional escalation. If the model passes
-/// `requestedStep`, that step is driven directly; otherwise the call count
-/// drives the ramp.
-///
-/// When the step resolves to `STEP=caregiver` AND a non-empty
-/// [caregiverPhone] is available, a [CaregiverCallAttachment] is pushed
-/// into [attachments] so the chat bubble can render a tap-to-call button.
-/// The string return shape still includes `phone:` for the model's context;
-/// the attachment is the user-facing affordance.
+/// Emotional escalation only — orientation lives in `where_am_i`. Ramps
+/// presence → reflect → caregiver via `state.advance()`, unless
+/// [requestedStep] forces a specific step.
 String getHelpStep(
   HelpProtocolState state,
   String? caregiverPhone, {
@@ -206,11 +167,8 @@ String getHelpStep(
   String? caregiverName,
   ToolAttachmentSink? attachments,
 }) {
-  // When the model passes an explicit step, drive that step directly but
-  // do NOT call `state.advance()` — that double-increments when the model
-  // echoes back the step it just got, then the next auto-call skips past
-  // the next ramp level. The auto-ramp path (below, no requestedStep) is
-  // the only place `state.advance()` should run.
+  // Explicit requestedStep must NOT advance — the model echoing back the
+  // current step would double-increment and skip the next ramp level.
   switch (requestedStep) {
     case 'presence':
       return 'STEP=presence\n'

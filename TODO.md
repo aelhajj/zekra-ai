@@ -33,15 +33,15 @@
 - [ ] Manual 30-turn chat on Pixel — confirm the agent path holds on Android (Metal vs OpenCL/Vulkan backend differences are the only remaining unknown). User-driven; not blocked by code
 
 ### PR 2 — Reminders + meds reliability
-- [ ] Reminder scheduling can't silently no-op — `notification_service.dart:95` early-returns when `DateTime.tryParse` fails; log + return a typed error so the caregiver UI can show "Couldn't schedule, check the time" ([flutter/lib/services/notification_service.dart:95](flutter/lib/services/notification_service.dart#L95))
-- [ ] `MedScheduleMaterializer` loop must break on OS notification-cap rejection and report "X of N reminders scheduled" instead of ploughing through silently ([flutter/lib/services/med_schedule_materializer.dart:59-60](flutter/lib/services/med_schedule_materializer.dart#L59))
-- [ ] Ingest pipeline rollback — wrap photo/face writes in a transaction (or stage to a temp dir and commit on success) so a mid-run crash doesn't leave orphaned faces; replace the generic "Something went wrong" toast with the underlying error ([flutter/lib/ui/caregiver/manage_tab.dart:86-131](flutter/lib/ui/caregiver/manage_tab.dart#L86))
+- ~~Typed `ReminderScheduleException` hierarchy in `scheduleReminder`; caregiver UI catches and SnackBars~~
+- ~~`MedScheduleMaterializer` breaks on `ReminderOsScheduleFailed`, returns `MaterializeResult` with "Scheduled X of Y" summary~~
+- ~~Ingest pipeline rollback — wrapper catch cascade-deletes `insertedPhotoUids` on throw; real error already shown via `_ErrorView.message`~~
 
 ### PR 3 — Lifecycle + races
-- [ ] Voice-input mounted-check race — capture state ref before registering `onPartial` callback, check `mounted` inside the callback before each `setState`, cancel on dispose ([flutter/lib/ui/shell/patient_shell.dart:229](flutter/lib/ui/shell/patient_shell.dart#L229))
-- [ ] Move `_picker` / `_speech` / `_tts` from field initializers into `initState` and dispose in `dispose` so they don't outlive navigations with no reset ([flutter/lib/ui/patient/chat_tab.dart:38-40](flutter/lib/ui/patient/chat_tab.dart#L38))
-- [ ] `_locationFuture` regenerates on every `_refresh()` — cache with TTL (e.g. 60s) so the GPS isn't re-hit when nothing has changed ([flutter/lib/ui/patient/today_tab.dart:49](flutter/lib/ui/patient/today_tab.dart#L49))
-- [ ] Replace nested-ternary profile name fallback with `profile?.preferredName ?? profile?.name ?? ''` ([flutter/lib/main.dart:126-128](flutter/lib/main.dart#L126))
+- ~~Voice-input mounted-check race — `_TalkTile` callbacks all guard with `if (mounted)`, `dispose` cancels speech~~
+- ~~`_picker` / `_speech` / `_tts` constructed in `initState` (late final), released in `dispose`~~
+- ~~`_locationFuture` 60s TTL in `today_tab._refresh()`, distance refreshed alongside~~
+- ~~Profile-name fallback is a readable two-line form in `main._warmUpGemma`, not a nested ternary~~
 
 ### Cleanup (after the three PRs land)
 - [ ] Extract `_BuiltGraph` / `_Unit` / rendering pipeline out of `people_graph_screen.dart` (928 lines) into `flutter/lib/ui/caregiver/people_graph_layout.dart` so it's testable in isolation
@@ -81,109 +81,6 @@
 - [ ] Test the LoRA + agent updates end-to-end, document results and limitations
 - [ ] Investigate why Gemma 4 E2B skips the `note` tool on declarative observations ("I put my keys on the counter") — diagnose via Genkit OpenTelemetry traces. Should be addressed by Adapter 1 fine-tune signal once trained
 - [ ] **Conditional after SFT eval**: if fine-tuned model still hallucinates "I've made a note / set a reminder / logged the dose" without dispatching the matching `<|tool_call>` envelope, build a runtime claimed-action validator in `flutter/lib/agent/` that scans the assistant reply for action verbs and cross-checks against the tools dispatched in the same turn (mismatch → strip the false claim or re-prompt once with the failure surfaced). Designed but not built — fine-tune may make it unnecessary.
-
-## Phase 7: Caregiver UI (in `CaregiverShell`)
-> All CRUD via `flutter/lib/data/zekra_store.dart` → ObjectBox. Naming: [docs/domain-model.md](docs/domain-model.md).
-- [ ] People tab — add/edit/delete persons, attach reference photos (encourage multiple angles for face verification robustness), set relationships (sister, doctor, neighbor)
-- [ ] Optional photo attachment per memory — currently text-only; photos still come from `PersonEntity` reference photos via face match
-- [ ] Events tab — schedule events, link reminders. **Deferred to Phase 9 Google Calendar sync** — primary Event source will be calendar import, not manual creation. Reminders form supports `FOR_EVENT` linking when an Event already exists
-- [ ] Activity v2: patient app usage telemetry (open count, time-in-app) — not modeled today
-- [ ] Activity v2: recent face recognitions from "Who's with me?" — needs `RecognitionEvent` entity logged from the identify flow
-- [ ] Manage Photos UX — cluster upload validation modal before submitting unlabeled clusters
-
-### Places tab
-> Caregiver-managed `PlaceEntity` rows feed [LocationService] which writes the chat-turn `Location:` system-prompt block.
-- [ ] Place picker on Event / Reminder / Memory creation flows — surface saved Places as a dropdown so caregivers can attach a known spot rather than re-typing addresses (separate slice — `Event`/`Reminder`/`Memory` schemas need a nullable `placeUid` first)
-- [ ] Tap-to-pick map fallback — for places without a known address (a relative's house in a rural area). Likely `flutter_map` over the existing static-thumbnail flow, only if v1 surfaces real demand
-
-### People graph (in `CaregiverShell` People tab)
-> See [decisions.md 2026-04-27](docs/decisions.md#2026-04-27-people-graph--atomic-kinship-edges-self-as-person-graphview-ux). Atomic kinship edges (parent/spouse/sibling) + non-kin tags. Patient is a `PersonEntity(isSelf=true)`; `RelationshipEntity` is the only edge store. All composite relations (son-in-law, granddaughter, niece) are derived at narrative time via Dart graph traversal — no LLM in the relationship layer.
-- [ ] Patient-mode hook (Phase 6 dependency) — when the "Who's with me?" flow surfaces a recognized face, render the narrative using `describeRelationToSelf` so it always says "your son-in-law, Sarah's husband" not just "Mike"
-- [ ] **Followup — full ObjectBox regen.** The schema change is currently hand-patched in [flutter/lib/objectbox.g.dart](flutter/lib/objectbox.g.dart) and [flutter/lib/objectbox-model.json](flutter/lib/objectbox-model.json) because flutter_gemma's prebuilt macOS dylibs (`libGemmaModelConstraintProvider.dylib`, `libLiteRtMetalAccelerator.dylib`) lack `-headerpad_max_install_names` headerpad space, blocking Dart's `install_name_tool` rewrite during `dart run build_runner build` and `flutter test`. Re-run `dart run build_runner build --delete-conflicting-outputs` after the upstream fix (or after relinking the dylibs locally) to confirm bindings stabilise
-
-## Phase 9: Google Calendar sync (caregiver convenience)
-> Caregiver connects their Google account; events sync into Zekra's `Event` and auto-spawn `Reminder`s. One-way (Google → Zekra), read-only, v1. Free tier of Calendar API is way under the 1M req/day quota — only "cost" is OAuth verification paperwork (skipped while in test mode for the hackathon).
-
-### Google Cloud setup
-- [ ] Create Google Cloud project; enable Calendar API
-- [ ] Configure OAuth consent screen in **test mode** (no verification needed for ≤100 testers — sufficient for hackathon)
-- [ ] Register OAuth client IDs: Android (package + SHA-1) and iOS (bundle ID)
-- [ ] Publish a minimal privacy policy URL (required even in test mode) — covers scope used (`calendar.readonly`), retention, deletion path
-
-### Caregiver shell — connect & manage
-- [ ] "Connect Google Calendar" action in `CaregiverShell` settings — uses `google_sign_in` with `calendar.readonly` scope
-- [ ] Calendar picker — list user's calendars via `googleapis` package; caregiver ticks which to sync (default: primary only)
-- [ ] Persist refresh token in `flutter_secure_storage` (NOT ObjectBox — token is a secret)
-- [ ] Persist selected calendar IDs + reminder offset rule in `SettingsEntity`
-- [ ] Disconnect action — revoke tokens via Google's revoke endpoint, prompt to delete or keep already-synced events
-- [ ] Reminder offset rule — single per-caregiver setting ("remind 15min / 30min / 1hr / 2hr before"), default 1hr. Per-event override deferred to v2.
-
-### Sync engine
-- [ ] `GoogleCalendarSyncService` in `flutter/lib/data/` — fetches events for the next 30 days from each selected calendar
-- [ ] Map Google event → `EventEntity` upsert keyed on `googleEventId`
-- [ ] On new/updated synced Event: spawn or reschedule a `Reminder` with `FOR_EVENT` edge using the offset rule
-- [ ] On deleted/cancelled Google event: cancel pending notification + delete the Event (keep `MemoryEntity` references intact if any)
-- [ ] Sync triggers: app launch, caregiver-mode entry, and `Timer.periodic` every 60min while foregrounded (covers the "I just added a 3pm appt at 2:45pm" gap by re-syncing on app resume)
-- [ ] Conflict policy: Google wins for synced events (overwrites local edits); Zekra-only events (no `googleEventId`) untouched
-- [ ] Token refresh on 401 — single retry with refreshed access token, then surface error to caregiver if refresh itself fails
-
-### Place inference from calendar locations (suggest-only)
-> Use recurring synced events as `Place` candidates (depends on the Phase 4 `Place` entity). Layered: cheap filters → geocode → classify residue → cluster → dedup against existing Places. Caregiver confirms before any Place is created; never auto-populate. Several patterns ported from `../alert_system_leb` (Python) — see the recon notes inline.
-- [ ] Filter pass — drop events with `conferenceData.entryPoints` (virtual meetings) or empty `location` field
-- [ ] Geocode pass — Nominatim lookup on the remaining `location` strings; in-memory cache keyed by raw input (use a sentinel for "cached null" so misses aren't re-queried); **2.2-sec inter-request delay** (1 req/sec hard limit + margin, per [alert_system_leb/backend/components/geocoder/nominatim.py:53-142](../alert_system_leb/backend/components/geocoder/nominatim.py)); exponential-backoff retry on 429/503/timeout
-- [ ] Classification pass — for Nominatim no-hits and low-confidence results, call on-device Gemma to classify as `address` / `person_linked` / `virtual` / `discard`. One-off JSON prompt — NOT bound through the agent's 7-tool surface (keeps chat-time surface clean)
-- [ ] Cluster pass — DBSCAN on haversine distance, **eps ~50–100m, min_samples=3** (much tighter than alert_system_leb's 30 km eps since we need to distinguish "Doctor's office" from the building next door). Tune empirically on real synced calendars before locking the value
-- [ ] Dedup pass — for each candidate cluster, query existing `Place` entities via geohash radius lookup (~100m) + fuzzy name match (≥90% similarity, e.g. `string_similarity` package). Drop candidates that match an existing Place; only surface genuinely new ones as suggestions. Pattern from [alert_system_leb/backend/components/geocoder/nominatim.py:190-235](../alert_system_leb/backend/components/geocoder/nominatim.py) (their alias-learning step)
-- [ ] "Suggested Places" screen in `CaregiverShell` — proposed label + map preview (`flutter_map`) + Accept / Edit / Reject actions; on Accept, create `Place` entity with confirmed label/coords/radius
-
-### Schema changes
-- [ ] Add `googleEventId: String?` and `googleCalendarId: String?` to `EventEntity` (nullable — Zekra-only events have neither)
-- [ ] Add `syncedCalendarIds: List<String>` and `reminderOffsetMinutes: int` to `SettingsEntity`
-- [ ] Document the new fields in [docs/domain-model.md](docs/domain-model.md) under the Event section
-
-### Tests
-- [ ] Sync diff test — fake Google response with mix of new/updated/deleted events produces correct ObjectBox mutations + notification (re)scheduling
-- [ ] Offset rule test — Event at 3pm with 60min offset spawns Reminder with `trigger_at = 2pm`
-- [ ] Token refresh test — expired access token triggers refresh, sync succeeds on retry
-- [ ] Disconnect test — revoking removes tokens; "delete synced events" path also cancels their pending notifications
-
-### Out of scope for v1 (note in docs/decisions.md)
-- Two-way sync (Zekra → Google write-back)
-- Per-event reminder customization
-- Real-time push via Google's `watch` endpoint — polling is fine
-- Multiple caregivers syncing into one patient profile
-
-## Phase 9.5: Voice input (patient chat + home tile)
-> Two entry points, one stack. Platform STT (`speech_to_text`), not Gemma — `flutter_gemma` doesn't expose audio tokens, and on-device `SpeechRecognizer` / iOS `Speech` is faster and locale-aware. English-only to start.
-- [ ] On-device test on Pixel — verify mic perm prompt fires on first tile press, partials stream, release sends, drag-off cancels, empty transcript shows toast
-- [ ] Arabic locale — add a locale picker (caregiver setting) once English flow is validated
-- [ ] Decision: drop wake-word / hands-free entirely — battery cost (2-8% per day for third-party always-on, no Pixel DSP path), privacy disclosure burden, Picovoice doesn't unlock Phase 10 voice cloning. Talk tile gets us 90% of the win. Capture rationale in `docs/decisions.md` next commit
-
-## Phase 10: Voice output
-> Patient hears Zekra's replies, not just reads them. Two layers — platform TTS as the shipping baseline (free, on-device, no allow-list), Chirp 3 cloned voices as the hackathon-story stretch.
-
-### Phase 10.0: Platform TTS (shipping baseline)
-- [ ] On-device test on Pixel — toggle on, send a turn, verify reply is read aloud and that toggling off mid-utterance cuts the audio
-- [ ] Persist toggle state in `SettingsEntity` so the patient doesn't have to re-enable per launch (single bool, default false)
-
-### Phase 10.1: Chirp 3 cloned voice (stretch)
-> Narratives in a caregiver's cloned voice. Familiar voices work even in advanced dementia. Slots in behind the same `TtsService.speak` interface.
-- [ ] Request Chirp 3 Instant Custom Voice allow-list access (Google Cloud)
-- [ ] Caregiver voice recording flow — 10-sec clip + consent
-- [ ] Chirp 3 integration — voice cloning, store voice ID locally
-- [ ] `TtsService` engine swap — route `speak()` to Chirp 3 audio bytes when a cloned voice is selected, fall back to platform TTS otherwise
-
-## Phase 10.5: Android home-screen widget (post-hackathon)
-> Kiosk shortcut: a "Talk to Zekra" widget the patient sees on their phone's launcher home, not just inside the app. Saves one tap. Demo-video friendly.
-> The widget itself can't run Flutter — Android home-screen widgets are `RemoteViews` in the launcher's process, no engine, no Skia. So the widget is hand-written native (XML layout + Kotlin `AppWidgetProvider`); tap fires a `PendingIntent` with action `zekra.VOICE` that the Flutter side intercepts and jumps straight into the talk-tile listening state.
-- [ ] Android: `widget_voice.xml` layout (`RemoteViews`), `VoiceWidgetProvider.kt`, register in `AndroidManifest.xml`, app widget metadata XML
-- [ ] Deep-link intent handling — Flutter side reads launch intent, if action is `zekra.VOICE` skip to patient home with talk-tile pre-armed (or auto-start listening)
-- [ ] Optional widget data sync — show patient's name + greeting on the widget face. [`home_widget`](https://pub.dev/packages/home_widget) bridges Flutter ↔ SharedPreferences ↔ widget
-- [ ] iOS parity (separate WidgetKit target, App Group for shared data) — only if iOS becomes a real demo target
-
-## Phase 11: Wearable (stretch)
-- [ ] Flutter wearable target — Android smart glasses or BLE companion
-- [ ] Bluetooth camera → phone inference flow
 
 ## Repo cleanup (not blocking, do before submission)
 > Dead code from earlier architecture pivots. Removing makes the repo's story coherent for judges.

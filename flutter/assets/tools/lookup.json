@@ -1,0 +1,16 @@
+{
+  "name": "lookup",
+  "description": "Look up a saved note by topic. Use for QUESTIONS.",
+  "description_verbose": "Search stored observations for a topic. Use when the patient asks where something is, what they usually do, or any question about their daily life and habits.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "topic": {
+        "type": "string",
+        "description": "Topic slug.",
+        "description_verbose": "Subject to look up, e.g. 'keys', 'wallet', 'morning routine'."
+      }
+    },
+    "required": ["topic"]
+  }
+}

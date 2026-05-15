@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../auth/app_mode.dart';
 import '../../auth/settings_repository.dart';
@@ -70,7 +71,7 @@ class PatientShell extends ConsumerWidget {
                       curve: Curves.easeOutCubic,
                     ),
                 _ActionTile(
-                  icon: Icons.camera_alt_rounded,
+                  icon: PhosphorIconsDuotone.camera,
                   label: "Who's with me?",
                   description: hasFamily
                       ? 'Snap a photo and I’ll tell you'
@@ -91,7 +92,7 @@ class PatientShell extends ConsumerWidget {
                       curve: Curves.easeOutCubic,
                     ),
                 _ActionTile(
-                  icon: Icons.chat_bubble_rounded,
+                  icon: PhosphorIconsDuotone.chatCircleDots,
                   label: 'Chat',
                   description: 'Ask Zekra anything',
                   tint: const Color(0xFFD0BFF0), // soft lavender
@@ -111,8 +112,8 @@ class PatientShell extends ConsumerWidget {
                         builder: (_) => const HelpScreen(),
                       ),
                     ),
-                    icon: const Icon(Icons.shield_rounded,
-                        size: 20, color: Color(0xFF8A6E9C)),
+                    icon: Icon(PhosphorIconsDuotone.shieldCheck,
+                        size: 22, color: const Color(0xFF8A6E9C)),
                     label: const Text(
                       'I need help',
                       style: TextStyle(

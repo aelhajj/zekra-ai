@@ -9,10 +9,8 @@ import 'memories_screen/memory_tile.dart';
 
 export 'memories_screen/memory_form_page.dart' show MemoryFormPage;
 
-/// Caregiver-only screen. Cross-person memory list — distinct from the
-/// per-person "Add Memory" form embedded in `manage_tab.dart` which forces a
-/// single-person link. This screen lets the caregiver author a memory and
-/// tag *several* people (a wedding involves many).
+/// Cross-person memory list. Lets the caregiver author one memory and tag
+/// multiple people (vs. the per-person form which forces a single link).
 class MemoriesScreen extends ConsumerStatefulWidget {
   const MemoriesScreen({super.key});
 
@@ -60,8 +58,7 @@ class _MemoriesScreenState extends ConsumerState<MemoriesScreen> {
       ),
     );
     if (confirmed != true) return;
-    // Remove from each linked person before deleting the row, otherwise the
-    // backlink leaves dangling references in person.memories.
+    // Strip backlinks first or person.memories holds dangling references.
     for (final person in memory.people) {
       person.memories.removeWhere((m) => m.uid == memory.uid);
       _store.putPerson(person);

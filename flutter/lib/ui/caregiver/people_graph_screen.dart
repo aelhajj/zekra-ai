@@ -11,6 +11,8 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../models/relation_types.dart';
 import '../../vision/relations.dart';
+import '../shared/gradient_avatar.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 /// Caregiver-shell People tab. Loads `PersonEntity` + `RelationshipEntity`
 /// from `ZekraStore` into a `RelationGraphSnapshot`, collapses spouse pairs
@@ -635,72 +637,134 @@ class PersonSheet extends ConsumerWidget {
     final relation = describeRelationToSelf(person.uid, snapshot);
     final atomicEdges = _atomicEdgeLabels(person, snapshot);
 
-    return AlertDialog(
-      title: Text(person.name),
-      content: SizedBox(
-        width: 320,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              person.isSelf ? 'You (the patient)' : relation,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.primary,
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final relationLabel =
+        person.isSelf ? 'You · the patient' : relation;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 12, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // ─── Header: avatar + name + relation pill + close X ───
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  GradientAvatar(seed: person.name, size: 56),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          person.name.isEmpty ? '(unnamed)' : person.name,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (relationLabel.isNotEmpty &&
+                            relationLabel != 'unknown')
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: _RelationPill(label: relationLabel),
+                          ),
+                      ],
+                    ),
                   ),
-            ),
-            if (atomicEdges.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Text(
-                'Relationships',
-                style: Theme.of(context).textTheme.titleSmall,
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(PhosphorIconsRegular.x, size: 22),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
-              ...atomicEdges.map(
-                (label) => Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text('• $label'),
+
+              // ─── Relationships ───
+              if (atomicEdges.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Text(
+                    'Connections',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
                 ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: atomicEdges
+                      .map((label) => _ConnectionChip(label: label))
+                      .toList(),
+                ),
+              ],
+
+              const SizedBox(height: 22),
+
+              // ─── Action bar: destructive on left, primary on right ───
+              Row(
+                children: [
+                  if (!person.isSelf)
+                    IconButton(
+                      tooltip: 'Remove',
+                      icon: Icon(
+                        PhosphorIconsRegular.trash,
+                        size: 22,
+                        color: colors.error,
+                      ),
+                      onPressed: () => _confirmDelete(context, ref),
+                    ),
+                  const Spacer(),
+                  if (!person.isSelf)
+                    TextButton(
+                      onPressed: () async {
+                        Navigator.pop(context);
+                        await showDialog<void>(
+                          context: context,
+                          builder: (_) =>
+                              EditSelfRelationshipDialog(person: person),
+                        );
+                      },
+                      child: const Text('Edit relation'),
+                    ),
+                  const SizedBox(width: 4),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(context);
+                      await showDialog<void>(
+                        context: context,
+                        builder: (_) => AddRelativeSheet(anchor: person),
+                      );
+                    },
+                    icon: const Icon(PhosphorIconsBold.plus, size: 18),
+                    label: const Text('Add relative'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 12),
+                      minimumSize: const Size(0, 44),
+                      textStyle: const TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
               ),
             ],
-          ],
+          ),
         ),
       ),
-      actions: [
-        if (!person.isSelf)
-          TextButton(
-            onPressed: () => _confirmDelete(context, ref),
-            child: Text(
-              'Delete',
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-        if (!person.isSelf)
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              await showDialog<void>(
-                context: context,
-                builder: (_) => EditSelfRelationshipDialog(person: person),
-              );
-            },
-            child: const Text('Edit relation'),
-          ),
-        FilledButton(
-          onPressed: () async {
-            Navigator.pop(context);
-            await showDialog<void>(
-              context: context,
-              builder: (_) => AddRelativeSheet(anchor: person),
-            );
-          },
-          child: const Text('Add relative'),
-        ),
-      ],
     );
   }
 
@@ -760,6 +824,80 @@ class PersonSheet extends ConsumerWidget {
     if (confirmed != true || !context.mounted) return;
     ref.read(zekraStoreProvider).deletePerson(person.uid);
     if (context.mounted) Navigator.pop(context);
+  }
+}
+
+class _RelationPill extends StatelessWidget {
+  final String label;
+  const _RelationPill({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: colors.primary,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectionChip extends StatelessWidget {
+  final String label;
+  const _ConnectionChip({required this.label});
+
+  IconData get _icon {
+    final lower = label.toLowerCase();
+    if (lower.startsWith('parent of') || lower.startsWith('child of')) {
+      return PhosphorIconsDuotone.tree;
+    }
+    if (lower.startsWith('spouse')) return PhosphorIconsDuotone.heart;
+    if (lower.startsWith('sibling')) return PhosphorIconsDuotone.usersThree;
+    if (lower.startsWith('doctor')) return PhosphorIconsDuotone.stethoscope;
+    if (lower.startsWith('caregiver')) return PhosphorIconsDuotone.handHeart;
+    if (lower.startsWith('friend')) return PhosphorIconsDuotone.smiley;
+    return PhosphorIconsDuotone.linkSimple;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_icon, size: 16, color: colors.primary),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w500,
+              color: colors.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

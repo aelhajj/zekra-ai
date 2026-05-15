@@ -139,7 +139,14 @@ class _MedFormPageState extends ConsumerState<MedFormPage> {
       // orphan notifications behind.
       await _materializer.cancelAndDeleteFor(uid);
       _store.putMedSchedule(schedule);
-      if (_active) await _materializer.materialize(schedule);
+      if (_active) {
+        final result = await _materializer.materialize(schedule);
+        if (!result.success && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(result.summary()!)),
+          );
+        }
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _isSaving = false);

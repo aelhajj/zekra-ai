@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../auth/app_mode.dart';
-import '../shared/theme.dart';
 import 'emergency_contact_form.dart';
 import 'patient_profile_form.dart';
 
@@ -191,33 +191,316 @@ class _WelcomeStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SvgPicture.asset(
-            'assets/icons/main_logo.svg',
-            width: 180,
-            height: 180,
+    final colors = theme.colorScheme;
+
+    return TweenAnimationBuilder<double>(
+      duration: const Duration(milliseconds: 720),
+      curve: Curves.easeOutCubic,
+      tween: Tween(begin: 0.0, end: 1.0),
+      builder: (context, t, child) {
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, (1 - t) * 16),
+            child: child,
           ),
-          gapLarge,
-          Text('Welcome to Zekra',
-              style: theme.textTheme.displayLarge,
-              textAlign: TextAlign.center),
-          gapMedium,
-          Text(
-            "Let's set up the app for the person you care for.\n\n"
-            "We'll ask for their name, a few details to help the app feel "
-            "personal, and a PIN that keeps the caregiver tools out of reach "
-            "during everyday use.",
-            style: theme.textTheme.bodyLarge,
-            textAlign: TextAlign.center,
+        );
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Fixed splash height so the hero anchors visually even on tall
+          // phones; rest of the screen falls into the white sheet.
+          final heroHeight = (constraints.maxHeight * 0.46).clamp(280.0, 420.0);
+          return Stack(
+            children: [
+              // ── Hero gradient zone with the brand ──
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: SizedBox(
+                  height: heroHeight + 40,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                Color.lerp(colors.primary,
+                                    colors.primaryContainer, 0.25)!,
+                                Color.lerp(colors.primary,
+                                    colors.tertiaryContainer, 0.55)!,
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Decorative blurred orb — adds depth without being noisy.
+                      Positioned(
+                        top: -80,
+                        right: -60,
+                        child: Container(
+                          width: 240,
+                          height: 240,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              colors: [
+                                colors.onPrimary.withValues(alpha: 0.18),
+                                colors.onPrimary.withValues(alpha: 0.0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 60,
+                        left: -40,
+                        child: Container(
+                          width: 180,
+                          height: 180,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              colors: [
+                                colors.onPrimary.withValues(alpha: 0.10),
+                                colors.onPrimary.withValues(alpha: 0.0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 32, 24, 56),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            // Logo on a translucent halo, breathing slowly so
+                            // it feels alive without distracting motion.
+                            const _BreathingLogo(),
+                            const SizedBox(height: 18),
+                            Text(
+                              'Zekra',
+                              style: theme.textTheme.displayLarge?.copyWith(
+                                color: colors.onPrimary,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.5,
+                                shadows: [
+                                  Shadow(
+                                    color: colors.primary
+                                        .withValues(alpha: 0.35),
+                                    blurRadius: 18,
+                                    offset: const Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'ذكرة',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                color:
+                                    colors.onPrimary.withValues(alpha: 0.85),
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 1.6,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // ── Raised white sheet that rises out of the hero ──
+              Positioned(
+                top: heroHeight,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: theme.scaffoldBackgroundColor,
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(32),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: colors.primary.withValues(alpha: 0.12),
+                        blurRadius: 24,
+                        offset: const Offset(0, -6),
+                      ),
+                    ],
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(24, 28, 24, 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'A calmer day for the person you love.',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            fontStyle: FontStyle.italic,
+                            height: 1.35,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 28),
+                        _ValueRow(
+                          icon: PhosphorIconsDuotone.usersThree,
+                          text:
+                              'Faces, names and shared memories — all in one place.',
+                        ),
+                        const SizedBox(height: 22),
+                        _ValueRow(
+                          icon: PhosphorIconsDuotone.sunHorizon,
+                          text:
+                              'Gentle orientation: today, here, who is with you.',
+                        ),
+                        const SizedBox(height: 22),
+                        _ValueRow(
+                          icon: PhosphorIconsDuotone.shieldCheck,
+                          text:
+                              'Stays on the device. Nothing leaves without you.',
+                        ),
+                        const SizedBox(height: 32),
+                        FilledButton(
+                          onPressed: onNext,
+                          child: const Text('Get started'),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Setup takes about 2 minutes.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ValueRow extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  const _ValueRow({required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                colors.primary.withValues(alpha: 0.26),
+                colors.primary.withValues(alpha: 0.10),
+              ],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: colors.primary.withValues(alpha: 0.12),
+                blurRadius: 12,
+                offset: const Offset(0, 5),
+              ),
+            ],
           ),
-          const SizedBox(height: 48),
-          FilledButton(onPressed: onNext, child: const Text('Get started')),
-        ],
+          alignment: Alignment.center,
+          child: Icon(icon, size: 28, color: colors.primary),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Text(
+            text,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              height: 1.4,
+              fontWeight: FontWeight.w500,
+              color: colors.onSurface,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Logo on a frosted disc that "breathes" — a 2.6s ease-in-out scale loop
+/// from 1.0 → 1.04 → 1.0. Slow enough to register as life, not distraction.
+class _BreathingLogo extends StatefulWidget {
+  const _BreathingLogo();
+
+  @override
+  State<_BreathingLogo> createState() => _BreathingLogoState();
+}
+
+class _BreathingLogoState extends State<_BreathingLogo>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2600),
+  )..repeat(reverse: true);
+
+  late final Animation<double> _scale = Tween(begin: 1.0, end: 1.04).animate(
+    CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
+  );
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ScaleTransition(
+      scale: _scale,
+      child: Container(
+        width: 168,
+        height: 168,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: colors.onPrimary.withValues(alpha: 0.18),
+          border: Border.all(
+            color: colors.onPrimary.withValues(alpha: 0.36),
+            width: 1.6,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: colors.primary.withValues(alpha: 0.34),
+              blurRadius: 36,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        alignment: Alignment.center,
+        child: SvgPicture.asset(
+          'assets/icons/main_logo.svg',
+          width: 124,
+          height: 124,
+        ),
       ),
     );
   }

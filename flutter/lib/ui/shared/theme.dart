@@ -56,13 +56,11 @@ ThemeData _buildTheme({required Color seed, required bool dense}) {
   final scale = dense ? 0.85 : 1.0;
   double fs(double v) => (v * scale).roundToDouble();
 
-  // Softer-than-white global background. Pale lavender for patient, cool
-  // pale slate for caregiver — keeps surfaces from glaring on tall screens.
+  // Softer-than-white global background. Pale lavender for patient, warm
+  // cream for caregiver — bone tone makes purple/mauve chrome pop more than
+  // the cool slate did, and matches the editorial-mock direction.
   final scaffoldBg =
-      // Caregiver scaffold stays near-white; the soft purple-blue-grey wash
-      // is layered as a [caregiverGradient] over the top so the chrome
-      // breathes instead of sitting on a flat fill.
-      dense ? const Color(0xFFFCFCFD) : const Color(0xFFF6F0FB);
+      dense ? const Color(0xFFF8F4EC) : const Color(0xFFF6F0FB);
 
   return ThemeData(
     colorScheme: colorScheme,
@@ -94,41 +92,17 @@ ThemeData _buildTheme({required Color seed, required bool dense}) {
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
+      // Solid primary fill — gradients are reserved for hero surfaces
+      // (welcome splash, dashboard hero card) where they don't pile up
+      // against other tinted containers. A universal gradient on every
+      // FilledButton clashed badly when those buttons landed inside the
+      // pink errorContainer (Unverified doses panel) or stacked next to
+      // gradient hero cards.
       style: FilledButton.styleFrom(
         minimumSize: const Size(64, 56),
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
         textStyle: TextStyle(fontSize: fs(18), fontWeight: FontWeight.w600),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ).copyWith(
-        // Caregiver only: paint a soft top-left → bottom-right gradient on
-        // top of the solid background. backgroundBuilder layers between the
-        // M3 fill and the child, so the gradient survives state changes
-        // (hover/focus/pressed) without us re-implementing each state.
-        backgroundBuilder: dense
-            ? (context, states, child) {
-                final c = Theme.of(context).colorScheme;
-                final disabled = states.contains(WidgetState.disabled);
-                // Softer gradient: blend the deep primary toward its
-                // container tone so buttons read as "professional admin"
-                // rather than "saturated CTA". Still distinctly purple,
-                // not flat.
-                final start = Color.lerp(c.primary, c.primaryContainer, 0.35)!;
-                final end = Color.lerp(c.primary, c.tertiaryContainer, 0.55)!;
-                return DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: disabled
-                          ? [c.surfaceContainer, c.surfaceContainerHigh]
-                          : [start, end],
-                    ),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: child,
-                );
-              }
-            : null,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -237,14 +211,14 @@ const gapLarge = SizedBox(height: 24);
 
 // ─── Reusable backgrounds ───────────────────────────────────────────────────
 
-/// Caregiver-mode soft wash. Near-white at top-left → pale mauve at
-/// bottom-right. Pairs with the dusty-mauve admin seed without the cool
-/// blue-grey cast the earlier gradient gave off.
+/// Caregiver-mode soft wash. Warm bone at top-left → barely-blushed mauve
+/// at bottom-right. Cream base lets the dusty-mauve seed read warmer and
+/// more editorial than the previous cool slate gave off.
 const caregiverGradient = LinearGradient(
   begin: Alignment.topLeft,
   end: Alignment.bottomRight,
   colors: [
-    Color(0xFFFDFCFE), // almost-white
-    Color(0xFFEDE5EF), // pale mauve
+    Color(0xFFF8F4EC), // warm cream
+    Color(0xFFEFE6EC), // dusty blush
   ],
 );

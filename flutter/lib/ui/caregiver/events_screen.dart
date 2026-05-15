@@ -7,13 +7,7 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/google_calendar_service.dart';
 
-/// Caregiver-only screen. Lists every [EventEntity] split into Upcoming / Past
-/// and lets the caregiver create, edit, or delete them.
-///
-/// Events differ from reminders: a reminder is an actionable nudge ("water
-/// the plant"), an event is a dated thing on the calendar ("Sarah is coming
-/// over at 3"). The patient's `today_summary` reads from `listEvents()` so
-/// edits here flow straight into the agent's tool replies.
+/// Lists [EventEntity] rows split into Upcoming / Past.
 class EventsScreen extends ConsumerStatefulWidget {
   const EventsScreen({super.key});
 
@@ -278,8 +272,6 @@ String _timeLabel(DateTime dt) => '${_pad(dt.hour)}:${_pad(dt.minute)}';
 
 String _pad(int v) => v.toString().padLeft(2, '0');
 
-// ─── Form page (create + edit) ──────────────────────────────────────────────
-
 const _eventTypes = ['visit', 'appointment', 'social', 'other'];
 
 class _EventFormPage extends ConsumerStatefulWidget {
@@ -352,9 +344,7 @@ class _EventFormPageState extends ConsumerState<_EventFormPage> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _isSaving = true);
 
-    // On edit, refetch the live row by uid so the obxId is current — a fresh
-    // EventEntity(obxId=0) with the same unique uid would throw
-    // UniqueViolationException.
+    // Refetch by uid on edit; a fresh entity with obxId=0 would collide.
     final widgetExisting = widget.existing;
     final EventEntity event;
     final String now = DateTime.now().toIso8601String();

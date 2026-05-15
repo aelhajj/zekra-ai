@@ -4,18 +4,46 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../models/entities.dart';
 
-/// Abstraction the materializer depends on so tests can inject a fake.
 abstract class NotificationScheduler {
   Future<void> scheduleReminder(ReminderEntity reminder);
   Future<void> cancelReminder(String uid);
   Future<void> cancelAll();
 }
 
-/// Notification id derived from [uid]. FNV-1a 32-bit hash, deterministic
-/// across runs so cancelReminder(uid) lines up with scheduleReminder(uid)
-/// without persisting an extra mapping. Sign bit cleared so it fits a
-/// positive Dart int. Replaces a prior hex-prefix scheme that crashed on
-/// non-UUID uids like the materializer's `med_${uuid}:${iso}` format.
+/// Materializer treats [ReminderOsScheduleFailed] as a loop-stop signal so
+/// the rest of the horizon doesn't silently fail to schedule.
+sealed class ReminderScheduleException implements Exception {
+  String get message;
+}
+
+class ReminderInvalidTrigger extends ReminderScheduleException {
+  @override
+  final String message;
+  ReminderInvalidTrigger(this.message);
+  @override
+  String toString() => 'ReminderInvalidTrigger: $message';
+}
+
+class ReminderTriggerInPast extends ReminderScheduleException {
+  @override
+  final String message;
+  ReminderTriggerInPast(this.message);
+  @override
+  String toString() => 'ReminderTriggerInPast: $message';
+}
+
+class ReminderOsScheduleFailed extends ReminderScheduleException {
+  @override
+  final String message;
+  final Object underlying;
+  ReminderOsScheduleFailed(this.message, this.underlying);
+  @override
+  String toString() => 'ReminderOsScheduleFailed: $message ($underlying)';
+}
+
+/// FNV-1a 32-bit, deterministic across runs so cancelReminder(uid) lines up
+/// with scheduleReminder(uid) without persisting an extra mapping. Sign bit
+/// cleared for a positive Dart int.
 int notificationIdForUid(String uid) {
   var hash = 0x811c9dc5;
   for (final byte in uid.codeUnits) {
@@ -36,16 +64,12 @@ class NotificationService implements NotificationScheduler {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
 
-  /// Set by [initialize] so the tap handler can push a route from anywhere.
   GlobalKey<NavigatorState>? _navigatorKey;
 
-  /// Resolved by [initialize] from runtime probes; falls back to inexact
-  /// scheduling when the OS denies SCHEDULE_EXACT_ALARM. Assigned exactly
-  /// once during [initialize].
+  /// Falls back to inexact scheduling when the OS denies SCHEDULE_EXACT_ALARM
+  /// — required because Android 12+ revokes the permission on idle apps.
   late final AndroidScheduleMode _scheduleMode;
 
-  /// Optional override the materializer can pass when building a route.
-  /// Set when DoseDueScreen is wired in main.dart.
   void Function(BuildContext context, String reminderUid)? onTap;
 
   Future<void> initialize(GlobalKey<NavigatorState> navigatorKey) async {
@@ -76,6 +100,7 @@ class NotificationService implements NotificationScheduler {
       return;
     }
 
+    // Android 8+ requires a registered channel before any notification fires.
     await androidImpl.createNotificationChannel(
       const AndroidNotificationChannel(
         _channelId,
@@ -92,8 +117,6 @@ class NotificationService implements NotificationScheduler {
         : AndroidScheduleMode.inexactAllowWhileIdle;
   }
 
-  /// Inspect a tap that launched the app cold. Call from main() after
-  /// [initialize] to surface the dose screen on first frame.
   Future<String?> consumeLaunchPayload() async {
     final details = await _plugin.getNotificationAppLaunchDetails();
     if (details == null || !details.didNotificationLaunchApp) return null;
@@ -103,29 +126,48 @@ class NotificationService implements NotificationScheduler {
   @override
   Future<void> scheduleReminder(ReminderEntity reminder) async {
     final triggerAt = reminder.triggerAt;
-    if (triggerAt == null) return;
+    if (triggerAt == null) {
+      throw ReminderInvalidTrigger(
+        'Reminder "${reminder.title}" has no time set.',
+      );
+    }
     final dt = DateTime.tryParse(triggerAt);
-    if (dt == null) return;
+    if (dt == null) {
+      throw ReminderInvalidTrigger(
+        'Reminder "${reminder.title}" has an unparseable time: $triggerAt',
+      );
+    }
     final scheduled = tz.TZDateTime.from(dt, tz.local);
-    if (scheduled.isBefore(tz.TZDateTime.now(tz.local))) return;
+    if (scheduled.isBefore(tz.TZDateTime.now(tz.local))) {
+      throw ReminderTriggerInPast(
+        'Reminder "${reminder.title}" is set for a time in the past.',
+      );
+    }
 
-    await _plugin.zonedSchedule(
-      id: notificationIdForUid(reminder.uid),
-      title: reminder.title,
-      body: reminder.content,
-      scheduledDate: scheduled,
-      notificationDetails: const NotificationDetails(
-        android: AndroidNotificationDetails(
-          _channelId,
-          _channelName,
-          channelDescription: _channelDescription,
-          importance: Importance.high,
-          priority: Priority.high,
+    try {
+      await _plugin.zonedSchedule(
+        id: notificationIdForUid(reminder.uid),
+        title: reminder.title,
+        body: reminder.content,
+        scheduledDate: scheduled,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            _channelName,
+            channelDescription: _channelDescription,
+            importance: Importance.high,
+            priority: Priority.high,
+          ),
         ),
-      ),
-      androidScheduleMode: _scheduleMode,
-      payload: reminder.uid,
-    );
+        androidScheduleMode: _scheduleMode,
+        payload: reminder.uid,
+      );
+    } catch (e) {
+      throw ReminderOsScheduleFailed(
+        'The OS refused to schedule "${reminder.title}".',
+        e,
+      );
+    }
   }
 
   @override

@@ -2,20 +2,9 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../models/enums.dart';
 
-/// `make_note` — persist an observation the patient just stated.
-///
-/// Drops empty calls — Gemma occasionally fires `make_note` with blank args
-/// when it's rationalizing a tool call after the fact. Persisting those
-/// pollutes `lookup` (every empty topic substring-matches every query).
-///
-/// `kind` controls semantic category and decay behaviour:
-///   - `object` (default) — placement of a thing ("keys on counter") — 24h
-///   - `routine` — recurring pattern ("walk Saturday mornings") — 7d
-///   - `preference` — likes/dislikes ("coffee black") — no decay
-///   - `fact` — standing info ("Lucas is six") — no decay
-///   - `event` — date-bound — until `eventExpires`
-/// Unknown / legacy values map back via [NoteKind.fromValue] (e.g.
-/// `volatile`→object, `slow_decay`→routine, `permanent`→fact).
+/// Drops empty calls — Gemma occasionally fires `make_note` with blank
+/// args, and persisting those pollutes `lookup` (every empty topic
+/// substring-matches every query).
 String makeNote(
   ZekraStore store,
   String topic,
@@ -46,22 +35,9 @@ String makeNote(
       "value.";
 }
 
-/// `lookup` — search stored observations for [topic].
-///
-/// Returns the CURRENT line (most-frequent value) plus any alternative
-/// (older or competing) values, so the model has the full disambiguation
-/// material rather than a single value that may be stale. On no exact match,
-/// falls back to a substring search across topics — surfacing related notes
-/// (e.g. "keys" → `car_keys`, `house_keys`) keeps the model grounded in
-/// real data instead of inventing a common-place prior from the topic word.
-///
-/// Each line includes the note's `kind` (object / routine / preference /
-/// fact / event) so the model can bias reply style — assertive for `fact`,
-/// recurring-language for `routine`, etc.
 String lookup(ZekraStore store, String topic) {
   if (topic.isEmpty) {
-    // Empty topic → substring fallback would match every note in the store
-    // and dump them into the KV cache. Ask the model to retry with a topic.
+    // Empty topic would substring-match every note and flood the KV cache.
     return 'STEP=needs_topic\n'
         "hint: No topic was given so there's nothing to look up. Ask the "
         "patient what they were trying to find — 'What were you looking "
@@ -97,9 +73,8 @@ String lookup(ZekraStore store, String topic) {
   final kinds = <String, String>{};
   for (final note in notes) {
     counts[note.content] = (counts[note.content] ?? 0) + 1;
-    // Fall back to epoch (not now()) on a corrupt timestamp — treating a
-    // bad row as "just observed" would make stale junk win the CURRENT
-    // tag and mislead the model. Epoch sorts last, which is the safe call.
+    // Epoch (not now()) on a corrupt timestamp — treating a bad row as
+    // "just observed" would let stale junk win the CURRENT tag.
     final observed = DateTime.tryParse(note.observedAt) ??
         DateTime.fromMillisecondsSinceEpoch(0);
     final prev = latest[note.content];
@@ -109,13 +84,9 @@ String lookup(ZekraStore store, String topic) {
     }
   }
 
-  // CURRENT = the content whose most-recent observation is freshest. The
-  // previous count-DESC sort treated CURRENT as "most-frequent value", but
-  // that's wrong for the correction flow: when the patient says "actually
-  // they're on the dresser", we want the dresser to be CURRENT even though
-  // it's been observed once — same count as the original "kitchen counter"
-  // it's superseding, but more recent. Ties on lastObserved (sub-minute
-  // re-saves) break by insertion order, which is fine.
+  // CURRENT = freshest observation, not most-frequent. The correction flow
+  // ("actually they're on the dresser") needs the new value to win over the
+  // older value it supersedes, even at the same count.
   final mostRecentContent =
       latest.entries.reduce((a, b) => a.value.isAfter(b.value) ? a : b).key;
 

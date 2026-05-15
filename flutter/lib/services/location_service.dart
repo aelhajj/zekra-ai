@@ -9,19 +9,8 @@ import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import 'mapbox_geocoding_service.dart';
 
-/// Resolves the patient's current location to a saved [PlaceEntity] label.
-///
-/// Strategy: **Wi-Fi first, GPS fallback.** Wi-Fi SSID is the cheapest and
-/// most accurate indoor signal — a phone connected to "Sarah-WiFi" is at
-/// Sarah's house regardless of GPS noise from concrete walls. iOS gates SSID
-/// reads behind a hard-to-obtain entitlement (Hotspot Configuration), so
-/// iOS skips the Wi-Fi pass and goes straight to GPS.
-///
-/// Returns the [PlaceEntity.label] of the matched Place, or `'unknown'` when
-/// no signal resolves. The chat tab refreshes this per-send onto
-/// `ChatAgent.currentLocation`, which the `where_am_i` tool dispatcher reads.
-/// Location intentionally does NOT live in the system prompt — it's dynamic
-/// state that the agent fetches via tool call when the patient asks.
+/// Wi-Fi SSID first (Android only — iOS gates SSID behind the Hotspot
+/// Configuration entitlement), then GPS, then Mapbox reverse-geocode.
 class LocationService {
   final ZekraStore store;
   final NetworkInfo _network;
@@ -34,15 +23,8 @@ class LocationService {
   })  : _network = network ?? NetworkInfo(),
         _mapbox = mapbox ?? MapboxGeocodingService();
 
-  /// Best-effort, never-throws location lookup. Falls through:
-  ///   1. Saved Place by WiFi SSID  (cheapest, indoor-accurate)
-  ///   2. Saved Place by GPS proximity
-  ///   3. Nominatim reverse-geocoded landmark (cafe, park, hospital, etc.)
-  ///   4. `'unknown'`
-  ///
-  /// Returns a label like "Home" / "Sarah's house" (saved) or
-  /// "Starbucks Main St" / "Hyde Park" (reverse-geocoded). The model treats
-  /// both as resolved locations — the source is invisible.
+  /// Best-effort, never throws. Falls through WiFi SSID → saved Place by GPS
+  /// → reverse-geocoded landmark → `'unknown'`.
   Future<String> inferLocation() async {
     try {
       final ssidMatch = await _matchByWifi();
@@ -72,16 +54,10 @@ class LocationService {
       return null;
     }
     if (ssid == null || ssid.isEmpty) return null;
-    // network_info_plus returns the SSID wrapped in literal double-quotes on
-    // Android 12+. Strip them so equality matches the value the caregiver
-    // captured at onboarding time (we strip there too).
     final clean = stripWifiQuotes(ssid);
     return store.findPlaceByWifiSsid(clean)?.label;
   }
 
-  /// Permission-checked + try-wrapped wrapper around
-  /// [Geolocator.getCurrentPosition]. Returns null on any failure path so
-  /// callers can chain match strategies without nested try-catches.
   Future<Position?> _safeGetCurrentPosition() async {
     final ok = await _ensureLocationPermission();
     if (!ok) return null;
@@ -98,7 +74,6 @@ class LocationService {
     }
   }
 
-  /// Closest saved Place whose `radiusMeters` covers [position], or null.
   String? _matchSavedPlace(Position position) {
     PlaceEntity? best;
     double bestDistance = double.infinity;
@@ -117,10 +92,6 @@ class LocationService {
     return best?.label;
   }
 
-  /// Resolve lat/lon to a human-readable landmark via Mapbox Search Box's
-  /// `/reverse` endpoint. Returns short labels like "Starbucks",
-  /// "Hyde Park", "Beirut Souks" when the response contains a named POI;
-  /// null on any failure or when no usable feature comes back.
   Future<String?> _reverseGeocode(Position position) async {
     if (!_mapbox.isConfigured) {
       debugPrint('LocationService: reverseGeocode skipped — Mapbox token not set');
@@ -137,8 +108,6 @@ class LocationService {
     }
   }
 
-  /// Returns true when we have permission to read location *and* services
-  /// are enabled. Caller falls back to `null` location otherwise.
   Future<bool> _ensureLocationPermission() async {
     final servicesOn = await Geolocator.isLocationServiceEnabled();
     if (!servicesOn) return false;
@@ -151,10 +120,8 @@ class LocationService {
         permission == LocationPermission.whileInUse;
   }
 
-  /// Capture the current position + (Android-only) connected SSID for the
-  /// caregiver "Mark current location" flow. Throws on permission denial so
-  /// the UI can surface a clear message — distinct from the chat-time
-  /// inference path which silently degrades to `'unknown'`.
+  /// Throws on permission denial — distinct from the chat-time inference
+  /// path which silently degrades to `'unknown'`.
   Future<({Position position, String? wifiSsid})> captureCurrent() async {
     final ok = await _ensureLocationPermission();
     if (!ok) {
@@ -180,17 +147,8 @@ class LocationService {
     return (position: position, wifiSsid: ssid);
   }
 
-  /// Distance in km from the patient's current GPS to the saved "Home"
-  /// [PlaceEntity] (lookup is case-insensitive on the label). Returns null
-  /// when:
-  ///   - location permission is denied or services off
-  ///   - GPS lookup times out / errors
-  ///   - no PlaceEntity labelled "Home" exists in the store
-  ///
-  /// Used by [ChatAgent.distanceFromHomeKm] each turn so the `get_help`
-  /// dispatcher can decide between the verbal-presence ramp and the
-  /// "Take me home" map button. Best-effort, never throws — the caller
-  /// can treat null the same as "no GPS, fall through to verbal."
+  /// Distance to the saved "Home" Place (case-insensitive). Returns null on
+  /// any failure path; never throws.
   Future<double?> distanceFromHomeKm() async {
     final home = store
         .listPlaces()
@@ -223,11 +181,8 @@ class LocationService {
     return meters / 1000.0;
   }
 
-  /// Strip the literal double-quotes that `network_info_plus` returns around
-  /// SSIDs on Android 12+. Caregiver onboarding strips on capture, so the
-  /// chat-time match must strip too or equality fails.
-  ///
-  /// See https://github.com/fluttercommunity/plus_plugins/issues/2497
+  /// `network_info_plus` returns SSIDs wrapped in literal double-quotes on
+  /// Android 12+. See https://github.com/fluttercommunity/plus_plugins/issues/2497
   @visibleForTesting
   static String stripWifiQuotes(String s) {
     if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
@@ -236,7 +191,6 @@ class LocationService {
     return s;
   }
 
-  /// Great-circle distance in metres. Earth radius 6371 km.
   static double _haversineMeters(
     double lat1,
     double lon1,

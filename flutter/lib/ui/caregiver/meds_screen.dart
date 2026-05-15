@@ -11,12 +11,9 @@ import 'meds_screen/med_tile.dart';
 import 'meds_screen/section_header.dart';
 import 'meds_screen/unverified_panel.dart';
 
-/// Caregiver-only screen. Lists every [MedScheduleEntity] (active first,
-/// paused below) and lets the caregiver add, edit, deactivate, or delete
-/// schedules. Saving routes through [MedScheduleMaterializer] which spawns
-/// 14 days of `ReminderEntity(category: 'medication')` rows + their local
-/// notifications. Editing rebuilds them; the materializer's
-/// `cancelAndDeleteFor` is what makes the rebuild idempotent.
+/// Lists [MedScheduleEntity] rows (active first, paused below). Saves route
+/// through [MedScheduleMaterializer] which idempotently rebuilds 14 days of
+/// reminders + notifications via cancel-then-rematerialize.
 class MedsScreen extends ConsumerStatefulWidget {
   const MedsScreen({super.key});
 

@@ -10,10 +10,6 @@ import '../shared/theme.dart';
 import '../shell/emergency_contact_form.dart';
 import '../shell/patient_profile_form.dart';
 
-// Caregiver-mode editor for the singleton PatientProfileEntity. Reuses the
-// same two form widgets as onboarding so capture and edit stay in sync.
-// Includes a "Change caregiver PIN" action backed by SettingsRepository.
-
 class PatientProfileScreen extends ConsumerStatefulWidget {
   const PatientProfileScreen({super.key});
 
@@ -170,12 +166,9 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
     if (confirmed != true || !mounted) return;
     final store = ref.read(zekraStoreProvider);
     store.wipeAll();
-    // Force AppModeController back to onboarding (no profile + no pinHash).
     ref.invalidate(appModeProvider);
     ref.invalidate(patientProfileProvider);
     if (!mounted) return;
-    // Pop the caregiver shell so the root navigator's AppMode resolver
-    // routes to the onboarding screen on the next frame.
     Navigator.of(context, rootNavigator: true)
         .popUntil((route) => route.isFirst);
     ScaffoldMessenger.of(context).showSnackBar(
@@ -268,9 +261,6 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
     );
   }
 
-  /// True when the only Person in the box is SELF (or the box is empty).
-  /// Hides the demo-seed CTA once a real family is being built so a
-  /// caregiver can't clobber their own data with a stray tap.
   bool _familyIsEmpty() {
     final store = ref.read(zekraStoreProvider);
     return !store.listPeople().any((p) => !p.isSelf);

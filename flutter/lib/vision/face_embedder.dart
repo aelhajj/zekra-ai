@@ -21,7 +21,6 @@ const _arcfaceTemplate = <List<double>>[
   [70.7299, 92.2041],
 ];
 
-/// One face detected in a photo, ready to be persisted as a FaceDetection entity.
 class DetectedFace {
   final String faceId;
   final String photoId;
@@ -58,14 +57,9 @@ class DetectedFace {
   );
 }
 
-/// ArcFace model asset path. Bundle the ONNX file at this location.
 const arcfaceAssetPath = 'assets/models/arcface_zekra_r50_fp16.onnx';
 
-/// Face embedding client — detect, align, embed via ML Kit + ONNX Runtime ArcFace.
-///
-/// Pipeline: image -> ML Kit detection -> crop + resize 112x112 -> ArcFace ONNX -> 512-dim.
-///
-/// The ONNX session is loaded lazily on first call and reused.
+/// ML Kit detection + ArcFace ONNX embedding. Lazy session init.
 class FaceEmbedder {
   final ZekraFaceDetector _detector = ZekraFaceDetector();
   static const _uuid = Uuid();
@@ -73,14 +67,11 @@ class FaceEmbedder {
   OrtSession? _session;
   bool _initialized = false;
 
-  /// Whether the ArcFace ONNX model is loaded and ready.
   bool get isReady => _session != null;
 
-  /// Build session options with the best available execution provider.
-  ///
-  /// NNAPI / CoreML / XNNPACK can fail at session-creation on some device or
-  /// driver combinations; the try/catch chain falls back gracefully so we
-  /// never crash when acceleration is unavailable.
+  /// NNAPI / CoreML / XNNPACK can fail at session-creation on some driver
+  /// combinations — fall back gracefully so we never crash when acceleration
+  /// is unavailable.
   OrtSessionOptions _buildSessionOptions() {
     final sessionOptions = OrtSessionOptions()
       ..setIntraOpNumThreads(Platform.numberOfProcessors)
@@ -111,9 +102,7 @@ class FaceEmbedder {
     return sessionOptions;
   }
 
-  /// Load the ArcFace ONNX from bundled assets. Idempotent — safe to call
-  /// from app startup for eager warm-up and from `_embedFace` for lazy
-  /// fallback; the second call short-circuits on `_initialized`.
+  /// Idempotent — safe to call eagerly at startup and lazily from `_embedFace`.
   Future<void> ensureInitialized() async {
     if (_initialized) return;
 
@@ -131,24 +120,19 @@ class FaceEmbedder {
     } catch (e) {
       debugPrint('ArcFace model not found in assets: $e');
       debugPrint('Bundle the model at $arcfaceAssetPath to enable face embedding.');
-      // Don't rethrow — the embedder degrades gracefully (returns null)
+      // Degrade gracefully — embed() returns null.
     }
 
     _initialized = true;
   }
 
-  /// Embed the largest face in an image. Returns 512-dim vector or null.
-  ///
-  /// Used by the patient identify path.
+  /// Embed the largest face. Returns 512-dim L2-normalized vector, or null.
   Future<List<double>?> embed(String imagePath) async {
     final face = await _detector.detectLargest(imagePath);
     if (face == null) return null;
     return _embedFace(imagePath, face);
   }
 
-  /// Detect every face in an image, write thumbnails, return DetectedFace records.
-  ///
-  /// Used by the ingest pipeline's detect node.
   Future<List<DetectedFace>> detectAll(
     String imagePath,
     String photoId,
@@ -186,46 +170,37 @@ class FaceEmbedder {
     return detected;
   }
 
-  /// Run ArcFace embedding on a detected face region.
-  ///
-  /// Steps: read image -> crop face bbox -> resize to 112x112 ->
-  ///        convert to NCHW float32 [-1, 1] -> ONNX inference -> L2-normalize.
   Future<List<double>?> _embedFace(String imagePath, DetectedFaceResult face) async {
     await ensureInitialized();
     if (_session == null) return null;
 
-    // Read raw image bytes and decode to get pixel data
     final imageFile = File(imagePath);
     if (!imageFile.existsSync()) return null;
 
     final imageBytes = await imageFile.readAsBytes();
 
-    // Decode image, crop face, resize to 112x112, and get RGB pixels
-    // Uses the `image` package for format-agnostic decoding
     final rgbPixels = await _cropAndResize(imageBytes, face);
     if (rgbPixels == null) return null;
 
-    // Convert HWC uint8 RGB -> NCHW float32 normalized to [-1, 1]
+    // HWC uint8 RGB → NCHW float32 normalized to [-1, 1].
     const h = 112, w = 112, c = 3;
     final inputData = Float32List(1 * c * h * w);
 
     for (var ch = 0; ch < c; ch++) {
       for (var y = 0; y < h; y++) {
         for (var x = 0; x < w; x++) {
-          final srcIdx = (y * w + x) * c + ch; // HWC index
-          final dstIdx = ch * h * w + y * w + x; // CHW index
+          final srcIdx = (y * w + x) * c + ch;
+          final dstIdx = ch * h * w + y * w + x;
           inputData[dstIdx] = (rgbPixels[srcIdx] - 127.5) / 127.5;
         }
       }
     }
 
-    // Create input tensor [1, 3, 112, 112]
     final inputTensor = OrtValueTensor.createTensorWithDataList(
       inputData,
       [1, 3, 112, 112],
     );
 
-    // Run inference
     final runOptions = OrtRunOptions();
     final inputName = _session!.inputNames.first;
 
@@ -237,7 +212,6 @@ class FaceEmbedder {
 
       if (outputs == null || outputs.isEmpty || outputs[0] == null) return null;
 
-      // Output shape [1, 512] -> List<List<double>>
       final rawOutput = outputs[0]!.value;
       List<double> embedding;
 
@@ -249,10 +223,8 @@ class FaceEmbedder {
         return null;
       }
 
-      // L2-normalize
       final normalized = vec.l2Normalize(embedding);
 
-      // Release native resources
       for (final output in outputs) {
         output?.release();
       }
@@ -264,11 +236,9 @@ class FaceEmbedder {
     }
   }
 
-  /// Align + resize face to 112x112 RGB for ArcFace input.
-  ///
-  /// When 5-point landmarks are available, uses similarity-transform alignment
-  /// to the ArcFace canonical template (matches InsightFace `norm_crop`).
-  /// Otherwise falls back to bbox crop + resize.
+  /// 5-point landmark similarity transform to the ArcFace canonical template
+  /// (matches InsightFace `norm_crop`). Falls back to bbox crop when landmarks
+  /// are absent — ArcFace accuracy drops noticeably on the bbox path.
   Future<Uint8List?> _cropAndResize(Uint8List imageBytes, DetectedFaceResult face) async {
     final landmarks = face.landmarks;
     if (landmarks != null && landmarks.length == 5) {
@@ -278,7 +248,6 @@ class FaceEmbedder {
     return compute(_cropAndResizeIsolate, _CropParams(imageBytes, face.boundingBox));
   }
 
-  /// Crop a face region from an image and save as a thumbnail file.
   Future<void> _saveThumbnail(
     String imagePath,
     DetectedFaceResult face,
@@ -296,7 +265,6 @@ class FaceEmbedder {
         await File(imagePath).copy(outputPath);
       }
     } catch (_) {
-      // Best-effort thumbnail — fall back to full image copy
       try {
         await File(imagePath).copy(outputPath);
       } catch (_) {}
@@ -312,8 +280,6 @@ class FaceEmbedder {
   }
 }
 
-// ─── Isolate crop helper ──────────────────────────────────────────────────
-
 class _CropParams {
   final Uint8List imageBytes;
   final List<double> boundingBox;
@@ -322,15 +288,13 @@ class _CropParams {
 
 class _AlignParams {
   final Uint8List imageBytes;
-  final List<List<double>> landmarks; // 5 points: leftEye, rightEye, nose, leftMouth, rightMouth
+  /// 5 points: leftEye, rightEye, nose, leftMouth, rightMouth.
+  final List<List<double>> landmarks;
   _AlignParams(this.imageBytes, this.landmarks);
 }
 
-/// Solve 2D similarity transform mapping src → dst (closed-form least squares).
-///
-/// Returns [a, b, tx, ty] where the transform is:
-///   x' = a*x - b*y + tx
-///   y' = b*x + a*y + ty
+/// Solve 2D similarity transform `src → dst` (closed-form least squares).
+/// Returns `[a, b, tx, ty]` where `x' = a*x - b*y + tx`, `y' = b*x + a*y + ty`.
 List<double> _solveSimilarity(List<List<double>> src, List<List<double>> dst) {
   final n = src.length;
   double sx = 0, sy = 0, dx = 0, dy = 0;
@@ -357,15 +321,13 @@ List<double> _solveSimilarity(List<List<double>> src, List<List<double>> dst) {
   return [a, b, tx, ty];
 }
 
-/// Warp source image to 112x112 RGB by inverse-mapping using the similarity
-/// transform (src → dst template). Bilinear sampling.
+/// Bilinear inverse-map warp of `src` to 112x112 RGB.
 Uint8List _warpBilinear(img.Image src, List<double> transform) {
   final a = transform[0];
   final b = transform[1];
   final tx = transform[2];
   final ty = transform[3];
 
-  // Inverse of [[a, -b, tx], [b, a, ty]] (rotation+scale+translation)
   final det = a * a + b * b;
   final ia = a / det;
   final ib = b / det;
@@ -415,7 +377,6 @@ Uint8List _warpBilinear(img.Image src, List<double> transform) {
   return pixels;
 }
 
-/// Landmark-based alignment to ArcFace 112x112 template.
 Uint8List? _alignAndResizeIsolate(_AlignParams params) {
   try {
     final decoded = img.decodeImage(params.imageBytes);
@@ -428,10 +389,7 @@ Uint8List? _alignAndResizeIsolate(_AlignParams params) {
   }
 }
 
-/// Decode, crop face bbox with margin, and resize to 112x112 RGB in an isolate.
-///
 /// Returns 112*112*3 = 37632 bytes in HWC RGB order, or null on failure.
-/// Uses the `image` package for format-agnostic decoding + bilinear resize.
 Uint8List? _cropAndResizeIsolate(_CropParams params) {
   try {
     final decoded = img.decodeImage(params.imageBytes);
@@ -443,7 +401,7 @@ Uint8List? _cropAndResizeIsolate(_CropParams params) {
     final x2Raw = bbox[2];
     final y2Raw = bbox[3];
 
-    // Add 20% margin around the face for better ArcFace accuracy
+    // 20% margin around the face for ArcFace accuracy.
     final bboxWidth = x2Raw - x1Raw;
     final bboxHeight = y2Raw - y1Raw;
     final marginX = bboxWidth * 0.2;
@@ -461,7 +419,6 @@ Uint8List? _cropAndResizeIsolate(_CropParams params) {
     final cropped = img.copyCrop(decoded, x: x1, y: y1, width: cropWidth, height: cropHeight);
     final resized = img.copyResize(cropped, width: 112, height: 112, interpolation: img.Interpolation.linear);
 
-    // Convert to HWC RGB uint8
     const size = 112 * 112 * 3;
     final pixels = Uint8List(size);
     for (var y = 0; y < 112; y++) {
@@ -480,7 +437,6 @@ Uint8List? _cropAndResizeIsolate(_CropParams params) {
   }
 }
 
-/// Crop face bbox from image and encode as JPEG thumbnail in an isolate.
 Uint8List? _cropThumbnailIsolate(_CropParams params) {
   try {
     final decoded = img.decodeImage(params.imageBytes);
@@ -502,7 +458,6 @@ Uint8List? _cropThumbnailIsolate(_CropParams params) {
     if (cropWidth <= 0 || cropHeight <= 0) return null;
 
     final cropped = img.copyCrop(decoded, x: x1, y: y1, width: cropWidth, height: cropHeight);
-    // Resize thumbnail to reasonable display size
     final maxDim = cropWidth > cropHeight ? cropWidth : cropHeight;
     final targetSize = maxDim > 200 ? 200 : maxDim;
     final resized = img.copyResize(cropped,

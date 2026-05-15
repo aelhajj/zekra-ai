@@ -4,20 +4,15 @@ import 'events_screen.dart';
 import 'meds_screen.dart';
 import 'reminders_screen.dart';
 
-/// Care-plan hub: reminders, calendar events, and medication schedules
-/// rolled into one screen with an inner TabBar. Replaces three separate
-/// bottom-nav tabs in the caregiver shell — they're all variations on the
-/// same "what does the patient need to do, and when" theme, and splitting
-/// them inflated the nav past the 4-tab readability sweet spot.
+/// Care-plan hub: reminders, events, and medications in one screen with an
+/// inner TabBar.
 class CarePlanScreen extends StatelessWidget {
   const CarePlanScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    // Inner screens (Reminders / Events / Meds) each wrap their body in a
-    // Scaffold, which paints over the caregiver-shell gradient. Override
-    // their Scaffold background to transparent here so the mauve→cream
-    // wash bleeds through the whole tab.
+    // Inner screens use their own Scaffolds; transparent so the shell
+    // gradient bleeds through.
     final base = Theme.of(context);
     final transparent = base.copyWith(
       scaffoldBackgroundColor: Colors.transparent,

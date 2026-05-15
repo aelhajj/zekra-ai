@@ -4,27 +4,44 @@ import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import 'notification_service.dart';
 
-/// Singleton materializer wired to the global [NotificationService] and the
-/// store from [zekraStoreProvider]. The caregiver Meds screen + the
-/// app-resume topup in `ZekraShell` both read through this so they share one
-/// instance instead of building it per tap.
 final medScheduleMaterializerProvider = Provider<MedScheduleMaterializer>((ref) {
   final store = ref.watch(zekraStoreProvider);
   return MedScheduleMaterializer(store, NotificationService.instance);
 });
 
-/// Generates and schedules per-dose reminders for a [MedScheduleEntity] over
-/// a rolling horizon. Idempotent — running it twice with the same `now` is a
-/// no-op, so the app-resume topup is cheap.
+class MaterializeResult {
+  final List<String> created;
+  final int planned;
+
+  /// Non-null when the loop bailed early — typically Android's 500-alarm cap
+  /// or revoked SCHEDULE_EXACT_ALARM. Stored reminders past this point won't
+  /// fire until the next resume top-up.
+  final ReminderScheduleException? stopReason;
+
+  MaterializeResult({
+    required this.created,
+    required this.planned,
+    this.stopReason,
+  });
+
+  bool get success => stopReason == null;
+
+  String? summary() {
+    if (success) return null;
+    return 'Scheduled ${created.length} of $planned reminders — '
+        '${stopReason!.message}';
+  }
+}
+
+/// Idempotent — re-running with the same `now` is a no-op, so the app-resume
+/// topup is cheap. Required so a dose can't be scheduled twice and fire twice.
 class MedScheduleMaterializer {
   final ZekraStore store;
   final NotificationScheduler scheduler;
 
   MedScheduleMaterializer(this.store, this.scheduler);
 
-  /// Spawn missing reminders for [schedule] from [now] up to [horizon] later.
-  /// Returns the list of newly-created reminder uids (useful for tests).
-  Future<List<String>> materialize(
+  Future<MaterializeResult> materialize(
     MedScheduleEntity schedule, {
     Duration horizon = const Duration(days: 14),
     DateTime? now,
@@ -32,8 +49,11 @@ class MedScheduleMaterializer {
     final base = now ?? DateTime.now();
     final end = base.add(horizon);
     final created = <String>[];
+    var planned = 0;
+    ReminderScheduleException? stopReason;
 
     var date = DateTime(base.year, base.month, base.day);
+    outer:
     while (!date.isAfter(end)) {
       for (final timeStr in schedule.times) {
         final parts = timeStr.split(':');
@@ -57,16 +77,35 @@ class MedScheduleMaterializer {
         );
         reminder.medSchedule.target = schedule;
         store.putReminder(reminder);
-        await scheduler.scheduleReminder(reminder);
-        created.add(uid);
+        planned += 1;
+        try {
+          await scheduler.scheduleReminder(reminder);
+          created.add(uid);
+        } on ReminderTriggerInPast {
+          // TZ conversion edge case — `dt.isBefore(base)` above checks local
+          // wall time but the scheduler converts to tz.local. Drop the row
+          // we just stored and move on.
+          store.deleteReminder(uid);
+          planned -= 1;
+        } on ReminderOsScheduleFailed catch (e) {
+          // Android 500-alarm cap or revoked SCHEDULE_EXACT_ALARM. Stop the
+          // loop so we don't burn through the rest of the horizon silently
+          // — the caregiver UI surfaces "scheduled X of Y" to the user.
+          stopReason = e;
+          break outer;
+        }
       }
       date = date.add(const Duration(days: 1));
     }
-    return created;
+    return MaterializeResult(
+      created: created,
+      planned: planned,
+      stopReason: stopReason,
+    );
   }
 
-  /// Cancel and delete all reminders linked to [scheduleUid]. Used before
-  /// re-materializing after a MedSchedule edit.
+  /// Cancel + delete before re-materializing after a schedule edit — avoids
+  /// stale reminders firing for a dose the caregiver just changed.
   Future<void> cancelAndDeleteFor(String scheduleUid) async {
     final reminders = store.remindersForMedSchedule(scheduleUid);
     for (final reminder in reminders) {

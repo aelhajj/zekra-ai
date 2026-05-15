@@ -3,8 +3,10 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../agent/tool_attachments.dart';
 import '../../data/patient_profile_repository.dart';
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
@@ -13,16 +15,15 @@ import '../../models/entities.dart';
 import '../../services/location_service.dart';
 import '../../services/notification_service.dart';
 import '../../vision/relations.dart';
+import '../shared/gradient_avatar.dart';
 import '../shared/theme.dart';
+import 'person_detail_screen.dart';
 
-/// Last microsecond of [day] in local time. Used to clamp "due today" filters
-/// without the boilerplate of a six-field [DateTime.copyWith].
 DateTime endOfDay(DateTime day) =>
     DateTime(day.year, day.month, day.day, 23, 59, 59, 999, 999);
 
-/// State of one scheduled dose right now, from the patient's perspective.
-/// Deliberately omits a "did you take it?" interrogation state: AD patients
-/// can't reliably answer that, and a false "yes" risks a real overdose.
+// No "did you take it?" state — AD patients can't reliably answer, and a
+// false "yes" risks a real overdose.
 enum MedDoseState { upcoming, due, late, missed, taken }
 
 class MedDose {
@@ -32,11 +33,9 @@ class MedDose {
   const MedDose({required this.state, required this.scheduledFor, this.takenAt});
 }
 
-/// Every dose slot for [med] today, in time order. Each slot carries a
-/// state — taken / upcoming / due / late / missed. The patient view shows
-/// the full list so the morning's "✓ taken" stays visible alongside the
-/// evening's "due now"; without that, an AD patient who confirmed at 8 AM
-/// has no visual proof at 5 PM and may double-dose.
+// Patient view shows every slot for the day so a morning "taken" stays
+// visible alongside an evening "due now" — without it, an AD patient who
+// confirmed at 8 AM has no proof at 5 PM and may double-dose.
 List<MedDose> dosesForToday(
   MedScheduleEntity med,
   List<MedLogEntity> todayLogs, [
@@ -132,15 +131,14 @@ class TodayTab extends ConsumerStatefulWidget {
 }
 
 class _TodayTabState extends ConsumerState<TodayTab> {
+  static const _locationTtl = Duration(seconds: 60);
+
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
   late final LocationService _locationService;
   late Future<String> _locationFuture;
-  // Distance from home in km, refreshed alongside `_locationFuture`.
-  // Drives the soft fallback label on `_LocationCard` when the GPS hit
-  // isn't a named POI — "Somewhere close to home" vs "A bit far from
-  // home" rather than a raw street address.
   late Future<double?> _distanceFromHomeFuture;
+  DateTime? _lastLocationFetch;
 
   @override
   void initState() {
@@ -150,21 +148,27 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     _locationService = LocationService(_store);
     _locationFuture = _locationService.inferLocation();
     _distanceFromHomeFuture = _locationService.distanceFromHomeKm();
+    _lastLocationFetch = DateTime.now();
   }
 
   void _refresh() {
+    // 60s TTL keeps the location card stable across rapid pull-to-refresh
+    // without a "Loading…" flash, and saves battery.
+    final now = DateTime.now();
+    if (_lastLocationFetch != null &&
+        now.difference(_lastLocationFetch!) < _locationTtl) {
+      return;
+    }
     setState(() {
       _locationFuture = _locationService.inferLocation();
       _distanceFromHomeFuture = _locationService.distanceFromHomeKm();
+      _lastLocationFetch = now;
     });
   }
 
-  /// Reminders the patient should see on the home screen: freeform todos (no
-  /// trigger time) plus anything triggering on or before end-of-today, with
-  /// medication-category entries excluded. Med doses already appear in the
-  /// dedicated Medications section; surfacing them again as imperative
-  /// reminder cards reads as "take this now" even when the dose time is
-  /// hours away. The notification still fires at the trigger time.
+  // Excludes medication-category reminders — those already appear in the
+  // Medications section; doubling them up reads as "take this now" even
+  // when the dose is hours away.
   List<ReminderEntity> _filterTodayReminders(List<ReminderEntity> pending) {
     final cutoff = endOfDay(DateTime.now());
     return pending.where((r) {
@@ -193,9 +197,6 @@ class _TodayTabState extends ConsumerState<TodayTab> {
       ..sort((a, b) => a.eventDate.compareTo(b.eventDate));
   }
 
-  /// "Who's with you today" when at least one event has a linked person —
-  /// keeps "Events Today" otherwise. Surfacing people first matches the
-  /// orientation-home framing in the Phase 6 brief.
   String _eventsHeader(List<EventEntity> events) {
     final anyPerson = events.any((e) => e.person.target != null);
     return anyPerson ? "Who's with you today" : 'Events today';
@@ -211,17 +212,12 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     final activeMeds =
         ref.watch(activeMedSchedulesProvider).value ?? const [];
     final allEvents = ref.watch(allEventsProvider).value ?? const [];
-    // Watch the log box so a new MedLog (e.g. from agent `log_dose_taken`)
-    // forces this tab to rebuild — the per-schedule `_store.logsForSchedule`
-    // below is a one-shot read, so without this watch the dose card stays
-    // on "Upcoming" until the next manual refresh or app restart.
+    // Watch log box so a new MedLog forces rebuild — logsForSchedule is a
+    // one-shot read.
     ref.watch(allMedLogsProvider);
 
     final reminders = _filterTodayReminders(pendingReminders);
     final events = _filterTodayEvents(allEvents);
-    // Dedupe identical schedules — caregiver may have accidentally added the
-    // same prescription multiple times. Patient sees one card per unique
-    // (medication, dosage, times) tuple, not N copies of the same Vyvanse.
     final dedupedMeds = <String, MedScheduleEntity>{};
     for (final med in activeMeds) {
       final key = '${med.medication.toLowerCase()}|${med.dosage.toLowerCase()}|${med.timesJson}';
@@ -230,11 +226,14 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     final medsToday = <(MedScheduleEntity, List<MedDose>)>[];
     for (final med in dedupedMeds.values) {
       final logs = _store.logsForSchedule(med.uid, todayOnly: true);
-      final doses = dosesForToday(med, logs);
+      final allDoses = dosesForToday(med, logs);
+      // Patient view hides missed doses — "never quiz, just tell". Caregiver
+      // still sees them via the Unverified panel on the Meds screen.
+      final doses = allDoses.where((d) => d.state != MedDoseState.missed).toList();
       debugPrint(
         'today_tab: ${med.medication} ${med.dosage} (uid=${med.uid}) → '
         '${logs.length} log(s) today, '
-        'states=${doses.map((d) => "${d.scheduledFor.hour}:${d.scheduledFor.minute.toString().padLeft(2, "0")}=${d.state.name}").join(",")}',
+        'states=${allDoses.map((d) => "${d.scheduledFor.hour}:${d.scheduledFor.minute.toString().padLeft(2, "0")}=${d.state.name}").join(",")}',
       );
       if (doses.isNotEmpty) medsToday.add((med, doses));
     }
@@ -246,8 +245,6 @@ class _TodayTabState extends ConsumerState<TodayTab> {
         child: ListView(
           padding: edgeInsets,
           children: [
-            // Date is already shown in the patient shell header — no need
-            // to repeat it here. "Your Day" stays as the section title.
             Text('Your Day', style: theme.textTheme.headlineMedium),
             gapSmall,
             _LocationCard(
@@ -259,7 +256,7 @@ class _TodayTabState extends ConsumerState<TodayTab> {
 
             if (isEmpty) ...[
               const SizedBox(height: 48),
-              Icon(Icons.wb_sunny, size: 80, color: colors.outlineVariant),
+              Icon(PhosphorIconsDuotone.sunHorizon, size: 80, color: colors.outlineVariant),
               gapMedium,
               Text(
                 'Nothing scheduled for today',
@@ -269,9 +266,8 @@ class _TodayTabState extends ConsumerState<TodayTab> {
               ),
             ],
 
-            // Medications
             if (medsToday.isNotEmpty) ...[
-              _SectionHeader(icon: Icons.medication, title: 'Medications'),
+              _SectionHeader(icon: PhosphorIconsDuotone.pill, title: 'Medications'),
               gapSmall,
               for (final pair in medsToday)
                 _MedCard(
@@ -283,19 +279,17 @@ class _TodayTabState extends ConsumerState<TodayTab> {
               gapMedium,
             ],
 
-            // Reminders
             if (reminders.isNotEmpty) ...[
-              _SectionHeader(icon: Icons.notifications_active, title: 'Reminders'),
+              _SectionHeader(icon: PhosphorIconsDuotone.bellRinging, title: 'Reminders'),
               gapSmall,
               for (final reminder in reminders)
                 _ReminderCard(reminder: reminder, store: _store, onChanged: _refresh),
               gapMedium,
             ],
 
-            // Events
             if (events.isNotEmpty) ...[
               _SectionHeader(
-                icon: Icons.event,
+                icon: PhosphorIconsDuotone.calendarDots,
                 title: _eventsHeader(events),
               ),
               gapSmall,
@@ -336,11 +330,8 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-/// Patient-facing dose card. One card per medication; each scheduled dose
-/// today is rendered as its own row so a morning "✓ taken" stays visible
-/// alongside an evening "due now". Tap "Taken" stamps a MedLogEntity at the
-/// scheduled dose time so adherence stats line up with the dose the patient
-/// meant to confirm, not the moment they happened to look at the phone.
+// Tap "Taken" stamps the MedLog at the scheduled dose time, not now —
+// keeps adherence stats aligned with the dose the patient meant to confirm.
 class _MedCard extends StatelessWidget {
   final MedScheduleEntity med;
   final List<MedDose> doses;
@@ -473,26 +464,51 @@ class _MedDoseRow extends StatelessWidget {
       color: faded ? colors.onSurfaceVariant : colors.onSurface,
     );
 
+    final iconAndText = Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Icon(icon, size: 24, color: iconColor),
+        const SizedBox(width: 12),
+        Expanded(child: Text(message, style: textStyle)),
+      ],
+    );
+    final takenButton = showButton
+        ? Semantics(
+            label: 'Mark ${med.medication} as taken',
+            child: FilledButton(
+              onPressed: onTaken,
+              child: const Text('Taken'),
+            ),
+          )
+        : null;
+
     return Semantics(
       label: '${med.medication} ${med.dosage}, $message',
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          children: [
-            Icon(icon, size: 24, color: iconColor),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(message, style: textStyle),
-            ),
-            if (showButton)
-              Semantics(
-                label: 'Mark ${med.medication} as taken',
-                child: FilledButton(
-                  onPressed: onTaken,
-                  child: const Text('Taken'),
-                ),
-              ),
-          ],
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 380;
+            if (takenButton == null) return iconAndText;
+            if (compact) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  iconAndText,
+                  const SizedBox(height: 8),
+                  Align(alignment: Alignment.centerRight, child: takenButton),
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: iconAndText),
+                const SizedBox(width: 12),
+                takenButton,
+              ],
+            );
+          },
         ),
       ),
     );
@@ -554,6 +570,28 @@ class _EventCard extends StatelessWidget {
     final ampm = parsed.hour < 12 ? 'AM' : 'PM';
     final minute = parsed.minute.toString().padLeft(2, '0');
     return '$hour12:$minute $ampm';
+  }
+
+  void _openPersonProfile(
+    BuildContext context,
+    PersonEntity person,
+    String? relation,
+  ) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PersonDetailScreen(
+          attachment: PersonAttachment(
+            personUid: person.uid,
+            personName: person.name,
+            personRelation: (relation == null || relation == 'unknown')
+                ? null
+                : relation,
+            personDescription: person.description,
+            photoPaths: const [],
+          ),
+        ),
+      ),
+    );
   }
 
   void _showDetails(BuildContext context) {
@@ -657,7 +695,9 @@ class _EventCard extends StatelessWidget {
 
     return Card(
       child: InkWell(
-        onTap: () => _showDetails(context),
+        onTap: person != null
+            ? () => _openPersonProfile(context, person, relation)
+            : () => _showDetails(context),
         borderRadius: BorderRadius.circular(16),
         child: Semantics(
           label: semanticParts.join(', '),
@@ -667,15 +707,7 @@ class _EventCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (person != null)
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: colors.tertiaryContainer,
-                    child: Text(
-                      person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
-                      style: theme.textTheme.headlineMedium
-                          ?.copyWith(color: colors.onTertiaryContainer),
-                    ),
-                  )
+                  GradientAvatar(seed: person.name, size: 56)
                 else
                   Icon(Icons.calendar_today, size: 32, color: colors.tertiary),
                 const SizedBox(width: 16),

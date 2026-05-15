@@ -1,0 +1,27 @@
+{
+  "name": "make_note",
+  "description": "Save a DECLARATIVE statement the patient just made. NEVER for questions — use `lookup`. `kind` picks object|routine|preference|fact.",
+  "description_verbose": "Save something the patient just stated for later recall. Pick `kind` based on what the fact IS: `object` for placement of a thing ('keys on counter'), `routine` for a recurring pattern ('walk Saturday mornings', 'tea at 4pm', 'book club Sundays at Helen's'), `preference` for a like/dislike ('coffee black, two sugars'), `fact` for standing relationship/identity info ('Lucas is six', 'Helen lives in Vermont'). DO NOT CALL for medication confirmations — use `log_dose_taken` for any 'I took my pills/meds/medication' message. DO NOT CALL for reminder completions — use `mark_reminder_done` for 'I called Sarah / drank water / went on my walk'. DO NOT CALL for greetings, small talk, or one-off acknowledgements.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "topic": {
+        "type": "string",
+        "description": "Short slug.",
+        "description_verbose": "Short slug for the subject of the note, e.g. 'keys', 'coffee_preference', 'book_club', 'morning_walk'."
+      },
+      "content": {
+        "type": "string",
+        "description": "The patient's exact phrasing, verbatim.",
+        "description_verbose": "Pass the patient's exact phrasing through, verbatim. Don't rephrase, summarize, or substitute. The phrase is whatever the patient just said — could be a placement, a routine, a preference, a time. The dispatcher does not interpret it."
+      },
+      "kind": {
+        "type": "string",
+        "enum": ["object", "routine", "preference", "fact"],
+        "description": "object | routine | preference | fact.",
+        "description_verbose": "What the note IS. `object` (placement of a thing — default). `routine` (recurring pattern). `preference` (like/dislike). `fact` (standing relationship/identity)."
+      }
+    },
+    "required": ["topic", "content"]
+  }
+}
