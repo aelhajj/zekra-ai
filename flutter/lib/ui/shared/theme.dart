@@ -13,20 +13,20 @@ import 'package:flutter/material.dart';
 // adminTheme()   — cooler slate, slightly denser layout, signals "admin" to
 //                  caregivers without sacrificing accessibility for older eyes.
 
-// ─── Catppuccin Mocha tokens (dark-mode palette) ────────────────────────────
-// Reference: https://github.com/catppuccin/catppuccin
-// Mocha is the deepest of the four Catppuccin variants. We use it as the
-// canvas + surface palette in dark mode; the brand mauve seed handles
-// accents. Light mode is untouched.
-const catppuccinMochaCrust = Color(0xFF11111B);
-const catppuccinMochaMantle = Color(0xFF181825);
-const catppuccinMochaBase = Color(0xFF1E1E2E);
-const catppuccinMochaSurface0 = Color(0xFF313244);
-const catppuccinMochaSurface1 = Color(0xFF45475A);
-const catppuccinMochaText = Color(0xFFCDD6F4);
-const catppuccinMochaSubtext = Color(0xFFA6ADC8);
-const catppuccinMochaMauve = Color(0xFFCBA6F7);
-const catppuccinMochaLavender = Color(0xFFB4BEFE);
+// ─── Brand-mauve dark tokens ────────────────────────────────────────────────
+// Hand-tuned dark palette anchored on the Zekra brand purple (#43135A) and
+// the dusty admin mauve (#6B5B7E). Reads as "lights-down" on the same
+// canvas as light mode rather than a different theme. Catppuccin Mocha
+// experiment (Sapphire/Lavender/Blue family) didn't match — see git log.
+const zekraDarkCrust = Color(0xFF1A1322);    // deepest — borders, scrim
+const zekraDarkMantle = Color(0xFF1F1828);   // caregiver scaffold
+const zekraDarkBase = Color(0xFF251D33);     // patient scaffold
+const zekraDarkSurface0 = Color(0xFF312540); // assistant bubble, cards
+const zekraDarkSurface1 = Color(0xFF3D3050); // raised chips, input fill
+const zekraDarkText = Color(0xFFEDE5F0);     // primary body text
+const zekraDarkSubtext = Color(0xFFB8A8C6);  // secondary text
+const zekraDarkMauve = Color(0xFF9B7DBC);    // user bubble — soft echo
+                                             // of brand purple, not neon
 
 const _patientSeed = Color(0xFF43135A); // Zekra brand purple
 const _adminSeed = Color(0xFF6B5B7E);   // dusty mauve — desaturated cousin
@@ -111,7 +111,7 @@ ThemeData _buildTheme({
   // pastel-on-deep palette that pairs naturally with our brand mauve.
   // Light mode keeps the cream / pale-lavender canvas.
   final Color scaffoldBg = isDark
-      ? (dense ? catppuccinMochaMantle : catppuccinMochaBase)
+      ? (dense ? zekraDarkMantle : zekraDarkBase)
       : (dense ? const Color(0xFFF8F4EC) : const Color(0xFFF6F0FB));
 
   return ThemeData(
@@ -282,8 +282,8 @@ const caregiverGradientDark = LinearGradient(
   begin: Alignment.topLeft,
   end: Alignment.bottomRight,
   colors: [
-    catppuccinMochaMantle,
-    catppuccinMochaSurface0,
+    zekraDarkMantle,
+    zekraDarkSurface0,
   ],
 );
 

@@ -32,13 +32,13 @@ class MessageBubble extends StatelessWidget {
     // Both keep 4.5:1+ on body text.
     final isDark = theme.brightness == Brightness.dark;
     final userBubbleFill =
-        isDark ? catppuccinMochaMauve : const Color(0xFFE6DCEE);
+        isDark ? zekraDarkMauve : const Color(0xFFE6DCEE);
     final userBubbleText =
-        isDark ? catppuccinMochaBase : const Color(0xFF3D1F4A);
+        isDark ? zekraDarkBase : const Color(0xFF3D1F4A);
     final botBubbleFill =
-        isDark ? catppuccinMochaSurface0 : const Color(0xFFD2C2DC);
+        isDark ? zekraDarkSurface0 : const Color(0xFFD2C2DC);
     final botBubbleText =
-        isDark ? catppuccinMochaText : const Color(0xFF3A2F4A);
+        isDark ? zekraDarkText : const Color(0xFF3A2F4A);
 
     final bubble = Semantics(
       label: semanticLabel,
@@ -187,7 +187,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
               color: Theme.of(context).brightness == Brightness.dark
-                  ? catppuccinMochaSurface0
+                  ? zekraDarkSurface0
                   : const Color(0xFFD2C2DC),
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(4),
