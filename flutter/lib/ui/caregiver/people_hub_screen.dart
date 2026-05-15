@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'people_cards_screen.dart';
-import 'people_graph_screen.dart';
+import 'people_constellation_screen.dart';
 
 /// People hub: two inner tabs only.
 ///
@@ -60,7 +60,7 @@ class _PeopleHubScreenState extends State<PeopleHubScreen>
             controller: _controller,
             children: const [
               PeopleCardsScreen(),
-              PeopleGraphScreen(embedded: true),
+              PeopleConstellationScreen(),
             ],
           ),
         ),
