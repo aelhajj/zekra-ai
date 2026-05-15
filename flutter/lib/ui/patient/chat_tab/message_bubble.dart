@@ -26,13 +26,18 @@ class MessageBubble extends StatelessWidget {
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
 
-    // User bubble: muted dusty lavender with deep aubergine text. The
-    // FlexColorScheme-derived primaryContainer read as saturated neon
-    // against the cream scaffold; this hand-picked pair stays in the
-    // brand purple family but desaturated, so it sits calmly next to the
-    // assistant's neutral grey bubble. 4.5:1+ contrast on body text.
+    // Hand-picked bubble palette — both halves of the dialogue. The default
+    // FlexColorScheme tints read as saturated/neon against the cream
+    // scaffold, so we override both:
+    //   user      → muted dusty lavender (in the brand-purple family,
+    //               desaturated)
+    //   assistant → warm oat / soft cream (contrasts the lavender without
+    //               turning into another saturated chip)
+    // Both keep 4.5:1+ contrast on body text.
     const userBubbleFill = Color(0xFFE6DCEE);
     const userBubbleText = Color(0xFF3D1F4A);
+    const botBubbleFill = Color(0xFFF5EEE1);
+    const botBubbleText = Color(0xFF3A2F22);
 
     final bubble = Semantics(
       label: semanticLabel,
@@ -42,7 +47,7 @@ class MessageBubble extends StatelessWidget {
           vertical: hasText ? 12 : 8,
         ),
         decoration: BoxDecoration(
-          color: isUser ? userBubbleFill : colors.surfaceContainerHighest,
+          color: isUser ? userBubbleFill : botBubbleFill,
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(18),
             topRight: const Radius.circular(18),
@@ -76,7 +81,7 @@ class MessageBubble extends StatelessWidget {
               Text(
                 message.text,
                 style: theme.textTheme.bodyLarge?.copyWith(
-                  color: isUser ? userBubbleText : colors.onSurface,
+                  color: isUser ? userBubbleText : botBubbleText,
                 ),
               ),
             ],
@@ -180,7 +185,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
             padding:
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
-              color: colors.surfaceContainerHighest,
+              color: const Color(0xFFF5EEE1),
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(4),
                 topRight: Radius.circular(18),
