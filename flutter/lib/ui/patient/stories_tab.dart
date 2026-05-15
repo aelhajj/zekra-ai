@@ -240,9 +240,19 @@ class _OnThisDayHeroState extends State<_OnThisDayHero> {
         ? 'Today, one year ago'
         : 'Today, $years years ago';
     final photoPath = memory.photo.target?.filePath;
+    final isDark = theme.brightness == Brightness.dark;
+    final cardFill =
+        isDark ? const Color(0xFF3A2E4E) : const Color(0xFFEDE4F8);
+    final titleColor =
+        isDark ? const Color(0xFFE5D4F2) : const Color(0xFF43135A);
+    final descColor = isDark
+        ? const Color(0xFFCDB9DD)
+        : const Color(0xFF43135A).withValues(alpha: 0.85);
+    final peopleColor =
+        isDark ? const Color(0xFFB8A0D2) : const Color(0xFF6B4E8C);
 
     return Material(
-      color: const Color(0xFFEDE4F8),
+      color: cardFill,
       borderRadius: BorderRadius.circular(22),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -294,7 +304,7 @@ class _OnThisDayHeroState extends State<_OnThisDayHero> {
                   Text(
                     memory.title,
                     style: theme.textTheme.headlineSmall?.copyWith(
-                      color: const Color(0xFF43135A),
+                      color: titleColor,
                       fontWeight: FontWeight.w700,
                       height: 1.2,
                     ),
@@ -304,7 +314,7 @@ class _OnThisDayHeroState extends State<_OnThisDayHero> {
                     Text(
                       memory.description,
                       style: theme.textTheme.bodyLarge?.copyWith(
-                        color: const Color(0xFF43135A).withValues(alpha: 0.85),
+                        color: descColor,
                         height: 1.4,
                       ),
                     ),
@@ -314,7 +324,7 @@ class _OnThisDayHeroState extends State<_OnThisDayHero> {
                     Text(
                       _peopleLine(memory),
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: const Color(0xFF6B4E8C),
+                        color: peopleColor,
                         fontStyle: FontStyle.italic,
                       ),
                     ),
