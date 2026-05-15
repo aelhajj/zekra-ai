@@ -26,6 +26,14 @@ class MessageBubble extends StatelessWidget {
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
 
+    // User bubble: warm sand-blush with deep cocoa text. The default
+    // primaryContainer derived from the brand purple read as loud
+    // saturated-lavender against the cream scaffold; this hand-picked pair
+    // sits calmly next to the assistant's neutral grey bubble and keeps a
+    // 4.5:1+ contrast for the body text.
+    const userBubbleFill = Color(0xFFFCE2D3);
+    const userBubbleText = Color(0xFF4A2E22);
+
     final bubble = Semantics(
       label: semanticLabel,
       child: Container(
@@ -34,9 +42,7 @@ class MessageBubble extends StatelessWidget {
           vertical: hasText ? 12 : 8,
         ),
         decoration: BoxDecoration(
-          color: isUser
-              ? colors.primaryContainer
-              : colors.surfaceContainerHighest,
+          color: isUser ? userBubbleFill : colors.surfaceContainerHighest,
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(18),
             topRight: const Radius.circular(18),
@@ -45,7 +51,7 @@ class MessageBubble extends StatelessWidget {
           ),
           boxShadow: [
             BoxShadow(
-              color: colors.primary.withValues(alpha: 0.08),
+              color: Colors.black.withValues(alpha: 0.06),
               blurRadius: 12,
               offset: const Offset(0, 4),
             ),
@@ -70,7 +76,7 @@ class MessageBubble extends StatelessWidget {
               Text(
                 message.text,
                 style: theme.textTheme.bodyLarge?.copyWith(
-                  color: isUser ? colors.onPrimaryContainer : colors.onSurface,
+                  color: isUser ? userBubbleText : colors.onSurface,
                 ),
               ),
             ],
