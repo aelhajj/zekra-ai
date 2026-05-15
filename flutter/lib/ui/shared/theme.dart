@@ -18,15 +18,15 @@ import 'package:flutter/material.dart';
 // the dusty admin mauve (#6B5B7E). Reads as "lights-down" on the same
 // canvas as light mode rather than a different theme. Catppuccin Mocha
 // experiment (Sapphire/Lavender/Blue family) didn't match — see git log.
-const zekraDarkCrust = Color(0xFF1A1322);    // deepest — borders, scrim
-const zekraDarkMantle = Color(0xFF1F1828);   // caregiver scaffold
-const zekraDarkBase = Color(0xFF251D33);     // patient scaffold
-const zekraDarkSurface0 = Color(0xFF312540); // assistant bubble, cards
-const zekraDarkSurface1 = Color(0xFF3D3050); // raised chips, input fill
+const zekraDarkCrust = Color(0xFF221E26);    // deepest — borders, scrim
+const zekraDarkMantle = Color(0xFF272229);   // caregiver scaffold
+const zekraDarkBase = Color(0xFF2E2935);     // patient scaffold
+const zekraDarkSurface0 = Color(0xFF3A3442); // assistant bubble, cards
+const zekraDarkSurface1 = Color(0xFF4A4452); // raised chips, input fill
 const zekraDarkText = Color(0xFFEDE5F0);     // primary body text
-const zekraDarkSubtext = Color(0xFFB8A8C6);  // secondary text
-const zekraDarkMauve = Color(0xFF9B7DBC);    // user bubble — soft echo
-                                             // of brand purple, not neon
+const zekraDarkSubtext = Color(0xFFB8B0BE);  // secondary text
+const zekraDarkMauve = Color(0xFFA48BC2);    // user bubble — soft mauve
+                                             // accent, slightly desaturated
 
 const _patientSeed = Color(0xFF43135A); // Zekra brand purple
 const _adminSeed = Color(0xFF6B5B7E);   // dusty mauve — desaturated cousin
