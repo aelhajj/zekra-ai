@@ -26,13 +26,13 @@ class MessageBubble extends StatelessWidget {
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
 
-    // User bubble: warm sand-blush with deep cocoa text. The default
-    // primaryContainer derived from the brand purple read as loud
-    // saturated-lavender against the cream scaffold; this hand-picked pair
-    // sits calmly next to the assistant's neutral grey bubble and keeps a
-    // 4.5:1+ contrast for the body text.
-    const userBubbleFill = Color(0xFFFCE2D3);
-    const userBubbleText = Color(0xFF4A2E22);
+    // User bubble: muted dusty lavender with deep aubergine text. The
+    // FlexColorScheme-derived primaryContainer read as saturated neon
+    // against the cream scaffold; this hand-picked pair stays in the
+    // brand purple family but desaturated, so it sits calmly next to the
+    // assistant's neutral grey bubble. 4.5:1+ contrast on body text.
+    const userBubbleFill = Color(0xFFE6DCEE);
+    const userBubbleText = Color(0xFF3D1F4A);
 
     final bubble = Semantics(
       label: semanticLabel,
