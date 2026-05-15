@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../agent/tool_attachments.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
+import '../../services/tts_service.dart';
 import '../shared/theme.dart';
 import 'person_detail_screen.dart';
 
@@ -14,32 +16,93 @@ import 'person_detail_screen.dart';
 /// card, and also reachable transitively from [PersonDetailScreen] (a
 /// memory list tile drills in here). Re-queries the store via [memoryUid]
 /// so the people list stays current as the caregiver edits the graph.
-class MemoryDetailScreen extends StatelessWidget {
+class MemoryDetailScreen extends StatefulWidget {
   final MemoryAttachment attachment;
 
   const MemoryDetailScreen({super.key, required this.attachment});
 
   @override
+  State<MemoryDetailScreen> createState() => _MemoryDetailScreenState();
+}
+
+class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
+  final _tts = TtsService();
+  bool _speaking = false;
+
+  @override
+  void dispose() {
+    _tts.stop();
+    super.dispose();
+  }
+
+  String _composeNarrative(List<PersonEntity> people) {
+    final a = widget.attachment;
+    final parts = <String>[a.memoryTitle];
+    if (a.memoryDate != null && a.memoryDate!.isNotEmpty) {
+      parts.add(_humanDate(a.memoryDate!));
+    }
+    if (a.memoryDescription.isNotEmpty) parts.add(a.memoryDescription);
+    if (people.isNotEmpty) {
+      final names = people.map((p) => p.name.split(' ').first).toList();
+      if (names.length == 1) {
+        parts.add('With ${names.first}.');
+      } else if (names.length == 2) {
+        parts.add('With ${names[0]} and ${names[1]}.');
+      } else {
+        parts.add(
+            'With ${names.take(names.length - 1).join(', ')}, and ${names.last}.');
+      }
+    }
+    return parts.join('. ').replaceAll('..', '.');
+  }
+
+  Future<void> _toggleSpeak(List<PersonEntity> people) async {
+    if (_speaking) {
+      await _tts.stop();
+      if (mounted) setState(() => _speaking = false);
+      return;
+    }
+    if (mounted) setState(() => _speaking = true);
+    await _tts.speak(_composeNarrative(people));
+    if (mounted) setState(() => _speaking = false);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final memory = zekraStore.getMemoryByUid(attachment.memoryUid);
+    final memory = zekraStore.getMemoryByUid(widget.attachment.memoryUid);
     final people = memory?.people.toList() ?? const <PersonEntity>[];
 
     return Scaffold(
-      appBar: AppBar(title: Text(attachment.memoryTitle)),
+      appBar: AppBar(
+        title: Text(widget.attachment.memoryTitle),
+        actions: [
+          IconButton(
+            iconSize: 28,
+            tooltip: _speaking ? 'Stop reading' : 'Read this aloud',
+            onPressed: () => _toggleSpeak(people),
+            icon: Icon(
+              _speaking
+                  ? PhosphorIconsFill.stopCircle
+                  : PhosphorIconsDuotone.speakerHigh,
+              color: colors.primary,
+            ),
+          ),
+        ],
+      ),
       body: SafeArea(
         top: false,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
-            if (attachment.photoPath != null) ...[
+            if (widget.attachment.photoPath != null) ...[
               Hero(
-                tag: attachment,
+                tag: widget.attachment,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(20),
                   child: Image.file(
-                    File(attachment.photoPath!),
+                    File(widget.attachment.photoPath!),
                     height: 280,
                     width: double.infinity,
                     fit: BoxFit.cover,
@@ -48,20 +111,21 @@ class MemoryDetailScreen extends StatelessWidget {
               ),
               gapMedium,
             ],
-            Text(attachment.memoryTitle, style: theme.textTheme.headlineMedium),
-            if (attachment.memoryDate != null) ...[
+            Text(widget.attachment.memoryTitle,
+                style: theme.textTheme.headlineMedium),
+            if (widget.attachment.memoryDate != null) ...[
               const SizedBox(height: 4),
               Text(
-                attachment.memoryDate!,
+                _humanDate(widget.attachment.memoryDate!),
                 style: theme.textTheme.titleMedium?.copyWith(
                   color: colors.primary,
                 ),
               ),
             ],
-            if (attachment.memoryDescription.isNotEmpty) ...[
+            if (widget.attachment.memoryDescription.isNotEmpty) ...[
               gapMedium,
               Text(
-                attachment.memoryDescription,
+                widget.attachment.memoryDescription,
                 style: theme.textTheme.bodyLarge,
               ),
             ],
@@ -83,6 +147,16 @@ class MemoryDetailScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+String _humanDate(String iso) {
+  final d = DateTime.tryParse(iso);
+  if (d == null) return iso;
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+  return '${months[d.month - 1]} ${d.day}, ${d.year}';
 }
 
 class _PersonChip extends StatelessWidget {
