@@ -14,6 +14,7 @@ import '../../models/entities.dart';
 import '../../services/speech_service.dart';
 import '../patient/chat_tab.dart';
 import '../patient/help_screen.dart';
+import '../patient/stories_tab.dart';
 import '../patient/today_tab.dart';
 import '../shared/theme.dart';
 import 'pin_pad.dart';
@@ -24,11 +25,18 @@ const _hiddenLongPressDuration = Duration(seconds: 2);
 // the orientation home. No back-navigation, no settings menu, no gear icon.
 // The greeting header doubles as the hidden caregiver-entry zone (2s press).
 
-class PatientShell extends ConsumerWidget {
+class PatientShell extends ConsumerStatefulWidget {
   const PatientShell({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PatientShell> createState() => _PatientShellState();
+}
+
+class _PatientShellState extends ConsumerState<PatientShell> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
     final profile = ref.watch(patientProfileProvider);
     // True iff the People graph has at least one non-SELF entry. Drives
     // whether the "Who's with me?" camera tile is enabled — tapping it with
@@ -54,82 +62,60 @@ class PatientShell extends ConsumerWidget {
       canPop: false,
       child: Scaffold(
         body: SafeArea(
+          bottom: false,
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16),
+            padding: const EdgeInsets.only(top: 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // Header (greeting + hidden long-press to caregiver) stays
+                // visible across both tabs so the patient never loses the
+                // "today is X" orientation cue.
                 _PatientHeader(profile: profile),
                 gapMedium,
-                // Single talk entry — taps OR a held-mic both end in the same
-                // ChatTab. No separate "Chat" tile: it was a duplicate path to
-                // the same agent, and an extra tile dilutes the single-task
-                // focus principle (AbilityNet, PMC concept analysis).
-                _TalkTile(
-                  onTranscript: (text) =>
-                      _openChat(context, initialMessage: text),
-                ).animate().fadeIn(duration: 350.ms).slideY(
-                      begin: 0.08,
-                      end: 0,
-                      duration: 350.ms,
-                      curve: Curves.easeOutCubic,
-                    ),
-                // Hide the tile entirely when the caregiver hasn't added
-                // anyone yet — a disabled tile is still a visual element on a
-                // screen meant to minimise cognitive load.
-                if (hasFamily)
-                  _ActionTile(
-                    icon: PhosphorIconsDuotone.camera,
-                    label: "Who's with me?",
-                    description: 'Snap a photo and I’ll tell you',
-                    tint: const Color(0xFFB8CFEA), // soft sky blue
-                    // Route through chat so the model dispatches the
-                    // `whos_with_me` tool itself and replies in the
-                    // conversation — same path as the chat tab's camera
-                    // button. Drops the side-screen IdentifyTab UX in favour
-                    // of one organic flow.
-                    onTap: () =>
-                        _openChat(context, initialMessage: "Who's with me?"),
-                  ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
-                        begin: 0.08,
-                        end: 0,
-                        delay: 100.ms,
-                        duration: 350.ms,
-                        curve: Curves.easeOutCubic,
+                Expanded(
+                  child: IndexedStack(
+                    index: _tab,
+                    children: [
+                      _TodayBody(
+                        hasFamily: hasFamily,
+                        onTalk: (text) =>
+                            _openChat(context, initialMessage: text),
+                        onIdentify: () =>
+                            _openChat(context, initialMessage: "Who's with me?"),
+                        onHelp: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const HelpScreen(),
+                          ),
+                        ),
                       ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                  child: OutlinedButton.icon(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const HelpScreen(),
-                      ),
-                    ),
-                    icon: Icon(PhosphorIconsDuotone.shieldCheck,
-                        size: 22, color: const Color(0xFF8A6E9C)),
-                    label: const Text(
-                      'I need help',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF8A6E9C),
-                      ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      side: const BorderSide(
-                          color: Color(0xFFC7B2D8), width: 1.5),
-                    ),
+                      const StoriesTab(),
+                    ],
                   ),
-                ).animate().fadeIn(delay: 180.ms, duration: 350.ms),
-                const SizedBox(height: 8),
-                const Expanded(child: _TodaySection()),
+                ),
               ],
             ),
           ),
+        ),
+        // Two fat tabs with persistent labels + icons (AbilityNet dementia
+        // navigation guidance). Selected tab carries a fill icon so the
+        // patient can see "you are here" without re-reading labels.
+        bottomNavigationBar: NavigationBar(
+          height: 78,
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(PhosphorIconsRegular.sun, size: 26),
+              selectedIcon: Icon(PhosphorIconsFill.sun, size: 26),
+              label: 'Today',
+            ),
+            NavigationDestination(
+              icon: Icon(PhosphorIconsRegular.heart, size: 26),
+              selectedIcon: Icon(PhosphorIconsFill.heart, size: 26),
+              label: 'Stories',
+            ),
+          ],
         ),
       ),
     );
@@ -145,7 +131,84 @@ class PatientShell extends ConsumerWidget {
       ),
     );
   }
+}
 
+class _TodayBody extends StatelessWidget {
+  final bool hasFamily;
+  final void Function(String?) onTalk;
+  final VoidCallback onIdentify;
+  final VoidCallback onHelp;
+
+  const _TodayBody({
+    required this.hasFamily,
+    required this.onTalk,
+    required this.onIdentify,
+    required this.onHelp,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Single talk entry — taps OR a held-mic both end in the same
+        // ChatTab. No separate "Chat" tile: it was a duplicate path to
+        // the same agent, and an extra tile dilutes the single-task
+        // focus principle (AbilityNet, PMC concept analysis).
+        _TalkTile(onTranscript: onTalk)
+            .animate()
+            .fadeIn(duration: 350.ms)
+            .slideY(
+              begin: 0.08,
+              end: 0,
+              duration: 350.ms,
+              curve: Curves.easeOutCubic,
+            ),
+        // Hide the tile entirely when the caregiver hasn't added
+        // anyone yet — a disabled tile is still a visual element on a
+        // screen meant to minimise cognitive load.
+        if (hasFamily)
+          _ActionTile(
+            icon: PhosphorIconsDuotone.camera,
+            label: "Who's with me?",
+            description: 'Snap a photo and I’ll tell you',
+            tint: const Color(0xFFB8CFEA),
+            onTap: onIdentify,
+          ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
+                begin: 0.08,
+                end: 0,
+                delay: 100.ms,
+                duration: 350.ms,
+                curve: Curves.easeOutCubic,
+              ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: OutlinedButton.icon(
+            onPressed: onHelp,
+            icon: Icon(PhosphorIconsDuotone.shieldCheck,
+                size: 22, color: const Color(0xFF8A6E9C)),
+            label: const Text(
+              'I need help',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF8A6E9C),
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              side: const BorderSide(color: Color(0xFFC7B2D8), width: 1.5),
+            ),
+          ),
+        ).animate().fadeIn(delay: 180.ms, duration: 350.ms),
+        const SizedBox(height: 8),
+        const Expanded(child: _TodaySection()),
+      ],
+    );
+  }
 }
 
 class _PatientHeader extends ConsumerWidget {
