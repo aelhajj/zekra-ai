@@ -8,6 +8,7 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../../agent/tool_attachments.dart';
 import '../../data/zekra_providers.dart';
 import '../../models/entities.dart';
+import '../../services/tts_service.dart';
 import '../shared/patient_copy.dart';
 import '../shared/theme.dart';
 import 'memory_detail_screen.dart';
@@ -189,17 +190,52 @@ class _SectionHeader extends StatelessWidget {
 
 /// Big warm card framed as: "Today, X years ago — TITLE. DESCRIPTION".
 /// Declarative. Never asks. Photo fills the top; text underneath.
-class _OnThisDayHero extends StatelessWidget {
+class _OnThisDayHero extends StatefulWidget {
   final MemoryEntity memory;
   final DateTime today;
   const _OnThisDayHero({required this.memory, required this.today});
 
   @override
+  State<_OnThisDayHero> createState() => _OnThisDayHeroState();
+}
+
+class _OnThisDayHeroState extends State<_OnThisDayHero> {
+  final _tts = TtsService();
+  bool _speaking = false;
+
+  @override
+  void dispose() {
+    _tts.stop();
+    super.dispose();
+  }
+
+  Future<void> _toggleSpeak() async {
+    if (_speaking) {
+      await _tts.stop();
+      if (mounted) setState(() => _speaking = false);
+      return;
+    }
+    final m = widget.memory;
+    final d = DateTime.parse(m.date!);
+    final years = widget.today.year - d.year;
+    final leadIn =
+        years == 1 ? 'Today, one year ago.' : 'Today, $years years ago.';
+    final parts = <String>[leadIn, '${m.title}.'];
+    if (m.description.isNotEmpty) parts.add(m.description);
+    final people = _peopleLine(m);
+    if (people.isNotEmpty) parts.add(people);
+    if (mounted) setState(() => _speaking = true);
+    await _tts.speak(parts.join(' '));
+    if (mounted) setState(() => _speaking = false);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final memory = widget.memory;
     final d = DateTime.parse(memory.date!);
-    final years = today.year - d.year;
+    final years = widget.today.year - d.year;
     final leadIn = years == 1
         ? 'Today, one year ago'
         : 'Today, $years years ago';
@@ -224,15 +260,37 @@ class _OnThisDayHero extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    leadIn.toUpperCase(),
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: colors.primary,
-                      letterSpacing: 1.1,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          leadIn.toUpperCase(),
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: colors.primary,
+                            letterSpacing: 1.1,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      // Speaker — taps to read the story aloud. Stays
+                      // patient-safe: stops the moment the patient taps
+                      // again.
+                      IconButton(
+                        onPressed: _toggleSpeak,
+                        iconSize: 24,
+                        tooltip: _speaking
+                            ? 'Stop reading'
+                            : 'Read this story',
+                        icon: Icon(
+                          _speaking
+                              ? Icons.stop_circle
+                              : Icons.volume_up_rounded,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 2),
                   Text(
                     memory.title,
                     style: theme.textTheme.headlineSmall?.copyWith(
