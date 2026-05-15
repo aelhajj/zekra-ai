@@ -144,6 +144,11 @@ class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
                 ),
               ),
               gapMedium,
+            ] else ...[
+              // No photo — give the page weight with a soft gradient hero
+              // so the title doesn't float at the very top of the canvas.
+              const _PhotolessHero(),
+              gapMedium,
             ],
             Text(widget.attachment.memoryTitle,
                 style: theme.textTheme.headlineMedium),
@@ -267,4 +272,60 @@ PersonAttachment _attachmentFor(PersonEntity person) {
         (person.description ?? '').isEmpty ? null : person.description,
     photoPaths: paths,
   );
+}
+
+/// Decorative gradient hero shown when a memory has no photo, so the title
+/// + date + description don't strand at the top of the canvas. Echoes the
+/// 280px height of the real photo hero so the layout below stays steady
+/// across both variants.
+class _PhotolessHero extends StatelessWidget {
+  const _PhotolessHero();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final gradient = isDark
+        ? const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF3D3050), Color(0xFF2A2230)],
+          )
+        : const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFEBE0F4), Color(0xFFD2C2DC)],
+          );
+    final iconColor = isDark
+        ? const Color(0xFFCDB9DD)
+        : const Color(0xFF6B4E8C);
+
+    return Container(
+      height: 220,
+      decoration: BoxDecoration(
+        gradient: gradient,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            right: -10,
+            top: -10,
+            child: Icon(
+              PhosphorIconsDuotone.bookOpen,
+              size: 220,
+              color: iconColor.withValues(alpha: 0.18),
+            ),
+          ),
+          Center(
+            child: Icon(
+              PhosphorIconsDuotone.calendarHeart,
+              size: 84,
+              color: iconColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
