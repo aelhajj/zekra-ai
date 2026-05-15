@@ -688,28 +688,38 @@ class PersonSheet extends ConsumerWidget {
                 ],
               ),
 
-              // ─── Relationships ───
+              // ─── Relationships, grouped so a richly-connected patient
+              // doesn't surface as a wall of similar chips ───
               if (atomicEdges.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Padding(
-                  padding: const EdgeInsets.only(left: 4),
-                  child: Text(
-                    'Connections',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.6,
+                for (final group in _ConnectionGroup.bucket(atomicEdges)) ...[
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Row(
+                      children: [
+                        Icon(group.icon,
+                            size: 16, color: colors.onSurfaceVariant),
+                        const SizedBox(width: 6),
+                        Text(
+                          group.title,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: atomicEdges
-                      .map((label) => _ConnectionChip(label: label))
-                      .toList(),
-                ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: group.labels
+                        .map((label) => _ConnectionChip(label: label))
+                        .toList(),
+                  ),
+                ],
               ],
 
               const SizedBox(height: 22),
@@ -824,6 +834,64 @@ class PersonSheet extends ConsumerWidget {
     if (confirmed != true || !context.mounted) return;
     ref.read(zekraStoreProvider).deletePerson(person.uid);
     if (context.mounted) Navigator.pop(context);
+  }
+}
+
+/// Sectioning of the flat "child of X, spouse of Y, doctor — Z" list into
+/// three buckets so a richly-connected patient doesn't surface as a wall
+/// of similar pills. Family first (most relevant for reminiscence), then
+/// care team (doctor / caregiver), then friends & community.
+class _ConnectionGroup {
+  final String title;
+  final IconData icon;
+  final List<String> labels;
+  const _ConnectionGroup({
+    required this.title,
+    required this.icon,
+    required this.labels,
+  });
+
+  static List<_ConnectionGroup> bucket(List<String> all) {
+    final family = <String>[];
+    final care = <String>[];
+    final community = <String>[];
+    for (final label in all) {
+      final lower = label.toLowerCase();
+      // Kinship labels are stored as "<edge type> of <name>" for parent /
+      // spouse / sibling / child; non-kin as "<edge type> — <name>".
+      if (lower.startsWith('parent of') ||
+          lower.startsWith('child of') ||
+          lower.startsWith('spouse of') ||
+          lower.startsWith('sibling of')) {
+        family.add(label);
+      } else if (lower.startsWith('doctor') ||
+          lower.startsWith('caregiver') ||
+          lower.startsWith('nurse')) {
+        care.add(label);
+      } else {
+        community.add(label);
+      }
+    }
+    return [
+      if (family.isNotEmpty)
+        _ConnectionGroup(
+          title: 'Family',
+          icon: PhosphorIconsDuotone.usersThree,
+          labels: family,
+        ),
+      if (care.isNotEmpty)
+        _ConnectionGroup(
+          title: 'Care team',
+          icon: PhosphorIconsDuotone.stethoscope,
+          labels: care,
+        ),
+      if (community.isNotEmpty)
+        _ConnectionGroup(
+          title: 'Friends & community',
+          icon: PhosphorIconsDuotone.handshake,
+          labels: community,
+        ),
+    ];
   }
 }
 
