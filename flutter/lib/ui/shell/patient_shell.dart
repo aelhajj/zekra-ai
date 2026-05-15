@@ -216,12 +216,25 @@ class _PatientHeader extends ConsumerWidget {
 
   const _PatientHeader({required this.profile});
 
+  // Time-of-day aware greeting. Patients with dementia rely on consistent
+  // cues to anchor orientation; "Good morning" reads as a check that
+  // matches whatever light is outside their window, "Hello" never does.
   String _greeting(PatientProfileEntity? profile) {
     final name = profile?.preferredName.isNotEmpty == true
         ? profile!.preferredName
         : profile?.name ?? '';
-    if (name.isEmpty) return 'Hello';
-    return 'Hello, $name';
+    final hour = DateTime.now().hour;
+    final lead = hour < 5
+        ? 'Hello'
+        : hour < 12
+            ? 'Good morning'
+            : hour < 17
+                ? 'Good afternoon'
+                : hour < 22
+                    ? 'Good evening'
+                    : 'Hello';
+    if (name.isEmpty) return lead;
+    return '$lead, $name';
   }
 
   @override
