@@ -52,6 +52,28 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 const gemmaModelFilename = 'model.litertlm';
 
+/// Debug builds only — set `--dart-define=ZEKRA_SEED_DEMO=true` to auto-load
+/// the Canadian sample family on first launch (no-op if any non-SELF Person
+/// already exists). Use for probing builds where the device starts empty.
+const bool zekraSeedDemo =
+    bool.fromEnvironment('ZEKRA_SEED_DEMO', defaultValue: false);
+
+/// Debug builds only — set `--dart-define=ZEKRA_SEED_POOL=<name>` to wipe the
+/// people graph + meds + reminders + events_today and re-seed from the named
+/// entry in `assets/seed_pool.json` on every launch. Used by the variant-
+/// rotation probe sweep to give each batch a different patient profile
+/// (Elias, Margaret, Aisha, Akira) without rebuilding by hand.
+const String zekraSeedPool =
+    String.fromEnvironment('ZEKRA_SEED_POOL', defaultValue: '');
+
+/// Debug builds only — set `--dart-define=ZEKRA_BOOT_TO_CHAT=1` to push the
+/// ChatTab on top of the patient home immediately after first frame, so
+/// adb-driven probing doesn't bounce through tile taps. Mic does NOT
+/// auto-engage in this mode — the harness types via `adb input text` and
+/// the mic would swallow it.
+const bool zekraBootToChat =
+    bool.fromEnvironment('ZEKRA_BOOT_TO_CHAT', defaultValue: false);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -102,6 +124,21 @@ Future<void> main() async {
     _loadGemma(dir.path),
   ]).then((_) {});
   unawaited(modelsReadyFuture.then((_) => _warmUpGemma()));
+  if (zekraSeedDemo) {
+    unawaited(modelsReadyFuture.then((_) => _maybeSeedDemoFamily()));
+  }
+  // File-based seed lets the probe sweep rotate 100+ profiles without
+  // rebuilding the APK. Harness writes the profile name to /sdcard/...txt
+  // (which lives in shared storage and is readable from the app's sandbox
+  // via MediaStore as of Android 11 — but we use Environment.externalStorage
+  // path which still works for debug APKs).
+  final profileFromFile = _readSeedProfileFile();
+  final profileName = profileFromFile.isNotEmpty
+      ? profileFromFile
+      : zekraSeedPool;
+  if (profileName.isNotEmpty) {
+    unawaited(modelsReadyFuture.then((_) => _seedFromPool(profileName)));
+  }
 
   final coldTapPayload = await NotificationService.instance.consumeLaunchPayload();
 
@@ -120,6 +157,63 @@ Future<void> _loadArcFace() async {
     await faceEmbedder.ensureInitialized();
   } catch (e) {
     debugPrint('ArcFace init failed (ignored): $e');
+  }
+}
+
+/// Reads the profile name written by the probe harness between rotations,
+/// so we don't rebuild the APK 100 times. Two paths in priority order:
+///   1. `<app_docs>/zekra-pool-profile.txt` — written via `run-as` from the
+///      debug harness. Always app-readable since it's in the app sandbox.
+///   2. `/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt`
+///      — app's external files dir. Writable by adb shell without MANAGE_
+///      EXTERNAL_STORAGE, readable by the app.
+/// Returns '' if neither file exists or is empty.
+String _readSeedProfileFile() {
+  for (final path in [
+    '$appDocumentsPath/zekra-pool-profile.txt',
+    '/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt',
+  ]) {
+    try {
+      final f = File(path);
+      if (!f.existsSync()) continue;
+      final s = f.readAsStringSync().trim();
+      if (s.isNotEmpty) {
+        debugPrint('Seed profile from file: $path → $s');
+        return s;
+      }
+    } catch (_) {
+      continue;
+    }
+  }
+  return '';
+}
+
+Future<void> _seedFromPool(String name) async {
+  try {
+    final summary = await seedFromPoolAsset(store: zekraStore, name: name);
+    debugPrint(
+      'ZEKRA_SEED_POOL=$name: seeded ${summary.people} people, '
+      '${summary.relationships} relationships, ${summary.memories} memories, '
+      '${summary.medSchedules} med schedules, ${summary.reminders} reminders, '
+      '${summary.events} events',
+    );
+  } catch (e) {
+    debugPrint('ZEKRA_SEED_POOL=$name: failed — $e');
+  }
+}
+
+Future<void> _maybeSeedDemoFamily() async {
+  try {
+    final summary = await seedDemoFamily(zekraStore, embedder: faceEmbedder);
+    debugPrint(
+      'ZEKRA_SEED_DEMO: seeded ${summary.people} people, '
+      '${summary.relationships} relationships, ${summary.memories} memories, '
+      '${summary.photos} photos, ${summary.faces} faces',
+    );
+  } on DemoSeedRefused catch (e) {
+    debugPrint('ZEKRA_SEED_DEMO: skipped — $e');
+  } catch (e) {
+    debugPrint('ZEKRA_SEED_DEMO: failed — $e');
   }
 }
 
@@ -172,10 +266,13 @@ class ZekraApp extends ConsumerWidget {
     final mode = ref.watch(appModeProvider);
     // Theme lives on MaterialApp so pushed routes + root-overlay dialogs
     // inherit the right palette across mode switches.
+    final isCaregiver = mode == AppMode.caregiver;
     return MaterialApp(
       title: 'Zekra',
       debugShowCheckedModeBanner: false,
-      theme: mode == AppMode.caregiver ? adminTheme() : patientTheme(),
+      theme: isCaregiver ? adminTheme() : patientTheme(),
+      darkTheme: isCaregiver ? adminThemeDark() : patientThemeDark(),
+      themeMode: ThemeMode.system,
       navigatorKey: navigatorKey,
       home: SplashScreen(coldTapPayload: coldTapPayload),
     );

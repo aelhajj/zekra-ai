@@ -21,35 +21,67 @@ const _adminSeed = Color(0xFF6B5B7E);   // dusty mauve — desaturated cousin
                                         // signals "admin" through its
                                         // softness, not through hue contrast.
 
-ThemeData patientTheme() => _buildTheme(seed: _patientSeed, dense: false);
+ThemeData patientTheme() =>
+    _buildTheme(seed: _patientSeed, dense: false, brightness: Brightness.light);
+ThemeData patientThemeDark() =>
+    _buildTheme(seed: _patientSeed, dense: false, brightness: Brightness.dark);
 
-ThemeData adminTheme() => _buildTheme(seed: _adminSeed, dense: true);
+ThemeData adminTheme() =>
+    _buildTheme(seed: _adminSeed, dense: true, brightness: Brightness.light);
+ThemeData adminThemeDark() =>
+    _buildTheme(seed: _adminSeed, dense: true, brightness: Brightness.dark);
 
-ThemeData _buildTheme({required Color seed, required bool dense}) {
+ThemeData _buildTheme({
+  required Color seed,
+  required bool dense,
+  required Brightness brightness,
+}) {
+  final isDark = brightness == Brightness.dark;
   // FlexColorScheme — better surface tints + curated tones than the raw
   // ColorScheme.fromSeed flow. We feed our brand seed in as the primary
   // and let FCS derive the rest; surfacesMode keeps the off-white canvas
   // we override below in `scaffoldBackgroundColor`.
-  final colorScheme = FlexColorScheme.light(
-    colors: FlexSchemeColor.from(
-      primary: seed,
-      brightness: Brightness.light,
-    ),
-    surfaceMode: FlexSurfaceMode.levelSurfacesLowScaffold,
-    // Zero surface-tint blending on caregiver — any seed blend painted the
-    // chrome and made surfaces read neon. Patient keeps the warmer
-    // lavender blend for the cozy effect.
-    blendLevel: dense ? 0 : 14,
-    appBarStyle: FlexAppBarStyle.surface,
-    appBarElevation: 0,
-    subThemesData: const FlexSubThemesData(
-      defaultRadius: 14,
-      blendOnLevel: 12,
-      useM2StyleDividerInM3: false,
-    ),
-    keyColors: const FlexKeyColors(useSecondary: false, useTertiary: false),
-    useMaterial3: true,
-  ).toScheme;
+  final colorScheme = (isDark
+          ? FlexColorScheme.dark(
+              colors: FlexSchemeColor.from(
+                primary: seed,
+                brightness: Brightness.dark,
+              ),
+              surfaceMode: FlexSurfaceMode.levelSurfacesLowScaffold,
+              blendLevel: dense ? 6 : 18,
+              appBarStyle: FlexAppBarStyle.surface,
+              appBarElevation: 0,
+              subThemesData: const FlexSubThemesData(
+                defaultRadius: 14,
+                blendOnLevel: 16,
+                useM2StyleDividerInM3: false,
+              ),
+              keyColors:
+                  const FlexKeyColors(useSecondary: false, useTertiary: false),
+              useMaterial3: true,
+            )
+          : FlexColorScheme.light(
+              colors: FlexSchemeColor.from(
+                primary: seed,
+                brightness: Brightness.light,
+              ),
+              surfaceMode: FlexSurfaceMode.levelSurfacesLowScaffold,
+              // Zero surface-tint blending on caregiver — any seed blend
+              // painted the chrome and made surfaces read neon. Patient keeps
+              // the warmer lavender blend for the cozy effect.
+              blendLevel: dense ? 0 : 14,
+              appBarStyle: FlexAppBarStyle.surface,
+              appBarElevation: 0,
+              subThemesData: const FlexSubThemesData(
+                defaultRadius: 14,
+                blendOnLevel: 12,
+                useM2StyleDividerInM3: false,
+              ),
+              keyColors:
+                  const FlexKeyColors(useSecondary: false, useTertiary: false),
+              useMaterial3: true,
+            ))
+      .toScheme;
 
   // Dense (caregiver) shrinks display/headline text but keeps body ≥16sp and
   // touch targets ≥48px so AbilityNet guidance still holds.
@@ -58,9 +90,12 @@ ThemeData _buildTheme({required Color seed, required bool dense}) {
 
   // Softer-than-white global background. Pale lavender for patient, warm
   // cream for caregiver — bone tone makes purple/mauve chrome pop more than
-  // the cool slate did, and matches the editorial-mock direction.
-  final scaffoldBg =
-      dense ? const Color(0xFFF8F4EC) : const Color(0xFFF6F0FB);
+  // the cool slate did, and matches the editorial-mock direction. Dark
+  // variants pick deep aubergine / charcoal so the brand purple still reads
+  // without going pitch-black.
+  final Color scaffoldBg = isDark
+      ? (dense ? const Color(0xFF15131A) : const Color(0xFF1A1422))
+      : (dense ? const Color(0xFFF8F4EC) : const Color(0xFFF6F0FB));
 
   return ThemeData(
     colorScheme: colorScheme,
@@ -141,8 +176,9 @@ ThemeData _buildTheme({required Color seed, required bool dense}) {
       // Soft lavender for patient, slate-tint for admin — friendlier than the
       // default M3 grey fill, and the borderless-when-resting look reads as
       // modern rather than form-heavy. Focus state pops in brand purple.
-      fillColor:
-          dense ? colorScheme.surfaceContainer : const Color(0xFFF1EBF9),
+      fillColor: isDark
+          ? colorScheme.surfaceContainerHigh
+          : (dense ? colorScheme.surfaceContainer : const Color(0xFFF1EBF9)),
       hoverColor: colorScheme.surfaceContainerHigh,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
@@ -222,3 +258,21 @@ const caregiverGradient = LinearGradient(
     Color(0xFFEFE6EC), // dusty blush
   ],
 );
+
+/// Dark-mode caregiver wash. Deep charcoal → muted aubergine so the
+/// chrome still feels editorial rather than pitch-black.
+const caregiverGradientDark = LinearGradient(
+  begin: Alignment.topLeft,
+  end: Alignment.bottomRight,
+  colors: [
+    Color(0xFF1A1620),
+    Color(0xFF231C2A),
+  ],
+);
+
+/// Brightness-aware accessor — picks the right gradient at the call site so
+/// caregiver shells don't need a Theme.of branch each render.
+LinearGradient caregiverGradientFor(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? caregiverGradientDark
+        : caregiverGradient;

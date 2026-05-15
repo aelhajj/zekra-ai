@@ -17,7 +17,6 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     if (message.role == 'capabilities') return const CapabilitiesCard();
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final isUser = message.role == 'user';
 
     final hasText = message.text.isNotEmpty;
@@ -26,18 +25,19 @@ class MessageBubble extends StatelessWidget {
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
 
-    // Hand-picked bubble palette — both halves of the dialogue. The default
+    // Hand-picked bubble palette — both halves of the dialogue. Default
     // FlexColorScheme tints read as saturated/neon against the cream
-    // scaffold, so we override both:
-    //   user      → muted dusty lavender (in the brand-purple family,
-    //               desaturated)
-    //   assistant → warm oat / soft cream (contrasts the lavender without
-    //               turning into another saturated chip)
-    // Both keep 4.5:1+ contrast on body text.
-    const userBubbleFill = Color(0xFFE6DCEE);
-    const userBubbleText = Color(0xFF3D1F4A);
-    const botBubbleFill = Color(0xFFF5EEE1);
-    const botBubbleText = Color(0xFF3A2F22);
+    // scaffold, so we override per-brightness. Both keep 4.5:1+ on body
+    // text.
+    final isDark = theme.brightness == Brightness.dark;
+    final userBubbleFill =
+        isDark ? const Color(0xFF3D2A4D) : const Color(0xFFE6DCEE);
+    final userBubbleText =
+        isDark ? const Color(0xFFEFE5F5) : const Color(0xFF3D1F4A);
+    final botBubbleFill =
+        isDark ? const Color(0xFF2A2230) : const Color(0xFFD2C2DC);
+    final botBubbleText =
+        isDark ? const Color(0xFFE8E3EC) : const Color(0xFF3A2F4A);
 
     final bubble = Semantics(
       label: semanticLabel,
@@ -185,7 +185,9 @@ class _TypingIndicatorState extends State<TypingIndicator>
             padding:
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
-              color: const Color(0xFFF5EEE1),
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF2A2230)
+                  : const Color(0xFFD2C2DC),
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(4),
                 topRight: Radius.circular(18),

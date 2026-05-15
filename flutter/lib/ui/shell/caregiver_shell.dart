@@ -73,7 +73,7 @@ class _CaregiverShellState extends ConsumerState<CaregiverShell> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: const BoxDecoration(gradient: caregiverGradient),
+      decoration: BoxDecoration(gradient: caregiverGradientFor(context)),
       child: Listener(
       onPointerDown: (_) => _inactivity.bump(),
       onPointerMove: (_) => _inactivity.bump(),
