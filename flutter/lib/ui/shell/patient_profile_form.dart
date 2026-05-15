@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../models/entities.dart';
 import 'mapbox_address_field.dart';
@@ -121,13 +123,32 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
 
   @override
   Widget build(BuildContext context) {
+    // Staggered fade-in: groups slide up one after another. Soft, not flashy.
+    Widget animated(int order, Widget child) => child
+        .animate()
+        .fadeIn(
+          delay: Duration(milliseconds: 60 * order),
+          duration: const Duration(milliseconds: 320),
+        )
+        .slideY(
+          begin: 0.06,
+          end: 0,
+          delay: Duration(milliseconds: 60 * order),
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeOutCubic,
+        );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _FieldGroup(
+        animated(0, _FieldGroupHeader(
+          icon: PhosphorIconsDuotone.userCircle,
+          title: 'Who they are',
+        )),
+        animated(0, _FieldGroup(
           children: [
             _LabeledField(
-              icon: Icons.person_outline_rounded,
+              icon: PhosphorIconsDuotone.identificationCard,
               label: 'Full name',
               required: true,
               child: TextField(
@@ -145,7 +166,7 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
               ),
             ),
             _LabeledField(
-              icon: Icons.tag_faces_rounded,
+              icon: PhosphorIconsDuotone.smileyWink,
               label: 'Preferred name',
               child: TextField(
                 controller: _preferredName,
@@ -161,7 +182,7 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
               ),
             ),
             _LabeledField(
-              icon: Icons.cake_outlined,
+              icon: PhosphorIconsDuotone.cake,
               label: 'Date of birth',
               child: Builder(
                 builder: (context) {
@@ -196,17 +217,23 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
               ),
             ),
           ],
-        ),
-        const SizedBox(height: 20),
-        _FieldGroup(
+        )),
+        const SizedBox(height: 24),
+        animated(1, _FieldGroupHeader(
+          icon: PhosphorIconsDuotone.notebook,
+          title: 'A little about them',
+        )),
+        animated(1, _FieldGroup(
           children: [
             _LabeledField(
-              icon: Icons.notes_rounded,
-              label: 'About them',
+              icon: PhosphorIconsDuotone.heartHalf,
+              label: 'Background and interests',
+              hideIcon: true,
               child: TextField(
                 controller: _description,
                 decoration: const InputDecoration(
-                  hintText: 'Background, interests, things to know',
+                  hintText:
+                      'Hobbies, family stories, things that make them smile',
                 ),
                 minLines: 3,
                 maxLines: 5,
@@ -218,14 +245,19 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
               ),
             ),
           ],
-        ),
-        const SizedBox(height: 20),
-        _FieldGroup(
+        )),
+        const SizedBox(height: 24),
+        animated(2, _FieldGroupHeader(
+          icon: PhosphorIconsDuotone.houseLine,
+          title: 'Where home is',
+        )),
+        animated(2, _FieldGroup(
           children: [
             _LabeledField(
-              icon: Icons.home_outlined,
+              icon: PhosphorIconsDuotone.mapPin,
               label: 'Home address',
               required: true,
+              hideIcon: true,
               child: MapboxAddressField(
                 initialValue: widget.draft.homeAddress,
                 onChanged: (v) {
@@ -235,37 +267,96 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
               ),
             ),
           ],
-        ),
+        )),
       ],
     );
   }
 }
 
+/// Small section eyebrow rendered above a [_FieldGroup]. Duotone icon in a
+/// soft halo + a single sentence. Anchors the fields in a "what is this
+/// asking" framing so the caregiver doesn't have to read every label.
+class _FieldGroupHeader extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  const _FieldGroupHeader({required this.icon, required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                colors: [
+                  colors.primary.withValues(alpha: 0.22),
+                  colors.primary.withValues(alpha: 0.08),
+                ],
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, size: 20, color: colors.primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: colors.onSurface,
+                letterSpacing: 0.1,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Card-like grouping with a soft surface so related fields read as one
-/// block. Replaces the bare vertical stack of floating-label TextFields.
+/// block. Soft drop-shadow + larger radius give it a "card on a desk" feel
+/// instead of the flat outlined box it was before.
 class _FieldGroup extends StatelessWidget {
   final List<Widget> children;
   const _FieldGroup({required this.children});
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       decoration: BoxDecoration(
-        // Pale lavender-tinted card — same hue family as the scaffold so
-        // it doesn't read as "yellow paper on lavender desk" the way pure
-        // white did. Lifted ~3 shades brighter than the scaffold.
-        color: const Color(0xFFFCF9FD),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.4),
-        ),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [
+          BoxShadow(
+            color: colors.primary.withValues(alpha: 0.08),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (var i = 0; i < children.length; i++) ...[
-            if (i > 0) const SizedBox(height: 16),
+            if (i > 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: colors.outlineVariant.withValues(alpha: 0.35),
+                ),
+              ),
             children[i],
           ],
         ],
@@ -274,12 +365,14 @@ class _FieldGroup extends StatelessWidget {
   }
 }
 
-/// Bold label + leading icon above a borderless-ish input. Replaces the
-/// floating-label TextField look that the user called "meh".
+/// Bold label + leading icon above a borderless-ish input. `hideIcon` drops
+/// the inline icon for fields that already have visual weight from their
+/// content area (description box, address autocomplete).
 class _LabeledField extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool required;
+  final bool hideIcon;
   final Widget child;
 
   const _LabeledField({
@@ -287,6 +380,7 @@ class _LabeledField extends StatelessWidget {
     required this.label,
     required this.child,
     this.required = false,
+    this.hideIcon = false,
   });
 
   @override
@@ -297,8 +391,10 @@ class _LabeledField extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(icon, size: 20, color: theme.colorScheme.primary),
-            const SizedBox(width: 8),
+            if (!hideIcon) ...[
+              Icon(icon, size: 18, color: theme.colorScheme.primary),
+              const SizedBox(width: 8),
+            ],
             Text(
               label,
               style: theme.textTheme.titleSmall?.copyWith(

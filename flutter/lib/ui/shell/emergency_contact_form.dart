@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../models/relation_types.dart';
 import 'patient_profile_form.dart';
@@ -67,55 +69,110 @@ class _CaregiverContactFormState extends State<CaregiverContactForm> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFFCF9FD),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+    final colors = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    colors: [
+                      colors.primary.withValues(alpha: 0.22),
+                      colors.primary.withValues(alpha: 0.08),
+                    ],
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Icon(PhosphorIconsDuotone.handshake,
+                    size: 20, color: colors.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Your contact details',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _Labeled(
-            icon: Icons.person_outline_rounded,
-            label: 'Your name',
-            required: true,
-            child: TextField(
-              controller: _name,
-              decoration: const InputDecoration(hintText: 'Your name'),
-              textInputAction: TextInputAction.next,
-              textCapitalization: TextCapitalization.words,
-              onChanged: (v) {
-                widget.draft.caregiverName = v;
-                _notify();
-              },
-            ),
+        Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(22),
+            boxShadow: [
+              BoxShadow(
+                color: colors.primary.withValues(alpha: 0.08),
+                blurRadius: 22,
+                offset: const Offset(0, 8),
+              ),
+            ],
           ),
-          const SizedBox(height: 16),
-          _Labeled(
-            icon: Icons.phone_outlined,
-            label: 'Your phone',
-            required: true,
-            child: TextField(
-              controller: _phone,
-              decoration:
-                  const InputDecoration(hintText: 'Mobile number'),
-              keyboardType: TextInputType.phone,
-              textInputAction: TextInputAction.next,
-              onChanged: (v) {
-                widget.draft.caregiverPhone = v;
-                _notify();
-              },
-            ),
-          ),
-          const SizedBox(height: 16),
-          _Labeled(
-            icon: Icons.favorite_outline_rounded,
-            label: 'Relationship',
-            child: DropdownMenu<String>(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _Labeled(
+                icon: PhosphorIconsDuotone.identificationBadge,
+                label: 'Your name',
+                required: true,
+                child: TextField(
+                  controller: _name,
+                  decoration: const InputDecoration(hintText: 'Your name'),
+                  textInputAction: TextInputAction.next,
+                  textCapitalization: TextCapitalization.words,
+                  onChanged: (v) {
+                    widget.draft.caregiverName = v;
+                    _notify();
+                  },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: colors.outlineVariant.withValues(alpha: 0.35),
+                ),
+              ),
+              _Labeled(
+                icon: PhosphorIconsDuotone.phone,
+                label: 'Your phone',
+                required: true,
+                child: TextField(
+                  controller: _phone,
+                  decoration:
+                      const InputDecoration(hintText: 'Mobile number'),
+                  keyboardType: TextInputType.phone,
+                  textInputAction: TextInputAction.next,
+                  onChanged: (v) {
+                    widget.draft.caregiverPhone = v;
+                    _notify();
+                  },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: colors.outlineVariant.withValues(alpha: 0.35),
+                ),
+              ),
+              _Labeled(
+                icon: PhosphorIconsDuotone.usersThree,
+                label: 'Relationship to the patient',
+                child: DropdownMenu<String>(
               initialSelection: widget.draft.emergencyContactRelationship.isEmpty
                   ? null
                   : widget.draft.emergencyContactRelationship,
@@ -141,11 +198,17 @@ class _CaregiverContactFormState extends State<CaregiverContactForm> {
                 widget.draft.emergencyContactRelationship = role ?? '';
                 _notify();
               },
-            ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
-    );
+        ),
+      ],
+    ).animate().fadeIn(duration: 320.ms).slideY(
+          begin: 0.06,
+          end: 0,
+          curve: Curves.easeOutCubic,
+        );
   }
 }
 
@@ -170,7 +233,7 @@ class _Labeled extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(icon, size: 20, color: theme.colorScheme.primary),
+            Icon(icon, size: 18, color: theme.colorScheme.primary),
             const SizedBox(width: 8),
             Text(
               label,
