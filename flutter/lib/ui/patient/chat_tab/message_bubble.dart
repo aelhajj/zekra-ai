@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
 import '../../../agent/tools.dart';
+import '../../shared/theme.dart';
 import 'attachment_cards.dart';
 import 'capabilities_card.dart';
 import 'display_message.dart';
@@ -25,19 +26,19 @@ class MessageBubble extends StatelessWidget {
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
 
-    // Hand-picked bubble palette — both halves of the dialogue. Default
-    // FlexColorScheme tints read as saturated/neon against the cream
-    // scaffold, so we override per-brightness. Both keep 4.5:1+ on body
-    // text.
+    // Hand-picked bubble palette — both halves of the dialogue.
+    //   light → muted dusty lavender (user) + mid lavender (bot)
+    //   dark  → Catppuccin Mocha Mauve (user) + Surface0 (bot)
+    // Both keep 4.5:1+ on body text.
     final isDark = theme.brightness == Brightness.dark;
     final userBubbleFill =
-        isDark ? const Color(0xFF3D2A4D) : const Color(0xFFE6DCEE);
+        isDark ? catppuccinMochaMauve : const Color(0xFFE6DCEE);
     final userBubbleText =
-        isDark ? const Color(0xFFEFE5F5) : const Color(0xFF3D1F4A);
+        isDark ? catppuccinMochaBase : const Color(0xFF3D1F4A);
     final botBubbleFill =
-        isDark ? const Color(0xFF2A2230) : const Color(0xFFD2C2DC);
+        isDark ? catppuccinMochaSurface0 : const Color(0xFFD2C2DC);
     final botBubbleText =
-        isDark ? const Color(0xFFE8E3EC) : const Color(0xFF3A2F4A);
+        isDark ? catppuccinMochaText : const Color(0xFF3A2F4A);
 
     final bubble = Semantics(
       label: semanticLabel,
@@ -186,7 +187,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
               color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF2A2230)
+                  ? catppuccinMochaSurface0
                   : const Color(0xFFD2C2DC),
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(4),

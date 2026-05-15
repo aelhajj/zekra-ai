@@ -11,6 +11,7 @@ import '../../auth/settings_repository.dart';
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
+import '../../main.dart' show zekraBootToChat;
 import '../patient/chat_tab.dart';
 import '../patient/help_screen.dart';
 import '../patient/stories_tab.dart';
@@ -33,6 +34,23 @@ class PatientShell extends ConsumerStatefulWidget {
 
 class _PatientShellState extends ConsumerState<PatientShell> {
   int _tab = 0;
+  bool _autoPushedChat = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // ZEKRA_BOOT_TO_CHAT mode: push ChatTab once after first frame so
+    // adb-driven probing lands directly in chat with the input field ready.
+    // Mic stays OFF (the harness types via `adb input text`).
+    if (zekraBootToChat) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_autoPushedChat) {
+          _autoPushedChat = true;
+          _openChat(context);
+        }
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -286,10 +304,15 @@ class _PatientHeader extends ConsumerWidget {
                 ],
               ),
             ),
-            SvgPicture.asset(
-              'assets/icons/small_logo.svg',
-              width: 72,
-              height: 72,
+            Opacity(
+              // Logo's hard-coded lavender glows against the dark scaffold —
+              // dim it a touch so it sits with the rest of the header.
+              opacity: theme.brightness == Brightness.dark ? 0.7 : 1.0,
+              child: SvgPicture.asset(
+                'assets/icons/small_logo.svg',
+                width: 72,
+                height: 72,
+              ),
             ),
           ],
         ),

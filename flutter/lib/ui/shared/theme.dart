@@ -13,6 +13,21 @@ import 'package:flutter/material.dart';
 // adminTheme()   — cooler slate, slightly denser layout, signals "admin" to
 //                  caregivers without sacrificing accessibility for older eyes.
 
+// ─── Catppuccin Mocha tokens (dark-mode palette) ────────────────────────────
+// Reference: https://github.com/catppuccin/catppuccin
+// Mocha is the deepest of the four Catppuccin variants. We use it as the
+// canvas + surface palette in dark mode; the brand mauve seed handles
+// accents. Light mode is untouched.
+const catppuccinMochaCrust = Color(0xFF11111B);
+const catppuccinMochaMantle = Color(0xFF181825);
+const catppuccinMochaBase = Color(0xFF1E1E2E);
+const catppuccinMochaSurface0 = Color(0xFF313244);
+const catppuccinMochaSurface1 = Color(0xFF45475A);
+const catppuccinMochaText = Color(0xFFCDD6F4);
+const catppuccinMochaSubtext = Color(0xFFA6ADC8);
+const catppuccinMochaMauve = Color(0xFFCBA6F7);
+const catppuccinMochaLavender = Color(0xFFB4BEFE);
+
 const _patientSeed = Color(0xFF43135A); // Zekra brand purple
 const _adminSeed = Color(0xFF6B5B7E);   // dusty mauve — desaturated cousin
                                         // of the patient brand purple. Sits
@@ -89,12 +104,14 @@ ThemeData _buildTheme({
   double fs(double v) => (v * scale).roundToDouble();
 
   // Softer-than-white global background. Pale lavender for patient, warm
-  // cream for caregiver — bone tone makes purple/mauve chrome pop more than
-  // the cool slate did, and matches the editorial-mock direction. Dark
-  // variants pick deep aubergine / charcoal so the brand purple still reads
-  // without going pitch-black.
+  // cream for caregiver. Dark variants pick a deep slate-indigo instead of
+  // near-black so the brand purple sits *into* the canvas rather than
+  // glowing on top of it.
+  // Dark mode picks Catppuccin Mocha tokens (Base / Mantle) — popular
+  // pastel-on-deep palette that pairs naturally with our brand mauve.
+  // Light mode keeps the cream / pale-lavender canvas.
   final Color scaffoldBg = isDark
-      ? (dense ? const Color(0xFF15131A) : const Color(0xFF1A1422))
+      ? (dense ? catppuccinMochaMantle : catppuccinMochaBase)
       : (dense ? const Color(0xFFF8F4EC) : const Color(0xFFF6F0FB));
 
   return ThemeData(
@@ -265,8 +282,8 @@ const caregiverGradientDark = LinearGradient(
   begin: Alignment.topLeft,
   end: Alignment.bottomRight,
   colors: [
-    Color(0xFF1A1620),
-    Color(0xFF231C2A),
+    catppuccinMochaMantle,
+    catppuccinMochaSurface0,
   ],
 );
 
