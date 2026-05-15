@@ -25,6 +25,7 @@
 - ~~**Phase 5: Patient/Caregiver dual-mode shell** — AppMode provider, mode-aware router, both shells, hidden long-press entry, PIN + biometric gate, inactivity auto-lock, onboarding, profile editor, tests~~
 - ~~**Phase 6: Patient UI** — orientation home, "Who's with me?" flow direct to identify tab, dementia-friendly design pass, demo family seed, Zekra purple brand + splash, event card detail dialog~~
 - ~~**Phase 8: Reminders & notifications** — `flutter_local_notifications` + `timezone`, schedule helpers, `MedScheduleMaterializer`, app-open topup hook, dose-due screen, note decay prune, full test suite~~
+- ~~**SFT pipeline reproducibility (2026-05-15)** — `scripts/build_all_sft.sh` rebuilds `colab-upload/sft.jsonl` deterministically: `extract_gap_fill_seed.py` snapshotted the 300 hand-authored gap-fill rows into `data/sft_v2/gap_fill_seed.jsonl`, `run_polish_pipeline.sh` now chains v9 → seed → v10 → 5 May-11 splice scripts → MS19 + religious-phrase, and `resync_sft_system_prompts.py` reads `flutter/assets/prompts/system.md` directly (was broken after commit `e757d62`) and injects the `Home:` line per [[project_home_address_required]]. See [decisions.md 2026-05-15](docs/decisions.md#2026-05-15-sft-pipeline-reproducibility-restored).~~
 
 ## Stabilization fixes (blocking — app feels half-done)
 > From a 2026-05-07 thorough Dart review across `flutter/lib/` plus 2026-05-08 live testing on Pixel. Concrete bugs and silent failures, not redesigns.

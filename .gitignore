@@ -220,8 +220,14 @@ __marimo__/
 # --- Zekra project-specific ---
 
 # Data (photos, profiles, packs)
-data/
+data/*
 !flutter/lib/data/
+# Hand-authored gap-fill rows for the SFT pipeline — small, deterministic,
+# tracked so `run_polish_pipeline.sh` is reproducible (no generator exists).
+# See decisions.md "2026-05-15: SFT pipeline reproducibility restored".
+!data/sft_v2/
+data/sft_v2/*
+!data/sft_v2/gap_fill_seed.jsonl
 packs/
 
 # Frontend build + deps

@@ -39,9 +39,7 @@ String _formatPatientBlock({
   required String patientDescription,
   required String homeAddress,
 }) {
-  if (patientName.isEmpty &&
-      patientDescription.isEmpty &&
-      homeAddress.isEmpty) {
+  if (patientName.isEmpty && patientDescription.isEmpty) {
     return '';
   }
   final patientLine = StringBuffer();
@@ -53,12 +51,7 @@ String _formatPatientBlock({
   } else if (patientDescription.isNotEmpty) {
     patientLine.write(patientDescription);
   }
-  final out = StringBuffer('\n\n## Patient\n');
-  out.write(patientLine);
-  if (homeAddress.isNotEmpty) {
-    out.write('\nHome: $homeAddress');
-  }
-  return out.toString();
+  return '\n\n## Patient\n${patientLine.toString()}';
 }
 
 String _titleCaseName(String name) {
