@@ -330,14 +330,20 @@ class _FieldGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        // White-on-dark was a flashbang; pick a deep card tone instead so
+        // the card sits in the canvas rather than glaring out of it.
+        color: isDark ? const Color(0xFF3A3442) : Colors.white,
         borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
-            color: colors.primary.withValues(alpha: 0.08),
+            color: isDark
+                ? Colors.black.withValues(alpha: 0.30)
+                : colors.primary.withValues(alpha: 0.08),
             blurRadius: 22,
             offset: const Offset(0, 8),
           ),

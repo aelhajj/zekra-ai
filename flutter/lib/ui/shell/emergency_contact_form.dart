@@ -106,18 +106,22 @@ class _CaregiverContactFormState extends State<CaregiverContactForm> {
             ],
           ),
         ),
-        Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(22),
-            boxShadow: [
-              BoxShadow(
-                color: colors.primary.withValues(alpha: 0.08),
-                blurRadius: 22,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
+        Builder(builder: (context) {
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          return Container(
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF3A3442) : Colors.white,
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: isDark
+                      ? Colors.black.withValues(alpha: 0.30)
+                      : colors.primary.withValues(alpha: 0.08),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -202,7 +206,8 @@ class _CaregiverContactFormState extends State<CaregiverContactForm> {
               ),
             ],
           ),
-        ),
+          );
+        }),
       ],
     ).animate().fadeIn(duration: 320.ms).slideY(
           begin: 0.06,
