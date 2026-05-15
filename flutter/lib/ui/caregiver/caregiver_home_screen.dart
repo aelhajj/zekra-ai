@@ -31,6 +31,18 @@ class CaregiverHomeScreen extends ConsumerWidget {
       reminders.where((r) => !r.done).toList(),
     ).length;
 
+    // Today's actionable items, sorted by trigger time. Caregivers think in
+    // terms of "what's the next thing" — bare counts answer the wrong
+    // question. We render up to 4 reminders + events inline; the rest stay
+    // one tap away on the Care plan tab.
+    final todayReminders = reminders
+        .where((r) => !r.done && _isToday(r.triggerAt))
+        .toList()
+      ..sort((a, b) => (a.triggerAt ?? '').compareTo(b.triggerAt ?? ''));
+    final todayEvents =
+        events.where((e) => e.eventDate.startsWith(todayPrefix)).toList()
+          ..sort((a, b) => a.eventDate.compareTo(b.eventDate));
+
     return SafeArea(
       top: false,
       child: ListView(
@@ -43,17 +55,15 @@ class CaregiverHomeScreen extends ConsumerWidget {
             eventsToday: eventsToday,
           ),
           const SizedBox(height: 24),
-          Padding(
-            padding: const EdgeInsets.only(left: 4, bottom: 12),
-            child: Text(
-              'Manage',
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: colors.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.6,
-              ),
-            ),
+          _SectionLabel(text: 'Today'),
+          _TodayCard(
+            reminders: todayReminders,
+            events: todayEvents,
+            emptyHint: 'Nothing scheduled for today.',
+            onJumpToCarePlan: () => onJump(1),
           ),
+          const SizedBox(height: 24),
+          _SectionLabel(text: 'At a glance'),
           _StatCard(
             icon: PhosphorIconsDuotone.pill,
             accent: colors.primary,
@@ -69,18 +79,204 @@ class CaregiverHomeScreen extends ConsumerWidget {
             onTap: () => onJump(1),
           ),
           _StatCard(
-            icon: PhosphorIconsDuotone.calendarDots,
-            accent: colors.secondary,
-            title: 'Events today',
-            value: '$eventsToday',
-            onTap: () => onJump(1),
-          ),
-          _StatCard(
             icon: PhosphorIconsDuotone.heart,
             accent: colors.primary,
             title: 'Memories captured',
             value: '${memories.length}',
             onTap: () => onJump(2),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static bool _isToday(String? iso) {
+    if (iso == null || iso.isEmpty) return false;
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    return iso.startsWith(today);
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  final String text;
+  const _SectionLabel({required this.text});
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 12),
+      child: Text(
+        text,
+        style: theme.textTheme.titleSmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.6,
+        ),
+      ),
+    );
+  }
+}
+
+/// Inline list of today's reminders + events. Densified replacement for
+/// bare "Pending reminders: 7" / "Events today: 2" stat cards — caregivers
+/// can scan what's coming up without leaving the dashboard.
+class _TodayCard extends StatelessWidget {
+  final List<ReminderEntity> reminders;
+  final List<EventEntity> events;
+  final String emptyHint;
+  final VoidCallback onJumpToCarePlan;
+
+  static const _maxRows = 5;
+
+  const _TodayCard({
+    required this.reminders,
+    required this.events,
+    required this.emptyHint,
+    required this.onJumpToCarePlan,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    final rows = <Widget>[];
+    var shown = 0;
+    for (final e in events) {
+      if (shown >= _maxRows) break;
+      rows.add(_TodayRow(
+        icon: PhosphorIconsDuotone.calendarDots,
+        accent: colors.secondary,
+        time: _clockFrom(e.eventDate),
+        title: e.title,
+        subtitle: e.location ?? e.description,
+      ));
+      shown++;
+    }
+    for (final r in reminders) {
+      if (shown >= _maxRows) break;
+      rows.add(_TodayRow(
+        icon: PhosphorIconsDuotone.bellRinging,
+        accent: colors.tertiary,
+        time: _clockFrom(r.triggerAt),
+        title: r.title,
+        subtitle: r.content.isEmpty ? null : r.content,
+      ));
+      shown++;
+    }
+    final overflow = (reminders.length + events.length) - shown;
+
+    return Material(
+      color: colors.surface,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onJumpToCarePlan,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (rows.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(
+                    emptyHint,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              else
+                for (final row in rows) row,
+              if (overflow > 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                  child: Text(
+                    '+ $overflow more on Care plan',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _clockFrom(String? iso) {
+    if (iso == null || iso.length < 16) return '';
+    final t = DateTime.tryParse(iso);
+    if (t == null) return '';
+    final hour12 = t.hour == 0 ? 12 : (t.hour > 12 ? t.hour - 12 : t.hour);
+    final m = t.minute.toString().padLeft(2, '0');
+    final ampm = t.hour < 12 ? 'AM' : 'PM';
+    return '$hour12:$m $ampm';
+  }
+}
+
+class _TodayRow extends StatelessWidget {
+  final IconData icon;
+  final Color accent;
+  final String time;
+  final String title;
+  final String? subtitle;
+
+  const _TodayRow({
+    required this.icon,
+    required this.accent,
+    required this.time,
+    required this.title,
+    this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 22, color: accent),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 72,
+            child: Text(
+              time,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty)
+                  Text(
+                    subtitle!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              ],
+            ),
           ),
         ],
       ),

@@ -29,7 +29,6 @@ class _PeopleHubScreenState extends State<PeopleHubScreen>
   void initState() {
     super.initState();
     _controller = TabController(length: 2, vsync: this);
-    _controller.addListener(() => setState(() {}));
   }
 
   @override
@@ -57,28 +56,12 @@ class _PeopleHubScreenState extends State<PeopleHubScreen>
           ),
         ),
         Expanded(
-          // Cross-fade between the two inner views. AnimatedSwitcher with a
-          // FadeTransition reads as smoother than TabBarView's default slide
-          // — the slide drags the kinship card grid awkwardly across the
-          // family-tree canvas mid-transition.
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 320),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, animation) {
-              final fade = FadeTransition(opacity: animation, child: child);
-              final slide = Tween<Offset>(
-                begin: const Offset(0, 0.02),
-                end: Offset.zero,
-              ).animate(animation);
-              return SlideTransition(position: slide, child: fade);
-            },
-            child: _controller.index == 0
-                ? const PeopleCardsScreen(key: ValueKey('cards'))
-                : const PeopleGraphScreen(
-                    key: ValueKey('graph'),
-                    embedded: true,
-                  ),
+          child: TabBarView(
+            controller: _controller,
+            children: const [
+              PeopleCardsScreen(),
+              PeopleGraphScreen(embedded: true),
+            ],
           ),
         ),
       ],

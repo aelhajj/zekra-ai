@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../main.dart';
 import '../../vision/face_search.dart';
 import '../../vision/relations.dart';
+import '../shared/patient_copy.dart';
 import '../shared/theme.dart';
 
 class IdentifyTab extends StatefulWidget {
@@ -271,7 +272,7 @@ class _PersonResultCard extends StatelessWidget {
             // Memories section
             if (context.memories.isNotEmpty) ...[
               gapLarge,
-              Text('Shared memories', style: theme.textTheme.titleMedium),
+              Text(patientMemoriesWithLabel, style: theme.textTheme.titleMedium),
               gapSmall,
               for (final memory in context.memories) ...[
                 _MemoryTile(memory: memory),
@@ -304,7 +305,7 @@ class _MemoryTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Semantics(
-        label: 'Memory: ${memory.title}. ${memory.description}',
+        label: '$patientMemorySemanticPrefix: ${memory.title}. ${memory.description}',
         child: Container(
           decoration: BoxDecoration(
             color: colors.surfaceContainerHighest,

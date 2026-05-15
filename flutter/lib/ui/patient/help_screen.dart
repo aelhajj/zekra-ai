@@ -63,10 +63,24 @@ class HelpScreen extends ConsumerWidget {
     );
   }
 
+  // Whitelist of relationship words safe to render as "your $rel" under
+  // duress. Anything outside this set (typos, free-form notes, blank) falls
+  // back to "your person" so the help screen never reads as "your friend2".
+  static const _safeRelations = <String>{
+    'daughter', 'son', 'wife', 'husband', 'spouse', 'partner',
+    'mother', 'father', 'mom', 'dad', 'parent',
+    'sister', 'brother', 'sibling',
+    'granddaughter', 'grandson', 'grandchild',
+    'niece', 'nephew', 'cousin', 'aunt', 'uncle',
+    'friend', 'neighbour', 'neighbor', 'caregiver', 'carer', 'nurse',
+  };
+
   static String _caregiverLine(PatientProfileEntity p) {
-    final rel = p.emergencyContactRelationship.trim();
-    if (rel.isEmpty) return p.caregiverName;
-    return '${p.caregiverName} · your $rel';
+    final name = p.caregiverName.trim();
+    if (name.isEmpty) return 'Your person';
+    final rel = p.emergencyContactRelationship.trim().toLowerCase();
+    final safeRel = _safeRelations.contains(rel) ? rel : 'person';
+    return '$name · your $safeRel';
   }
 }
 

@@ -6,6 +6,7 @@ import '../../agent/tool_attachments.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart';
 import '../../models/entities.dart';
+import '../shared/patient_copy.dart';
 import '../shared/theme.dart';
 import 'memory_detail_screen.dart';
 
@@ -86,7 +87,7 @@ class PersonDetailScreen extends StatelessWidget {
             ],
             if (memories.isNotEmpty) ...[
               gapLarge,
-              _SectionHeader(label: 'Memories', count: memories.length),
+              _SectionHeader(label: patientMemoryPlural, count: memories.length),
               gapSmall,
               for (final memory in memories)
                 _MemoryListTile(memory: memory, store: store),

@@ -1926,11 +1926,16 @@ class _PersonCard extends StatelessWidget {
     );
   }
 
+  // Centred AlertDialog over modal bottom sheet — reach is better on tall
+  // phones and the actions stay above the system 3-button nav. Matches every
+  // other caregiver-side action dialog (memories, reminders, meds, events).
   void _showActions(BuildContext context) {
-    showModalBottomSheet(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
+      builder: (ctx) => AlertDialog(
+        title: Text(person.name),
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
@@ -1940,15 +1945,19 @@ class _PersonCard extends StatelessWidget {
                 Navigator.pop(ctx);
                 final result = await Navigator.of(context).push<bool>(
                   MaterialPageRoute(
-                    builder: (_) => PersonFormPage(store: store, existing: person),
+                    builder: (_) =>
+                        PersonFormPage(store: store, existing: person),
                   ),
                 );
                 if (result == true) onChanged();
               },
             ),
             ListTile(
-              leading: Icon(Icons.delete, size: 28, color: Theme.of(context).colorScheme.error),
-              title: Text('Delete', style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              leading: Icon(Icons.delete,
+                  size: 28, color: Theme.of(context).colorScheme.error),
+              title: Text('Delete',
+                  style: TextStyle(
+                      color: Theme.of(context).colorScheme.error)),
               onTap: () {
                 Navigator.pop(ctx);
                 _confirmDelete(context);

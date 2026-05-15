@@ -7,6 +7,7 @@ import '../../auth/app_mode.dart';
 import '../../data/demo_seed.dart';
 import '../../data/zekra_store.dart';
 import '../../main.dart' show faceEmbedder;
+import '../shared/gradient_avatar.dart';
 import 'emergency_contact_form.dart';
 import 'patient_profile_form.dart';
 
@@ -178,7 +179,10 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
                   ),
                   _PinStep(
                     title: 'Confirm your PIN',
-                    subtitle: 'Type the same 4 digits again.',
+                    subtitle: 'Type the same 4 digits again.\n\n'
+                        'After setup, press and hold the greeting on the '
+                        'patient home for 2 seconds to switch back to '
+                        'caregiver mode.',
                     error: _pinError,
                     onPin: (pin) {
                       setState(() {
@@ -453,9 +457,9 @@ class _ValueRow extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              height: 1.4,
-              fontWeight: FontWeight.w500,
+            style: theme.textTheme.titleMedium?.copyWith(
+              height: 1.35,
+              fontWeight: FontWeight.w600,
               color: colors.onSurface,
             ),
           ),
@@ -755,6 +759,35 @@ class _SampleFamilyStepState extends ConsumerState<_SampleFamilyStep> {
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 16),
+                    // Tangible preview of the demo family — counts don't
+                    // convey "your parent will see these faces"; deterministic
+                    // gradient avatars do. Names match seedDemoFamily.
+                    SizedBox(
+                      height: 48,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          for (final (i, name) in const [
+                            'Helen', 'Edward', 'Robert', 'Catherine',
+                            'James', 'Margaret', 'William', 'David',
+                          ].indexed)
+                            Positioned(
+                              left: i * 28.0,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: colors.surfaceContainerHigh,
+                                    width: 2,
+                                  ),
+                                ),
+                                child: GradientAvatar(seed: name, size: 44),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Text(

@@ -61,6 +61,10 @@ class PatientShell extends ConsumerWidget {
               children: [
                 _PatientHeader(profile: profile),
                 gapMedium,
+                // Single talk entry — taps OR a held-mic both end in the same
+                // ChatTab. No separate "Chat" tile: it was a duplicate path to
+                // the same agent, and an extra tile dilutes the single-task
+                // focus principle (AbilityNet, PMC concept analysis).
                 _TalkTile(
                   onTranscript: (text) =>
                       _openChat(context, initialMessage: text),
@@ -70,40 +74,29 @@ class PatientShell extends ConsumerWidget {
                       duration: 350.ms,
                       curve: Curves.easeOutCubic,
                     ),
-                _ActionTile(
-                  icon: PhosphorIconsDuotone.camera,
-                  label: "Who's with me?",
-                  description: hasFamily
-                      ? 'Snap a photo and I’ll tell you'
-                      : 'Ask your caregiver to add family first',
-                  tint: const Color(0xFFB8CFEA), // soft sky blue
-                  enabled: hasFamily,
-                  // Route through chat so the model dispatches the
-                  // `whos_with_me` tool itself and replies in the
-                  // conversation — same path as the chat tab's camera
-                  // button. Drops the side-screen IdentifyTab UX in favour
-                  // of one organic flow.
-                  onTap: () => _openChat(context, initialMessage: "Who's with me?"),
-                ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
-                      begin: 0.08,
-                      end: 0,
-                      delay: 100.ms,
-                      duration: 350.ms,
-                      curve: Curves.easeOutCubic,
-                    ),
-                _ActionTile(
-                  icon: PhosphorIconsDuotone.chatCircleDots,
-                  label: 'Chat',
-                  description: 'Ask Zekra anything',
-                  tint: const Color(0xFFD0BFF0), // soft lavender
-                  onTap: () => _openChat(context),
-                ).animate().fadeIn(delay: 180.ms, duration: 350.ms).slideY(
-                      begin: 0.08,
-                      end: 0,
-                      delay: 180.ms,
-                      duration: 350.ms,
-                      curve: Curves.easeOutCubic,
-                    ),
+                // Hide the tile entirely when the caregiver hasn't added
+                // anyone yet — a disabled tile is still a visual element on a
+                // screen meant to minimise cognitive load.
+                if (hasFamily)
+                  _ActionTile(
+                    icon: PhosphorIconsDuotone.camera,
+                    label: "Who's with me?",
+                    description: 'Snap a photo and I’ll tell you',
+                    tint: const Color(0xFFB8CFEA), // soft sky blue
+                    // Route through chat so the model dispatches the
+                    // `whos_with_me` tool itself and replies in the
+                    // conversation — same path as the chat tab's camera
+                    // button. Drops the side-screen IdentifyTab UX in favour
+                    // of one organic flow.
+                    onTap: () =>
+                        _openChat(context, initialMessage: "Who's with me?"),
+                  ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
+                        begin: 0.08,
+                        end: 0,
+                        delay: 100.ms,
+                        duration: 350.ms,
+                        curve: Curves.easeOutCubic,
+                      ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                   child: OutlinedButton.icon(
@@ -131,7 +124,7 @@ class PatientShell extends ConsumerWidget {
                           color: Color(0xFFC7B2D8), width: 1.5),
                     ),
                   ),
-                ).animate().fadeIn(delay: 260.ms, duration: 350.ms),
+                ).animate().fadeIn(delay: 180.ms, duration: 350.ms),
                 const SizedBox(height: 8),
                 const Expanded(child: _TodaySection()),
               ],
@@ -233,7 +226,6 @@ class _ActionTile extends StatelessWidget {
   final String description;
   final VoidCallback onTap;
   final Color tint;
-  final bool enabled;
 
   const _ActionTile({
     required this.icon,
@@ -241,29 +233,24 @@ class _ActionTile extends StatelessWidget {
     required this.description,
     required this.onTap,
     required this.tint,
-    this.enabled = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final iconBg = enabled ? tint : colors.surfaceContainerHighest;
-    final iconFg = !enabled
-        ? colors.onSurfaceVariant
-        : ThemeData.estimateBrightnessForColor(tint) == Brightness.dark
+    final iconFg =
+        ThemeData.estimateBrightnessForColor(tint) == Brightness.dark
             ? Colors.white
             : colors.onSurface;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
       child: Material(
-        color: enabled
-            ? colors.surfaceContainerHigh
-            : colors.surfaceContainerLow,
+        color: colors.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(18),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: enabled ? onTap : null,
+          onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Row(
@@ -272,7 +259,7 @@ class _ActionTile extends StatelessWidget {
                   width: 52,
                   height: 52,
                   decoration: BoxDecoration(
-                    color: iconBg,
+                    color: tint,
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Icon(icon, size: 28, color: iconFg),
@@ -282,10 +269,7 @@ class _ActionTile extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(label,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            color: enabled ? null : colors.onSurfaceVariant,
-                          )),
+                      Text(label, style: theme.textTheme.titleLarge),
                       const SizedBox(height: 2),
                       Text(description,
                           style: theme.textTheme.bodyMedium?.copyWith(
