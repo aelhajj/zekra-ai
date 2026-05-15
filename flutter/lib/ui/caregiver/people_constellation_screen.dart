@@ -476,52 +476,68 @@ class _StarAvatar extends StatelessWidget {
                 // Two-line pill: name on top, kinship label underneath so the
                 // caregiver can read "Robert · husband" / "Catherine ·
                 // daughter" without having to mentally walk the graph.
-                // Light-theme pill — cream background with a soft shadow so
-                // the names lift off the cream wash without going dark.
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(10),
-                    boxShadow: [
-                      BoxShadow(
-                        color: theme.colorScheme.primary
-                            .withValues(alpha: 0.10),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        star.person.name.split(' ').first,
-                        style: TextStyle(
-                          color: theme.colorScheme.onSurface,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          height: 1.1,
+                // Brightness-aware: cream wash washes out a white pill in
+                // light mode, dark canvas needs a non-glaring tone in dark.
+                Builder(builder: (context) {
+                  final isDark = theme.brightness == Brightness.dark;
+                  final pillFill = isDark
+                      ? const Color(0xFF3A3442) // dark Surface0
+                      : Colors.white;
+                  final pillBorder = isDark
+                      ? Colors.white.withValues(alpha: 0.06)
+                      : const Color(0xFF8A6FA5).withValues(alpha: 0.18);
+                  final nameColor = isDark
+                      ? const Color(0xFFEDE5F0)
+                      : const Color(0xFF2E1B3F);
+                  final relColor = isDark
+                      ? const Color(0xFFC0AECE)
+                      : const Color(0xFF6B4E8C);
+                  return Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: pillFill,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: pillBorder, width: 1),
+                      boxShadow: [
+                        BoxShadow(
+                          color: theme.colorScheme.primary
+                              .withValues(alpha: isDark ? 0.0 : 0.10),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
                         ),
-                      ),
-                      if (star.ring != 0 &&
-                          star.relationLabel.isNotEmpty &&
-                          star.relationLabel != 'family' &&
-                          star.relationLabel != 'unknown')
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         Text(
-                          star.relationLabel,
+                          star.person.name.split(' ').first,
                           style: TextStyle(
-                            color: theme.colorScheme.onSurfaceVariant,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w500,
-                            fontStyle: FontStyle.italic,
-                            height: 1.15,
+                            color: nameColor,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            height: 1.1,
                           ),
                         ),
-                    ],
-                  ),
-                ),
+                        if (star.ring != 0 &&
+                            star.relationLabel.isNotEmpty &&
+                            star.relationLabel != 'family' &&
+                            star.relationLabel != 'unknown')
+                          Text(
+                            star.relationLabel,
+                            style: TextStyle(
+                              color: relColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w500,
+                              fontStyle: FontStyle.italic,
+                              height: 1.15,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                }),
               ],
             ),
           ),
