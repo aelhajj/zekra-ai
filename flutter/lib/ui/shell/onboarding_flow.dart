@@ -4,18 +4,28 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../auth/app_mode.dart';
+import '../../data/demo_seed.dart';
+import '../../data/zekra_store.dart';
+import '../../main.dart' show faceEmbedder;
 import 'emergency_contact_form.dart';
 import 'patient_profile_form.dart';
 
-// First-launch flow. Five steps:
+// First-launch flow. Six steps:
 //   1. Welcome
 //   2. Patient profile (name + preferred name + DOB + description + address)
 //   3. Emergency contact (name + phone + relationship)
-//   4. Set caregiver PIN
-//   5. Confirm caregiver PIN
+//   4. Try sample family (optional — load demo people / memories / events)
+//   5. Set caregiver PIN
+//   6. Confirm caregiver PIN
 //
 // On finish, calls AppModeController.completeOnboarding(profile, pin) which
 // writes both entities and transitions the shell to patient mode.
+//
+// Step 4 needs the SELF [PersonEntity] to exist (seedDemoFamily refuses
+// otherwise), so when the user lands on it we save the in-progress profile
+// early via `patientProfileProvider.save`. `completeOnboarding` at the end
+// re-saves the same entity, which is idempotent in
+// PatientProfileRepository.save (matches obxId).
 
 class OnboardingFlow extends ConsumerStatefulWidget {
   const OnboardingFlow({super.key});
@@ -32,7 +42,8 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
   String _confirmPin = '';
   String? _pinError;
 
-  static const _stepCount = 5;
+  static const _stepCount = 6;
+  static const _sampleFamilyStepIndex = 3;
 
   void _next() {
     if (_step >= _stepCount - 1) return;
@@ -42,6 +53,13 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
       duration: const Duration(milliseconds: 250),
       curve: Curves.easeOut,
     );
+    // Entering the sample-family step requires SELF to exist for
+    // seedDemoFamily — save the in-progress profile now. Re-saving at
+    // completeOnboarding is harmless (PatientProfileRepository matches the
+    // obxId and updates in place).
+    if (_step == _sampleFamilyStepIndex) {
+      ref.read(patientProfileProvider.notifier).save(_draft.toEntity());
+    }
   }
 
   void _back() {
@@ -143,6 +161,7 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
                     onChanged: () => setState(() {}),
                     onNext: _next,
                   ),
+                  _SampleFamilyStep(onContinue: _next),
                   _PinStep(
                     title: 'Choose a caregiver PIN',
                     subtitle:
@@ -629,7 +648,222 @@ class _EmergencyStep extends StatelessWidget {
   }
 }
 
-// ─── Steps 4 & 5: PIN entry ──────────────────────────────────────────────────
+// ─── Step 4: Try sample family (optional) ────────────────────────────────────
+
+class _SampleFamilyStep extends ConsumerStatefulWidget {
+  final VoidCallback onContinue;
+  const _SampleFamilyStep({required this.onContinue});
+
+  @override
+  ConsumerState<_SampleFamilyStep> createState() => _SampleFamilyStepState();
+}
+
+class _SampleFamilyStepState extends ConsumerState<_SampleFamilyStep> {
+  bool _loading = false;
+  String _progress = '';
+  bool _loaded = false;
+  DemoSeedSummary? _summary;
+  String? _error;
+
+  Future<void> _loadSample() async {
+    if (_loading || _loaded) return;
+    setState(() {
+      _loading = true;
+      _progress = 'Starting…';
+      _error = null;
+    });
+    final store = ref.read(zekraStoreProvider);
+    try {
+      final summary = await seedDemoFamily(
+        store,
+        embedder: faceEmbedder,
+        onProgress: (stage) {
+          if (!mounted) return;
+          setState(() => _progress = stage);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loaded = true;
+        _summary = summary;
+      });
+    } on DemoSeedRefused catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.reason;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load sample family: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return Column(
+      children: [
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+            children: [
+              Text(
+                'Try with sample family?',
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Optional. Quickly explore the patient experience with a '
+                'small example family — people, memories, events, reminders, '
+                'and a medication schedule. You can skip this and add real '
+                'family later in caregiver mode.',
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 28),
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(PhosphorIconsDuotone.usersThree,
+                            color: colors.primary, size: 28),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'A Canadian family across three generations',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '9 people · 3 memories · 2 events today · '
+                      '1 medication · 2 reminders',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_loading) ...[
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _progress,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (_loaded && _summary != null) ...[
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Icon(Icons.check_circle,
+                        color: colors.primary, size: 24),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Sample family loaded — ${_summary!.people} people, '
+                        '${_summary!.memories} memories, '
+                        '${_summary!.events} events, '
+                        '${_summary!.faces} face'
+                        '${_summary!.faces == 1 ? '' : 's'} embedded.',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 24),
+                Text(
+                  _error!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.error,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+          child: Column(
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed:
+                      (_loading || _loaded) ? null : _loadSample,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(60),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    textStyle: theme.textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  child: Text(_loaded
+                      ? 'Sample family loaded'
+                      : 'Load sample family'),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  onPressed: _loading ? null : widget.onContinue,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    textStyle: theme.textTheme.titleMedium,
+                  ),
+                  child: Text(_loaded ? 'Continue' : 'Skip'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ─── Steps 5 & 6: PIN entry ──────────────────────────────────────────────────
 //
 // We use a numeric keyboard with a TextField, not the PinPad widget, because
 // the PinPad's auto-submit-on-4th-digit doesn't compose with onboarding's

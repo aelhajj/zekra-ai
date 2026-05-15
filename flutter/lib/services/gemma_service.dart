@@ -76,14 +76,18 @@ class GemmaService implements LlmService {
       temperature: 0.2,
       topK: 40,
       systemInstruction: systemInstruction,
-      // ModelType.gemma4 routes through the native SDK path (tools as JSON
-      // rendered via minja). ModelType.gemmaIt Dart-side-prepends tools to
-      // the first user message, double-wrapping on Gemma 4 and dropping the
-      // persona / silencing tool calls.
+      // tools INTENTIONALLY EMPTY for on-device. Verified 2026-05-15: passing
+      // OpenAI-format JSON schemas via flutter_gemma 0.15 + ModelType.gemma4
+      // renders them through minja into Gemma 4's native function-calling
+      // template, which conflicts with the model's SFT-trained `<|tool_call>`
+      // wire format. Tool firing breaks. The wire format example in the
+      // system prompt + the SFT weights carry routing; chat_flow.dart's
+      // parser handles emission. HF backend keeps the JSON schemas
+      // (featherless needs OpenAI format) — that's a separate path.
       modelType: ModelType.gemma4,
       isThinking: false,
-      tools: tools,
-      supportsFunctionCalls: tools.isNotEmpty,
+      tools: const [],
+      supportsFunctionCalls: false,
       toolChoice: ToolChoice.auto,
       // Default 2000 wastes context for our 30-100-token replies; 1024 frees
       // ~1000 tokens for history before internal trim fires.
