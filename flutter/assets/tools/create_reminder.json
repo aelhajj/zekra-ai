@@ -1,0 +1,26 @@
+{
+  "name": "create_reminder",
+  "description": "Schedule a time-triggered reminder. STEP=duplicate_check|created.",
+  "description_verbose": "Schedule a reminder that fires at a specific time. Use when patient asks to be reminded of a task at a trigger time (e.g. 'remind me to water the plant at 5pm'). For facts without a trigger time, use make_note. Runs a duplicate check first; returns STEP=duplicate_check|created.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "description": "Short label.",
+        "description_verbose": "Short label for the reminder, e.g. 'water the plant'."
+      },
+      "trigger_at": {
+        "type": "string",
+        "description": "Trigger time, natural language verbatim. Don't convert to ISO 8601.",
+        "description_verbose": "When the reminder should fire, in the patient's natural language — e.g. '5pm', 'tomorrow morning', 'in 2 hours'. Pass the words through verbatim; the dispatcher parses them. Do not convert to ISO 8601."
+      },
+      "confirm": {
+        "type": "boolean",
+        "description": "Set true to force-create after a STEP=duplicate_check.",
+        "description_verbose": "Set true to skip the duplicate check and force-create. Use only after the tool returned STEP=duplicate_check on a previous call this turn AND you judge the new reminder is genuinely different."
+      }
+    },
+    "required": ["title", "trigger_at"]
+  }
+}

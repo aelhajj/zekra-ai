@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:graphview/GraphView.dart';
 import 'package:uuid/uuid.dart';
@@ -8,6 +11,8 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../models/relation_types.dart';
 import '../../vision/relations.dart';
+import '../shared/gradient_avatar.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 /// Caregiver-shell People tab. Loads `PersonEntity` + `RelationshipEntity`
 /// from `ZekraStore` into a `RelationGraphSnapshot`, collapses spouse pairs
@@ -18,7 +23,11 @@ import '../../vision/relations.dart';
 /// See docs/decisions.md § 2026-04-27 for the rendering algorithm and the
 /// MVP happy-path scope (no remarriage, no half/step distinctions).
 class PeopleGraphScreen extends ConsumerStatefulWidget {
-  const PeopleGraphScreen({super.key});
+  /// When true, drops the [Scaffold] + [AppBar] chrome so the screen can be
+  /// embedded inside a [TabBarView] (the parent shell owns the AppBar).
+  final bool embedded;
+
+  const PeopleGraphScreen({super.key, this.embedded = false});
 
   @override
   ConsumerState<PeopleGraphScreen> createState() => _PeopleGraphScreenState();
@@ -42,30 +51,31 @@ class _PeopleGraphScreenState extends ConsumerState<PeopleGraphScreen> {
   @override
   Widget build(BuildContext context) {
     final asyncSnapshot = ref.watch(relationGraphSnapshotProvider);
-
+    final body = SafeArea(
+      top: false,
+      child: asyncSnapshot.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(child: Text('Failed to load People: $e')),
+        data: (snapshot) => snapshot.selfUid == null
+            ? const _NoSelfState()
+            : _GraphBody(
+                snapshot: snapshot,
+                config: _config,
+                onTapPerson: _showPersonSheet,
+              ),
+      ),
+    );
+    if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(title: const Text('People')),
-      body: SafeArea(
-        top: false,
-        child: asyncSnapshot.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (e, _) => Center(child: Text('Failed to load People: $e')),
-          data: (snapshot) => snapshot.selfUid == null
-              ? const _NoSelfState()
-              : _GraphBody(
-                  snapshot: snapshot,
-                  config: _config,
-                  onTapPerson: _showPersonSheet,
-                ),
-        ),
-      ),
+      body: body,
     );
   }
 
   Future<void> _showPersonSheet(PersonEntity person) async {
     await showDialog<void>(
       context: context,
-      builder: (_) => _PersonSheet(person: person),
+      builder: (_) => PersonSheet(person: person),
     );
     // No setState needed: relationGraphSnapshotProvider is reactive and any
     // writes inside the dialog flow trigger a rebuild automatically.
@@ -362,57 +372,118 @@ class _PersonCard extends StatelessWidget {
     required this.onTap,
   });
 
+  String? _bestThumbnail() {
+    if (person.faceDetections.isEmpty) return null;
+    final sorted = person.faceDetections.toList()
+      ..sort((a, b) => b.detectionScore.compareTo(a.detectionScore));
+    final path = sorted.first.thumbnailPath;
+    return path.isEmpty ? null : path;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isSelf = person.isSelf;
     final relation = describeRelationToSelf(person.uid, snapshot);
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 104,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelf
-              ? theme.colorScheme.primaryContainer
-              : theme.colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelf
-                ? theme.colorScheme.primary
-                : theme.colorScheme.outlineVariant,
-            width: isSelf ? 2 : 1,
+    final thumb = _bestThumbnail();
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic,
+          width: 120,
+          padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
+          decoration: BoxDecoration(
+            gradient: isSelf
+                ? LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      theme.colorScheme.primaryContainer,
+                      Color.lerp(theme.colorScheme.primaryContainer,
+                          theme.colorScheme.tertiaryContainer, 0.55)!,
+                    ],
+                  )
+                : null,
+            color: isSelf ? null : theme.colorScheme.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: isSelf
+                  ? theme.colorScheme.primary.withValues(alpha: 0.6)
+                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+              width: isSelf ? 1.5 : 1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: theme.colorScheme.shadow.withValues(alpha: 0.05),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  border: Border.all(
+                    color: isSelf
+                        ? theme.colorScheme.primary.withValues(alpha: 0.4)
+                        : Colors.transparent,
+                    width: 2,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: thumb != null && File(thumb).existsSync()
+                    ? Image.file(File(thumb), fit: BoxFit.cover)
+                    : Center(
+                        child: Text(
+                          _initials(person.name),
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                person.name,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                isSelf ? 'patient' : relation,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontStyle: FontStyle.italic,
+                ),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
           ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircleAvatar(
-              radius: 18,
-              backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              child: Text(_initials(person.name), style: theme.textTheme.bodyMedium),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              person.name,
-              style: theme.textTheme.bodySmall,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            Text(
-              isSelf ? 'You' : relation,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
       ),
-    );
+    ).animate().fadeIn(duration: 280.ms).scale(
+          begin: const Offset(0.92, 0.92),
+          end: const Offset(1, 1),
+          duration: 280.ms,
+          curve: Curves.easeOutCubic,
+        );
   }
 }
 
@@ -519,32 +590,23 @@ class _SocialCluster extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
-        border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Social', style: theme.textTheme.titleSmall),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 110,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: people.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 12),
-              itemBuilder: (_, i) => _PersonCard(
-                person: people[i],
-                snapshot: snapshot,
-                onTap: () => onTapPerson(people[i]),
-              ),
-            ),
+    // No header, no divider — the social row reads as an extension of the
+    // family tree canvas, so the tree + the non-kin people feel like one
+    // unified people view rather than "graph" + "social table".
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      child: SizedBox(
+        height: 160,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: people.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 12),
+          itemBuilder: (_, i) => _PersonCard(
+            person: people[i],
+            snapshot: snapshot,
+            onTap: () => onTapPerson(people[i]),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -558,15 +620,15 @@ String _initials(String name) {
 
 // ─── PersonSheet (tap-to-edit) ───────────────────────────────────────────────
 
-class _PersonSheet extends ConsumerWidget {
+class PersonSheet extends ConsumerWidget {
   final PersonEntity person;
 
-  const _PersonSheet({required this.person});
+  const PersonSheet({super.key, required this.person});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Watch the reactive snapshot so the dialog reflects writes made via
-    // _AddRelativeSheet (which pops back to here) without manual setState.
+    // AddRelativeSheet (which pops back to here) without manual setState.
     // Falls back to a one-shot read while the stream's first frame settles.
     final snapshot = ref.watch(relationGraphSnapshotProvider).maybeWhen(
           data: (s) => s,
@@ -575,61 +637,134 @@ class _PersonSheet extends ConsumerWidget {
     final relation = describeRelationToSelf(person.uid, snapshot);
     final atomicEdges = _atomicEdgeLabels(person, snapshot);
 
-    return AlertDialog(
-      title: Text(person.name),
-      content: SizedBox(
-        width: 320,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              person.isSelf ? 'You (the patient)' : relation,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.primary,
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final relationLabel =
+        person.isSelf ? 'You · the patient' : relation;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 12, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // ─── Header: avatar + name + relation pill + close X ───
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  GradientAvatar(seed: person.name, size: 56),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          person.name.isEmpty ? '(unnamed)' : person.name,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (relationLabel.isNotEmpty &&
+                            relationLabel != 'unknown')
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: _RelationPill(label: relationLabel),
+                          ),
+                      ],
+                    ),
                   ),
-            ),
-            if (atomicEdges.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Text(
-                'Relationships',
-                style: Theme.of(context).textTheme.titleSmall,
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(PhosphorIconsRegular.x, size: 22),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
-              ...atomicEdges.map(
-                (label) => Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text('• $label'),
+
+              // ─── Relationships ───
+              if (atomicEdges.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Text(
+                    'Connections',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
                 ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: atomicEdges
+                      .map((label) => _ConnectionChip(label: label))
+                      .toList(),
+                ),
+              ],
+
+              const SizedBox(height: 22),
+
+              // ─── Action bar: destructive on left, primary on right ───
+              Row(
+                children: [
+                  if (!person.isSelf)
+                    IconButton(
+                      tooltip: 'Remove',
+                      icon: Icon(
+                        PhosphorIconsRegular.trash,
+                        size: 22,
+                        color: colors.error,
+                      ),
+                      onPressed: () => _confirmDelete(context, ref),
+                    ),
+                  const Spacer(),
+                  if (!person.isSelf)
+                    TextButton(
+                      onPressed: () async {
+                        Navigator.pop(context);
+                        await showDialog<void>(
+                          context: context,
+                          builder: (_) =>
+                              EditSelfRelationshipDialog(person: person),
+                        );
+                      },
+                      child: const Text('Edit relation'),
+                    ),
+                  const SizedBox(width: 4),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(context);
+                      await showDialog<void>(
+                        context: context,
+                        builder: (_) => AddRelativeSheet(anchor: person),
+                      );
+                    },
+                    icon: const Icon(PhosphorIconsBold.plus, size: 18),
+                    label: const Text('Add relative'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 12),
+                      minimumSize: const Size(0, 44),
+                      textStyle: const TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
               ),
             ],
-          ],
+          ),
         ),
       ),
-      actions: [
-        if (!person.isSelf)
-          TextButton(
-            onPressed: () => _confirmDelete(context, ref),
-            child: Text(
-              'Delete',
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-        FilledButton(
-          onPressed: () async {
-            Navigator.pop(context);
-            await showDialog<void>(
-              context: context,
-              builder: (_) => _AddRelativeSheet(anchor: person),
-            );
-          },
-          child: const Text('Add relative'),
-        ),
-      ],
     );
   }
 
@@ -692,6 +827,201 @@ class _PersonSheet extends ConsumerWidget {
   }
 }
 
+class _RelationPill extends StatelessWidget {
+  final String label;
+  const _RelationPill({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: colors.primary,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectionChip extends StatelessWidget {
+  final String label;
+  const _ConnectionChip({required this.label});
+
+  IconData get _icon {
+    final lower = label.toLowerCase();
+    if (lower.startsWith('parent of') || lower.startsWith('child of')) {
+      return PhosphorIconsDuotone.tree;
+    }
+    if (lower.startsWith('spouse')) return PhosphorIconsDuotone.heart;
+    if (lower.startsWith('sibling')) return PhosphorIconsDuotone.usersThree;
+    if (lower.startsWith('doctor')) return PhosphorIconsDuotone.stethoscope;
+    if (lower.startsWith('caregiver')) return PhosphorIconsDuotone.handHeart;
+    if (lower.startsWith('friend')) return PhosphorIconsDuotone.smiley;
+    return PhosphorIconsDuotone.linkSimple;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_icon, size: 16, color: colors.primary),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w500,
+              color: colors.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─── EditSelfRelationshipDialog ──────────────────────────────────────────────
+//
+// Set or replace the relationship between SELF and an existing person. Used
+// to fix up rows that landed without a kinship edge (e.g. older clusters
+// labeled before the ingest pipeline started writing relationships, or
+// people added before the gender field existed). Replaces — doesn't stack —
+// any prior SELF↔person edge so picking "Sister" after "Sibling" doesn't
+// leave both rows behind.
+
+class EditSelfRelationshipDialog extends ConsumerStatefulWidget {
+  final PersonEntity person;
+  const EditSelfRelationshipDialog({super.key, required this.person});
+
+  @override
+  ConsumerState<EditSelfRelationshipDialog> createState() =>
+      _EditSelfRelationshipDialogState();
+}
+
+class _EditSelfRelationshipDialogState
+    extends ConsumerState<EditSelfRelationshipDialog> {
+  String? _role;
+  String? _gender;
+
+  @override
+  void initState() {
+    super.initState();
+    _gender = widget.person.gender;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: Text('Relation to ${widget.person.name}'),
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'How is ${widget.person.name} related to the patient?',
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final role in RelationRole.all)
+                  ChoiceChip(
+                    label: Text(RelationRole.label(role)),
+                    selected: _role == role,
+                    onSelected: (selected) {
+                      setState(() => _role = selected ? role : null);
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Gender (optional)',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final entry in const [
+                  ('female', 'Female'),
+                  ('male', 'Male'),
+                ])
+                  ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: _gender == entry.$1,
+                    onSelected: (selected) {
+                      setState(() => _gender = selected ? entry.$1 : null);
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _role == null ? null : _save,
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+
+  void _save() {
+    final store = ref.read(zekraStoreProvider);
+    final self = store.selfPerson();
+    if (self == null || _role == null) return;
+
+    if (widget.person.gender != _gender) {
+      widget.person.gender = _gender;
+      store.putPerson(widget.person);
+    }
+
+    store.clearRelationshipsBetween(self.uid, widget.person.uid);
+    final (fromUid, toUid, type) = RelationRole.canonicalize(
+      selfUid: self.uid,
+      relativeUid: widget.person.uid,
+      role: _role!,
+    );
+    store.writeRelationship(fromUid, toUid, type);
+
+    if (mounted) Navigator.pop(context);
+  }
+}
+
 // ─── AddRelativeSheet ────────────────────────────────────────────────────────
 //
 // Step 1: pick a relation type (4 kin + 4 non-kin buttons).
@@ -701,12 +1031,12 @@ class _PersonSheet extends ConsumerWidget {
 // `parent(anchor, newPerson)` — UI label only; store call uses canonical
 // types.
 
-class _AddRelativeSheet extends ConsumerStatefulWidget {
+class AddRelativeSheet extends ConsumerStatefulWidget {
   final PersonEntity anchor;
-  const _AddRelativeSheet({required this.anchor});
+  const AddRelativeSheet({required this.anchor});
 
   @override
-  ConsumerState<_AddRelativeSheet> createState() => _AddRelativeSheetState();
+  ConsumerState<AddRelativeSheet> createState() => AddRelativeSheetState();
 }
 
 /// UI labels are role-from-anchor's-perspective; the canonical write direction
@@ -737,7 +1067,7 @@ extension on _RelativeRole {
       };
 }
 
-class _AddRelativeSheetState extends ConsumerState<_AddRelativeSheet> {
+class AddRelativeSheetState extends ConsumerState<AddRelativeSheet> {
   _RelativeRole? _role;
   final _searchController = TextEditingController();
   final _newNameController = TextEditingController();
@@ -776,7 +1106,11 @@ class _AddRelativeSheetState extends ConsumerState<_AddRelativeSheet> {
     );
   }
 
-  Future<void> _submit({PersonEntity? existing, String? newName}) async {
+  Future<void> _submit({
+    PersonEntity? existing,
+    String? newName,
+    String? gender,
+  }) async {
     final store = ref.read(zekraStoreProvider);
     PersonEntity relative;
     if (existing != null) {
@@ -788,6 +1122,7 @@ class _AddRelativeSheetState extends ConsumerState<_AddRelativeSheet> {
       relative = PersonEntity(
         uid: 'p_${uuid.v4().substring(0, 12)}',
         name: name,
+        gender: gender,
       );
       store.putPerson(relative);
     }
@@ -855,7 +1190,11 @@ class _PickPersonDialog extends ConsumerStatefulWidget {
   final TextEditingController searchController;
   final TextEditingController newNameController;
   final VoidCallback onBack;
-  final Future<void> Function({PersonEntity? existing, String? newName}) onSubmit;
+  final Future<void> Function({
+    PersonEntity? existing,
+    String? newName,
+    String? gender,
+  }) onSubmit;
 
   const _PickPersonDialog({
     required this.role,
@@ -874,14 +1213,21 @@ class _PickPersonDialogState extends ConsumerState<_PickPersonDialog> {
   // 'existing' | 'new'
   String _mode = 'existing';
 
+  /// Optional gender for a new person — refines narrative labels like
+  /// sibling→sister/brother. `'female' | 'male' | null`.
+  String? _gender;
+
   @override
   Widget build(BuildContext context) {
     final store = ref.watch(zekraStoreProvider);
     final query = widget.searchController.text.trim();
+    // Include the SELF row so the caregiver can wire e.g. "Sarah's parent is
+    // the patient" without bouncing out to a separate flow. The anchor
+    // itself still gets filtered out — you can't be your own relative.
     final matches = query.isEmpty
         ? <PersonEntity>[]
         : store
-            .findPeopleByName(query)
+            .findPeopleByName(query, includeSelf: true)
             .where((p) => p.uid != widget.anchor.uid)
             .toList();
 
@@ -930,6 +1276,10 @@ class _PickPersonDialogState extends ConsumerState<_PickPersonDialog> {
                       final p = matches[i];
                       return ListTile(
                         title: Text(p.name),
+                        subtitle: p.isSelf ? const Text('the patient') : null,
+                        leading: p.isSelf
+                            ? const Icon(Icons.person_pin_circle_outlined)
+                            : null,
                         onTap: () => widget.onSubmit(existing: p),
                       );
                     },
@@ -945,6 +1295,36 @@ class _PickPersonDialogState extends ConsumerState<_PickPersonDialog> {
                 textCapitalization: TextCapitalization.words,
                 autofocus: true,
               ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Gender (optional)',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color:
+                            Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final entry in const [
+                    ('female', 'Female'),
+                    ('male', 'Male'),
+                  ])
+                    ChoiceChip(
+                      label: Text(entry.$2),
+                      selected: _gender == entry.$1,
+                      onSelected: (selected) {
+                        setState(() {
+                          _gender = selected ? entry.$1 : null;
+                        });
+                      },
+                    ),
+                ],
+              ),
             ],
           ],
         ),
@@ -957,7 +1337,10 @@ class _PickPersonDialogState extends ConsumerState<_PickPersonDialog> {
         ),
         if (_mode == 'new')
           FilledButton(
-            onPressed: () => widget.onSubmit(newName: widget.newNameController.text),
+            onPressed: () => widget.onSubmit(
+              newName: widget.newNameController.text,
+              gender: _gender,
+            ),
             child: const Text('Add'),
           ),
       ],

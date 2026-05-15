@@ -2,10 +2,6 @@ import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import 'pin_hash.dart';
 
-// Wraps ObjectBox SettingsEntity (singleton row). Centralises PIN verification,
-// lockout, and biometric-flag toggling so the StateNotifier and tests don't
-// touch boxes directly.
-
 const lockoutThreshold = 5;
 const lockoutDurationSeconds = 30;
 
@@ -34,7 +30,6 @@ class SettingsRepository {
 
   SettingsEntity? get() => store.settingsBox.getAll().firstOrNull;
 
-  /// Reads or creates the singleton row. Used during onboarding completion.
   SettingsEntity getOrCreate() {
     final existing = get();
     if (existing != null) return existing;
@@ -43,7 +38,6 @@ class SettingsRepository {
     return fresh;
   }
 
-  /// Sets a fresh PIN (during onboarding or change-PIN). Resets attempt state.
   void setPin(String pin) {
     final settings = getOrCreate();
     final salt = generateSalt();
@@ -62,22 +56,19 @@ class SettingsRepository {
   }
 
   void setSpeakRepliesEnabled(bool enabled) {
-    // TODO: persist via SettingsEntity.speakRepliesEnabled once the
-    // ObjectBox schema is regenerated. The field add was reverted in
-    // this session because `dart run build_runner build` fails on macOS
-    // (libGemmaModelConstraintProvider.dylib headerpad), so writing the
-    // setting to disk is no-op for now. In-memory only.
+    // TODO: persist via SettingsEntity.speakRepliesEnabled once ObjectBox
+    // schema is regenerated; build_runner currently fails on macOS
+    // (libGemmaModelConstraintProvider.dylib headerpad). In-memory only.
     _speakRepliesEnabledCache = enabled;
   }
 
   bool get speakRepliesEnabled => _speakRepliesEnabledCache;
-  bool _speakRepliesEnabledCache = false;
+  // Default ON: TTS is opt-out, not opt-in (patients benefit more from audio).
+  bool _speakRepliesEnabledCache = true;
 
   PinAttemptOutcome verifyPin(String pin, {DateTime? now}) {
     final settings = get();
     if (settings == null || settings.pinHash.isEmpty) {
-      // No PIN set — should never reach this from caregiver entry, but be
-      // explicit so onboarding can short-circuit.
       return const PinAttemptWrong(lockoutThreshold);
     }
 
@@ -88,7 +79,6 @@ class SettingsRepository {
       if (clock.isBefore(until)) {
         return PinAttemptLockedOut(until);
       }
-      // Lockout expired — clear it so a fresh attempt starts fresh.
       settings.lockoutUntilMs = null;
       settings.failedAttempts = 0;
     }

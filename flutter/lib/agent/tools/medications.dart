@@ -1,15 +1,15 @@
-import 'package:flutter/foundation.dart';
-
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/notification_service.dart';
 import '../tool_state.dart';
 
-/// `check_meds` — today's medication status, one line per active schedule.
 String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
   final schedules = dedupedActiveSchedules(store);
   if (schedules.isEmpty) {
-    return 'No medication schedules found. A caregiver can set these up for you.';
+    return 'STEP=no_meds\n'
+        "hint: There are no medication schedules set up yet. Tell the "
+        "patient warmly that no medications are tracked and the caregiver "
+        "can set them up. Don't list anything.";
   }
 
   final lines = <String>[];
@@ -20,9 +20,7 @@ String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
 
     final String status;
     if (logs.length >= sched.times.length) {
-      // Whole day's doses are accounted for. Clear the cooldown so a missed
-      // *next-day* dose re-alerts cleanly rather than carrying yesterday's
-      // mention forward.
+      // Clear cooldown so a missed next-day dose re-alerts cleanly.
       alerts.clear(sched.uid);
       status = 'TAKEN';
     } else if (outstanding > 0) {
@@ -42,17 +40,21 @@ String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
         '- ${sched.medication} ${sched.dosage} at ${sched.times.join(', ')} — $status');
   }
 
-  return "Today's medications:\n${lines.join('\n')}";
+  return "STEP=meds\n"
+      "today:\n${lines.join('\n')}\n"
+      "hint: For each line, decode the status: TAKEN → 'you've already "
+      "taken it'; PENDING → 'your next dose is at <time>'; OVERDUE NOT "
+      "YET TAKEN → gently remind ('your <med> was due at <time>, want to "
+      "take it now?'); OVERDUE ALREADY MENTIONED → very brief, no nag "
+      "('your <med> is still due if you'd like'). Use natural time format "
+      "(8 AM, not 08:00).";
 }
 
-/// `today_summary` — events on the calendar, due reminders, overdue meds.
 String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
   final parts = <String>[];
 
-  // Events on the calendar today — surface them so "what's on my calendar"
-  // and "what's on for today" hit real data instead of the model improvising.
-  // Parse the stored ISO string rather than substring-match `YYYY-MM-DD`
-  // so a malformed `eventDate` is dropped instead of slicing into garbage.
+  // Parse the stored ISO string rather than substring-match `YYYY-MM-DD` so
+  // a malformed `eventDate` is dropped instead of slicing into garbage.
   final dayStartForEvents = DateTime(now.year, now.month, now.day);
   final dayEndForEvents = dayStartForEvents.add(const Duration(days: 1));
   final events = store.listEvents().where((e) {
@@ -75,27 +77,13 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     parts.add('On your calendar today:\n${lines.join('\n')}');
   }
 
-  // Only surface reminders triggering today — `listReminders(pendingOnly: true)`
-  // returns the full pending tail, including the 14-day materialized window for
-  // medication-linked reminders, which would otherwise repeat the same dose 15x
-  // under "Due today".
+  // Filter to today only — `pendingOnly: true` returns the full 14-day
+  // materialized window for med reminders, which would repeat each dose 15x.
   final dayStart = DateTime(now.year, now.month, now.day);
   final dayEnd = dayStart.add(const Duration(days: 1));
-  // TEMP DEBUG: dump every reminder (regardless of state/date) so we can see
-  // which got filtered out of today's window. Remove after the missing-reminder
-  // investigation lands.
-  final allReminders = store.listReminders();
-  debugPrint('today_summary DEBUG: ${allReminders.length} total reminders in '
-      'store; dayStart=$dayStart dayEnd=$dayEnd');
-  for (final r in allReminders) {
-    debugPrint('  - uid=${r.uid} done=${r.done} '
-        'category=${r.category} triggerAt=${r.triggerAt} '
-        'title="${r.title}" content="${r.content}" '
-        'medSchedule=${r.medSchedule.targetId} event=${r.event.targetId}');
-  }
   final reminders = store.listReminders(pendingOnly: true).where((r) {
     final triggerAt = r.triggerAt;
-    if (triggerAt == null) return true; // anytime → always today
+    if (triggerAt == null) return true;
     final trigger = DateTime.tryParse(triggerAt)?.toLocal();
     if (trigger == null) return false;
     return !trigger.isBefore(dayStart) && trigger.isBefore(dayEnd);
@@ -123,8 +111,6 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     }
 
     if (outstanding <= 0) {
-      // All past-due slots covered → clear the cooldown so a *next* missed
-      // dose alerts fresh rather than under the previous mention's shadow.
       if (logs.length >= sched.times.length) alerts.clear(sched.uid);
       continue;
     }
@@ -164,16 +150,22 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     );
   }
 
-  if (parts.isEmpty) return "Nothing scheduled for today. It's a quiet day!";
-  return parts.join('\n\n');
+  if (parts.isEmpty) {
+    return "STEP=nothing_today\n"
+        "hint: A quiet day — no events, reminders, or due meds. Say so "
+        "warmly: 'It's a quiet day, nothing scheduled.' / 'Your day is "
+        "clear.' Don't fabricate items.";
+  }
+  return "STEP=today\n${parts.join('\n\n')}\n\n"
+      "hint: Summarise the day in plain natural language. Mention scheduled "
+      "events first if any, then due reminders, then medications. Use "
+      "natural time format (10 AM, not 10:00). Keep it short — 2-3 "
+      "sentences. If there are overdue medications, mention them gently "
+      "but don't sound alarmed.";
 }
 
-/// `log_dose_taken` — patient verbally confirmed taking their meds; treat as
-/// authoritative and write a MedLog row for every overdue dose today (or just
-/// the matching medication if a name was mentioned). Stamped with
-/// `confirmedBy: 'patient_verbal'` so caregiver adherence rollups can
-/// distinguish a tap-confirmed dose from a chat-confirmed one if they need
-/// to weight reliability differently later.
+/// Stamped with `confirmedBy: 'patient_verbal'` so caregiver adherence
+/// rollups can distinguish chat-confirmed from tap-confirmed doses.
 Future<String> logDoseTaken(
   ZekraStore store,
   String medicationFilter,
@@ -191,36 +183,29 @@ Future<String> logDoseTaken(
         .where((s) => s.medication.toLowerCase().contains(needle))
         .toList();
     if (targets.isEmpty) {
-      // Echo the active list so the model can recover: either confirm with the
-      // patient ("Do you mean Vyvanse?") or — if the patient was talking about
-      // something non-medication (plants, water, a walk) — back off entirely.
-      // Mirror of `mark_reminder_done`'s STEP=unknown_reminder shape.
       final active =
           allActive.map((s) => '- ${s.medication} ${s.dosage}').join('\n');
       final activeLine =
           active.isEmpty ? '(no active medications)' : '\n$active';
       return 'STEP=unknown_med\nmedication: $medicationFilter\n'
-          'active:$activeLine';
+          'active:$activeLine\n'
+          "hint: The medication name the patient mentioned doesn't match "
+          "any active prescription. Do NOT log it — there's no schedule to "
+          "log against. Gently ask if they meant one of the active "
+          "medications above, OR if it sounds non-medication ('I took a "
+          "walk', 'I had my coffee'), acknowledge warmly without trying to "
+          "log anything. Never say 'noted' or 'logged'.";
     }
   }
 
   final logged = <String>[];
   for (final schedule in targets) {
-    final unverified = store.unverifiedDosesToday(schedule)..sort();
+    final unverified = store.claimableDosesToday(schedule)..sort();
     if (unverified.isEmpty) continue;
-    // Pick the slot the patient most likely meant:
-    //   - If any dose is past-due → most-recent past slot. Typical case:
-    //     patient says "I took them" shortly after the dose was due.
-    //   - Otherwise → next upcoming slot today. Catches the early-dose case
-    //     ("just took my 9am at 8:45") which previously returned
-    //     STEP=nothing_due even though the patient explicitly confirmed it.
+    // Pick the most-recent past dose if any, else the next upcoming —
+    // covers the early case ("just took my 9am at 8:45") too.
     final pastDue = unverified.where((d) => !d.isAfter(now)).toList();
-    final DateTime scheduledFor;
-    if (pastDue.isNotEmpty) {
-      scheduledFor = pastDue.last;
-    } else {
-      scheduledFor = unverified.first;
-    }
+    final scheduledFor = pastDue.isNotEmpty ? pastDue.last : unverified.first;
     await store.putMedLog(
       MedLogEntity(
         uid: 'ml_${now.millisecondsSinceEpoch}_${schedule.uid}',
@@ -234,21 +219,25 @@ Future<String> logDoseTaken(
     logged.add('${schedule.medication} ${schedule.dosage}');
   }
 
-  if (logged.isEmpty) return 'STEP=nothing_due';
-  return 'STEP=logged\nmedications: ${logged.join('; ')}';
+  if (logged.isEmpty) {
+    return 'STEP=nothing_due\n'
+        "hint: The medication exists but no dose was due in the claim "
+        "window. Reply warmly and informatively — 'You've already taken "
+        "your <med> today' if a recent log exists, or 'Your next <med> "
+        "isn't due yet' if it's still upcoming. Don't say 'logged' / "
+        "'noted'.";
+  }
+  return 'STEP=logged\n'
+      'medications: ${logged.join('; ')}\n'
+      "hint: Dose recorded. Acknowledge briefly and warmly — 'Got it, "
+      "I marked your <med>.' / 'Logged your <med> dose.' / 'Glad you "
+      "took it.' Don't over-explain or recite the schedule.";
 }
 
-// ─── Helpers (also reused by ZekraStore.unverifiedDosesToday-style logic) ────
-
-/// Collapse identical (medication, dosage, times) active schedules into one
-/// entry so a caregiver-side dupe doesn't pump 8x the same line into the
-/// tool result and overflow the model's KV cache. Patient render does the
-/// same dedup; keeping them aligned matters because the model's view of
-/// "what's outstanding" must match the patient's home page.
-///
-/// Keys off `s.times` (the canonical list) rather than the persisted
-/// `timesJson` blob so a stale serialization can't cause the dedup hash to
-/// diverge from what gets rendered downstream.
+/// Collapses identical (medication, dosage, times) active schedules so a
+/// caregiver-side dupe doesn't pump 8x the same line and overflow the KV
+/// cache. Patient render does the same dedup; they must stay aligned.
+/// Keys off `s.times`, not `timesJson`, to avoid a stale-serialization drift.
 List<MedScheduleEntity> dedupedActiveSchedules(ZekraStore store) {
   final seen = <String, MedScheduleEntity>{};
   for (final s in store.listActiveSchedules()) {
@@ -260,7 +249,6 @@ List<MedScheduleEntity> dedupedActiveSchedules(ZekraStore store) {
   return seen.values.toList();
 }
 
-/// Return the `HH:MM` slots from [times] that are at or before [now].
 List<String> pastDueTimes(List<String> times, DateTime now) {
   final past = <String>[];
   for (final t in times) {
@@ -275,7 +263,6 @@ List<String> pastDueTimes(List<String> times, DateTime now) {
   return past;
 }
 
-/// Render a reminder for the today_summary list.
 String formatReminder(ReminderEntity r) {
   final when = r.triggerAt != null
       ? (DateTime.tryParse(r.triggerAt!)

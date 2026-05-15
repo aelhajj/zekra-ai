@@ -4,36 +4,13 @@ import '../../models/relation_types.dart';
 import '../../vision/relations.dart';
 import '../tool_attachments.dart';
 
-/// Cap on people listed when fuzzy match is ambiguous — long lists overwhelm
-/// the patient and the model.
 const int _maxAmbiguousPeopleSurfaced = 3;
-
-/// Cap on memories included alongside a single-person card. We only need
-/// 1-2 to give the model enough material to weave warmly without dumping.
 const int _maxMemoriesPerPersonCard = 3;
-
-/// Cap on memory hits for keyword search before the dispatcher asks the
-/// model to disambiguate.
 const int _maxMemoryKeywordHits = 5;
-
-/// Cap on photos surfaced in the person gallery attachment. A patient with
-/// 40 family snapshots of one daughter doesn't need all 40 in a chat
-/// thumbnail strip — the cap keeps the bubble layout and the ObjectBox
-/// scan bounded.
 const int _maxPersonGalleryPhotos = 12;
 
-/// `tell_me_about` — resolve [query] cascade-style: name → relation alias →
-/// kinship → memory keyword → none. Returns a STEP-tagged result tailored to
-/// each branch:
-///   - STEP=person, single: card + recent memories
-///   - STEP=person_multiple: name list with one-line context
-///   - STEP=memory, single: memory + connected people
-///   - STEP=memory_multiple: titles + dates + people
-///   - STEP=none: honest hedge
-///
-/// The dispatcher does the classification deterministically; the model just
-/// passes the patient's phrase through. This keeps tool-selection simple for
-/// the small fine-tuned LM and makes the resolution unit-testable.
+/// Cascade: name → relation alias → memory keyword → none. Deterministic
+/// classification so tool-selection stays simple for the small LM.
 String tellMeAbout(
   ZekraStore store,
   String query, {
@@ -43,23 +20,26 @@ String tellMeAbout(
     return 'I need a name or topic to look up. Tell me who or what you mean.';
   }
 
-  // 1. Exact name match — highest precision; the patient said a real name.
   final byName = store.findPeopleByName(query);
   if (byName.isNotEmpty) {
     return _renderPeopleStep(store, query, byName, attachments);
   }
 
-  // 2. Relation / kinship alias — "my doctor", "Mom", "best friend".
   final role = RelationRole.fromAlias(query);
   if (role != null) {
     final byRelation = store.findPeopleByRelationToSelf(role);
     if (byRelation.isNotEmpty) {
       return _renderPeopleStep(store, query, byRelation, attachments);
     }
-    return 'STEP=none';
+    return 'STEP=none\n'
+        "hint: Nothing in the family graph or memories matches that query. "
+        "Be honest — 'I'm sorry, I don't have anything about <name>' / "
+        "'I don't have a memory of that.' Don't invent a relationship or a "
+        "story. If it sounds like a real person, suggest the caregiver "
+        "could add them so you remember next time.";
   }
 
-  // 3. Memory keyword search — title first (high precision), then description.
+  // Title first (high precision), then description fallback.
   final byTitle = store.searchMemoriesByTitle(query);
   if (byTitle.isNotEmpty) return _renderMemoriesStep(query, byTitle, attachments);
   final byDescription = store.searchMemoriesByDescription(query);
@@ -101,10 +81,14 @@ String _renderPeopleStep(
         lines.add('  ${i + 1}. ${m.title}$dateBit — ${m.description}');
       }
     }
+    lines.add(
+      "hint: One person matched. Reply with their name and relationship "
+      "in plain language — '<Name> is your <relation>.' If memories are "
+      "saved, you can mention one warmly. Keep it short.",
+    );
     return lines.join('\n');
   }
 
-  // Multiple matches — list + ask which.
   final lines = <String>[
     'STEP=person_multiple',
     "Multiple matches for '$query':",
@@ -115,6 +99,10 @@ String _renderPeopleStep(
     final desc = descRaw.isNotEmpty ? ' — $descRaw' : '';
     lines.add('  ${i + 1}. ${person.name} ($relation)$desc');
   }
+  lines.add(
+    "hint: Several people match. Ask the patient which one they meant — "
+    "name them gently with their relationships. Don't pick arbitrarily.",
+  );
   return lines.join('\n');
 }
 
@@ -144,6 +132,11 @@ String _renderMemoriesStep(
       final names = people.map((p) => p.name).join(', ');
       lines.add('With: $names');
     }
+    lines.add(
+      "hint: One memory matched. Share it warmly in 1-2 sentences — title "
+      "+ a sentence from the description, plus who was there. Don't recite "
+      "the whole description verbatim.",
+    );
     return lines.join('\n');
   }
 
@@ -157,16 +150,17 @@ String _renderMemoriesStep(
     final withBit = names.isEmpty ? '' : ' [with ${names.join(', ')}]';
     lines.add('  ${i + 1}. ${m.title}$dateBit$withBit');
   }
+  lines.add(
+    "hint: Several memories match. Offer them as a short list and ask "
+    "which one the patient wants to hear about. Don't dump all the "
+    "descriptions at once.",
+  );
   return lines.join('\n');
 }
 
-/// Resolve [person]'s photo gallery for the chat-side attachment. Walks the
-/// face-detection backlinks, dedupes by photo uid (a person can appear
-/// multiple times in a group shot via separate detections), sorts newest
-/// first by `uploadedAt`, and caps to [_maxPersonGalleryPhotos]. [relation]
-/// is the same already-resolved relation label the card-text branch shows
-/// — pre-computed by the caller so we don't re-walk the graph here.
 PersonAttachment _buildPersonAttachment(PersonEntity person, String relation) {
+  // Dedupe by photo uid — a person can appear multiple times in a group
+  // shot via separate face detections.
   final seen = <String>{};
   final photos = <PhotoEntity>[];
   for (final face in person.faceDetections) {

@@ -66,10 +66,6 @@ flutter-run:
 		set +a; \
 		DEFINES=(); \
 		[ -n "$$MAPBOX_PUBLIC_TOKEN" ] && DEFINES+=("--dart-define=MAPBOX_PUBLIC_TOKEN=$$MAPBOX_PUBLIC_TOKEN"); \
-		[ -n "$$ZEKRA_LLM" ] && DEFINES+=("--dart-define=ZEKRA_LLM=$$ZEKRA_LLM"); \
-		[ -n "$$HF_TOKEN" ] && DEFINES+=("--dart-define=HF_TOKEN=$$HF_TOKEN"); \
-		[ -n "$$ZEKRA_HF_MODEL" ] && DEFINES+=("--dart-define=ZEKRA_HF_MODEL=$$ZEKRA_HF_MODEL"); \
-		[ -n "$$ZEKRA_HF_PROVIDER" ] && DEFINES+=("--dart-define=ZEKRA_HF_PROVIDER=$$ZEKRA_HF_PROVIDER"); \
 		cd flutter && flutter run "$${DEFINES[@]}" $(ARGS)'
 
 # --- Frontend ---

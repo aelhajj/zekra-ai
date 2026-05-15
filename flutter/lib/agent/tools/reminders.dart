@@ -4,35 +4,15 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/notification_service.dart';
 
-/// Window around `triggerAt` within which a same-titled pending reminder is
-/// treated as a likely duplicate. Five minutes is tight enough to spare
-/// genuinely-staggered repeats ("call Sarah at 3pm" and "call Sarah at 3:30")
-/// while catching the dementia-repetition case ("remind me to take my pills
-/// at 5pm" said three times).
+/// Tight enough to spare genuine staggered repeats ("call Sarah at 3pm" vs
+/// "3:30") but catch the dementia-repetition case (same reminder asked 3x).
 const _duplicateWindow = Duration(minutes: 5);
 
 const _stopwords = {
   'a', 'an', 'and', 'at', 'in', 'me', 'my', 'of', 'on', 'the', 'to',
 };
 
-/// `mark_reminder_done` — patient verbally confirmed completing whatever the
-/// reminder was for. Filters out medication-category reminders (those have
-/// their own dedicated `log_dose_taken` flow + dose-claim window).
-///
-/// Return shapes:
-/// - `STEP=marked` — title matched one or more pending reminders.
-/// - `STEP=no_pending` — title given but no non-medication reminders are
-///   pending. Model should give a warm ack without "no reminders set" tells.
-/// - `STEP=unknown_reminder` + `pending:` list — title didn't match but
-///   other reminders exist. Model can retry with the closest title (or ask
-///   when none clearly fits) — same retry pattern as STEP=duplicate_check.
-///   Also covers the empty-title case: an empty filter matches every pending
-///   reminder via substring containment, returning the same pending list so
-///   the model asks the patient which one rather than wiping the roster.
-///
-/// Title match is case-insensitive substring across pending non-medication
-/// reminders. On match, cancels the local notification too so a reminder
-/// closed at 2:55pm doesn't fire at 3pm.
+/// Filters out medication reminders — those go through `log_dose_taken`.
 Future<String> markReminderDone(
   ZekraStore store,
   String titleFilter,
@@ -44,18 +24,26 @@ Future<String> markReminderDone(
       .listReminders(pendingOnly: true)
       .where((r) => r.category != 'medication')
       .toList();
-  // Empty title is treated as no match — never wipe the roster on a vague
-  // "yeah, did that". Falls through to the unknown_reminder / no_pending
-  // branches so the model asks which reminder.
+  // Empty title is no-match — never wipe the roster on a vague "yeah, did
+  // that"; falls through so the model asks which reminder.
   final targets = needle.isEmpty
       ? <ReminderEntity>[]
       : pending.where((r) => r.title.toLowerCase().contains(needle)).toList();
   if (targets.isEmpty) {
     if (pending.isEmpty) {
-      return 'STEP=no_pending';
+      return 'STEP=narration_only\n'
+          'hint: Nothing to mark — patient is just sharing. Reply with a '
+          "warm, short acknowledgment ('Glad to hear it.' / 'Nice.' / "
+          "'Good for you.'). Do not ask which reminder.";
     }
     final hint = pending.map((r) => '- ${r.title}').join('\n');
-    return 'STEP=unknown_reminder\ntitle: $titleFilter\npending:\n$hint';
+    return 'STEP=unknown_reminder\n'
+        'title: $titleFilter\n'
+        'pending:\n$hint\n'
+        'guidance: If the pending titles above are clearly unrelated to what '
+        'the patient just said, treat this as narration — acknowledge warmly '
+        'without asking "which one". Only ask if a pending title plausibly '
+        'matches.';
   }
 
   final marked = <String>[];
@@ -63,12 +51,15 @@ Future<String> markReminderDone(
     await store.markReminderDone(reminder.uid, scheduler: scheduler);
     marked.add(reminder.title);
   }
-  return 'STEP=marked\nreminders: ${marked.join('; ')}';
+  return 'STEP=marked\n'
+      'reminders: ${marked.join('; ')}\n'
+      "hint: Reminder(s) closed. Acknowledge warmly and briefly — 'Got it, "
+      "I marked it done.' / 'Glad you took care of that.' Don't recite the "
+      "full title back unless it's needed for clarity.";
 }
 
-/// `create_reminder` — schedule a reminder firing at a specific time. Runs
-/// a fuzzy-title duplicate check first; the model can re-call with
-/// `confirm: true` to force-create on a STEP=duplicate_check round-trip.
+/// Fuzzy-title duplicate check first; re-call with `confirm: true` to
+/// force-create after a STEP=duplicate_check round-trip.
 String createReminder(
   ZekraStore store,
   String title,
@@ -77,16 +68,28 @@ String createReminder(
   bool confirm = false,
 }) {
   if (title.isEmpty) {
-    return 'I need a short title to set a reminder. What should it be about?';
+    return 'STEP=needs_title\n'
+        'hint: Ask the patient what the reminder should be about.';
   }
   if (triggerAtRaw.isEmpty) {
-    return "I need a time too — say when, like 'at 5pm' or 'tomorrow morning'.";
+    return 'STEP=needs_time\n'
+        "hint: Ask when, like 'at 5pm' or 'tomorrow morning'.";
   }
 
-  final parsed = Chrono.parseDate(triggerAtRaw, ref: now);
+  final parsed = Chrono.parseDate(_normalizeTriggerAt(triggerAtRaw), ref: now);
   if (parsed == null) {
-    return "I couldn't read '$triggerAtRaw' as a time. "
-        "Try 'at 5pm' or 'tomorrow morning'.";
+    return 'STEP=needs_time\n'
+        "hint: '$triggerAtRaw' isn't a parseable time. Suggest 'at 5pm' or 'tomorrow morning'.";
+  }
+
+  // Chrono resolves "at 5pm" against now's wall clock — at 8pm that gives
+  // today-5pm, already past. Without this guard scheduleReminder throws
+  // ReminderTriggerInPast, leaving a never-firing row in pending.
+  if (!parsed.isAfter(now)) {
+    return 'STEP=needs_time\n'
+        'requested: $triggerAtRaw\n'
+        "hint: '$triggerAtRaw' resolves to a time that's already passed. Ask "
+        "the patient if they meant tomorrow or a later time today.";
   }
 
   if (!confirm) {
@@ -102,7 +105,12 @@ String createReminder(
             : 'anytime';
         return '- ${r.title} at $when';
       }).join('\n');
-      return 'STEP=duplicate_check\n$lines';
+      return 'STEP=duplicate_check\n'
+          '$lines\n'
+          "hint: A similar reminder is already on the list. DON'T create a "
+          "duplicate. Ask the patient if they meant the existing one, or if "
+          "they really want a second copy — and only re-call this tool with "
+          "`confirm: true` if they confirm.";
     }
   }
 
@@ -112,21 +120,18 @@ String createReminder(
     triggerAt: parsed.toIso8601String(),
     category: 'todo',
   ));
-  // Show local wall-clock time. `Chrono.parseDate` returns a UTC DateTime
-  // when given a UTC `ref` and a local one when given local — `.toLocal()`
-  // normalizes for display so the model never echoes a UTC ISO that looks
-  // 4-hours-shifted from what the patient said.
+  // .toLocal() so the model never echoes a UTC ISO that looks shifted from
+  // what the patient said — Chrono mirrors the ref's tz.
   return 'STEP=created\n'
       'title: $title\n'
-      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}';
+      'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
+      "hint: Reminder set. Acknowledge briefly — 'That's set for <time>.' / "
+      "'I'll remind you about <title> at <time>.' Use natural language for "
+      "the time (3 PM not 15:00).";
 }
 
-/// Returns pending reminders whose title fuzzy-matches [title] and whose
-/// `triggerAt` falls within [_duplicateWindow] of [parsed].
-///
-/// Title match: token-Jaccard ≥ 0.5 OR one normalized title is a substring
-/// of the other. Cheap, dependency-free, and tolerant of "take my pills" vs
-/// "pills" vs "take pills".
+/// Title fuzzy: token-Jaccard ≥ 0.5 or substring containment. Tolerant of
+/// "take my pills" vs "pills" vs "take pills".
 List<ReminderEntity> _findDuplicateReminders(
   ZekraStore store,
   String title,
@@ -161,6 +166,18 @@ List<ReminderEntity> _findDuplicateReminders(
     }
   }
   return matches;
+}
+
+/// Workaround for chrono_dart 0.1.5: `"noon today"` / `"midnight today"`
+/// drop the time and return the ref. Standalone `"noon"` works.
+String _normalizeTriggerAt(String raw) {
+  return raw
+      .replaceAll(
+          RegExp(r'\b(at\s+)?noon\s+today\b', caseSensitive: false),
+          'today at 12:00')
+      .replaceAll(
+          RegExp(r'\b(at\s+)?midnight\s+today\b', caseSensitive: false),
+          'today at 00:00');
 }
 
 String _normalizeTitle(String title) {

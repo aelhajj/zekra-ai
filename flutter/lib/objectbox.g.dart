@@ -422,7 +422,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
     id: const obx_int.IdUid(7, 1589612987192252504),
     name: 'PersonEntity',
-    lastPropertyId: const obx_int.IdUid(8, 5759842738994894624),
+    lastPropertyId: const obx_int.IdUid(9, 5208001487204842906),
     flags: 0,
     properties: <obx_int.ModelProperty>[
       obx_int.ModelProperty(
@@ -471,6 +471,12 @@ final _entities = <obx_int.ModelEntity>[
       obx_int.ModelProperty(
         id: const obx_int.IdUid(8, 5759842738994894624),
         name: 'relationship',
+        type: 9,
+        flags: 0,
+      ),
+      obx_int.ModelProperty(
+        id: const obx_int.IdUid(9, 5208001487204842906),
+        name: 'gender',
         type: 9,
         flags: 0,
       ),
@@ -1029,6 +1035,9 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final descriptionParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGetNullable(buffer, rootOffset, 10);
+        final locationParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGetNullable(buffer, rootOffset, 22);
         final eventDateParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 12, '');
@@ -1041,9 +1050,6 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final updatedAtParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGet(buffer, rootOffset, 18, '');
-        final locationParam = const fb.StringReader(
-          asciiOptimization: true,
-        ).vTableGetNullable(buffer, rootOffset, 22);
         final object = EventEntity(
           uid: uidParam,
           title: titleParam,
@@ -1506,7 +1512,10 @@ obx_int.ModelDefinition getObjectBoxModel() {
             ? null
             : fbb.writeString(object.notes!);
         final relationshipOffset = fbb.writeString(object.relationship);
-        fbb.startTable(9);
+        final genderOffset = object.gender == null
+            ? null
+            : fbb.writeString(object.gender!);
+        fbb.startTable(10);
         fbb.addInt64(0, object.obxId);
         fbb.addOffset(1, uidOffset);
         fbb.addOffset(2, nameOffset);
@@ -1515,6 +1524,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
         fbb.addOffset(5, descriptionOffset);
         fbb.addOffset(6, notesOffset);
         fbb.addOffset(7, relationshipOffset);
+        fbb.addOffset(8, genderOffset);
         fbb.finish(fbb.endTable());
         return object.obxId;
       },
@@ -1545,6 +1555,9 @@ obx_int.ModelDefinition getObjectBoxModel() {
         final notesParam = const fb.StringReader(
           asciiOptimization: true,
         ).vTableGetNullable(buffer, rootOffset, 16);
+        final genderParam = const fb.StringReader(
+          asciiOptimization: true,
+        ).vTableGetNullable(buffer, rootOffset, 20);
         final object = PersonEntity(
           uid: uidParam,
           name: nameParam,
@@ -1553,6 +1566,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
           dateOfBirth: dateOfBirthParam,
           description: descriptionParam,
           notes: notesParam,
+          gender: genderParam,
         )..obxId = const fb.Int64Reader().vTableGet(buffer, rootOffset, 4, 0);
         obx_int.InternalToManyAccess.setRelInfo<PersonEntity>(
           object.memories,
@@ -2411,6 +2425,11 @@ class PersonEntity_ {
   /// See [PersonEntity.relationship].
   static final relationship = obx.QueryStringProperty<PersonEntity>(
     _entities[6].properties[7],
+  );
+
+  /// See [PersonEntity.gender].
+  static final gender = obx.QueryStringProperty<PersonEntity>(
+    _entities[6].properties[8],
   );
 
   /// see [PersonEntity.memories]

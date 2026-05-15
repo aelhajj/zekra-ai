@@ -1,15 +1,19 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../auth/app_mode.dart';
 import '../../auth/settings_repository.dart';
+import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/speech_service.dart';
 import '../patient/chat_tab.dart';
+import '../patient/help_screen.dart';
 import '../patient/today_tab.dart';
 import '../shared/theme.dart';
 import 'pin_pad.dart';
@@ -26,6 +30,25 @@ class PatientShell extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(patientProfileProvider);
+    // True iff the People graph has at least one non-SELF entry. Drives
+    // whether the "Who's with me?" camera tile is enabled — tapping it with
+    // an empty profile would just dispatch `whos_with_me` → STEP=empty_profile
+    // → confusing "I don't see anyone with you" reply, when the real answer
+    // is "ask your caregiver to add people first". Disabling the tile makes
+    // that constraint visible rather than buried in the assistant's prose.
+    //
+    // Watch `relationGraphSnapshotProvider` so the tile flips live when the
+    // caregiver adds the first family member from the caregiver side — a
+    // plain `store.listPeople()` here would only run once at first build
+    // and stay stale. `relationGraphSnapshotProvider` is the same broadcast
+    // controller pattern as the other Riverpod providers (see
+    // [project-objectbox-watch-freshness] memory).
+    final graphAsync = ref.watch(relationGraphSnapshotProvider);
+    final store = ref.watch(zekraStoreProvider);
+    final hasFamily = graphAsync.maybeWhen(
+      data: (snapshot) => store.listPeople().any((p) => !p.isSelf),
+      orElse: () => store.listPeople().any((p) => !p.isSelf),
+    );
 
     return PopScope(
       canPop: false,
@@ -41,25 +64,75 @@ class PatientShell extends ConsumerWidget {
                 _TalkTile(
                   onTranscript: (text) =>
                       _openChat(context, initialMessage: text),
-                ),
+                ).animate().fadeIn(duration: 350.ms).slideY(
+                      begin: 0.08,
+                      end: 0,
+                      duration: 350.ms,
+                      curve: Curves.easeOutCubic,
+                    ),
                 _ActionTile(
-                  icon: Icons.camera_alt_outlined,
+                  icon: PhosphorIconsDuotone.camera,
                   label: "Who's with me?",
-                  description: 'Take a photo to remember a face',
+                  description: hasFamily
+                      ? 'Snap a photo and I’ll tell you'
+                      : 'Ask your caregiver to add family first',
+                  tint: const Color(0xFFB8CFEA), // soft sky blue
+                  enabled: hasFamily,
                   // Route through chat so the model dispatches the
                   // `whos_with_me` tool itself and replies in the
                   // conversation — same path as the chat tab's camera
                   // button. Drops the side-screen IdentifyTab UX in favour
                   // of one organic flow.
                   onTap: () => _openChat(context, initialMessage: "Who's with me?"),
-                ),
+                ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
+                      begin: 0.08,
+                      end: 0,
+                      delay: 100.ms,
+                      duration: 350.ms,
+                      curve: Curves.easeOutCubic,
+                    ),
                 _ActionTile(
-                  icon: Icons.chat_bubble_outline,
+                  icon: PhosphorIconsDuotone.chatCircleDots,
                   label: 'Chat',
                   description: 'Ask Zekra anything',
+                  tint: const Color(0xFFD0BFF0), // soft lavender
                   onTap: () => _openChat(context),
-                ),
-                gapMedium,
+                ).animate().fadeIn(delay: 180.ms, duration: 350.ms).slideY(
+                      begin: 0.08,
+                      end: 0,
+                      delay: 180.ms,
+                      duration: 350.ms,
+                      curve: Curves.easeOutCubic,
+                    ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const HelpScreen(),
+                      ),
+                    ),
+                    icon: Icon(PhosphorIconsDuotone.shieldCheck,
+                        size: 22, color: const Color(0xFF8A6E9C)),
+                    label: const Text(
+                      'I need help',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF8A6E9C),
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      side: const BorderSide(
+                          color: Color(0xFFC7B2D8), width: 1.5),
+                    ),
+                  ),
+                ).animate().fadeIn(delay: 260.ms, duration: 350.ms),
+                const SizedBox(height: 8),
                 const Expanded(child: _TodaySection()),
               ],
             ),
@@ -131,8 +204,8 @@ class _PatientHeader extends ConsumerWidget {
             ),
             SvgPicture.asset(
               'assets/icons/small_logo.svg',
-              width: 56,
-              height: 56,
+              width: 72,
+              height: 72,
             ),
           ],
         ),
@@ -159,43 +232,70 @@ class _ActionTile extends StatelessWidget {
   final String label;
   final String description;
   final VoidCallback onTap;
+  final Color tint;
+  final bool enabled;
 
   const _ActionTile({
     required this.icon,
     required this.label,
     required this.description,
     required this.onTap,
+    required this.tint,
+    this.enabled = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Card(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Row(
-            children: [
-              Icon(icon, size: 48, color: colors.primary),
-              const SizedBox(width: 20),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(label, style: theme.textTheme.headlineMedium),
-                    const SizedBox(height: 4),
-                    Text(description,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        )),
-                  ],
+    final iconBg = enabled ? tint : colors.surfaceContainerHighest;
+    final iconFg = !enabled
+        ? colors.onSurfaceVariant
+        : ThemeData.estimateBrightnessForColor(tint) == Brightness.dark
+            ? Colors.white
+            : colors.onSurface;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+      child: Material(
+        color: enabled
+            ? colors.surfaceContainerHigh
+            : colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: iconBg,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Icon(icon, size: 28, color: iconFg),
                 ),
-              ),
-              Icon(Icons.chevron_right, size: 32, color: colors.onSurfaceVariant),
-            ],
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(label,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            color: enabled ? null : colors.onSurfaceVariant,
+                          )),
+                      const SizedBox(height: 2),
+                      Text(description,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          )),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -300,7 +400,6 @@ class _TalkTileState extends State<_TalkTile> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final active = _state == _TalkState.listening;
-    final tileColor = active ? colors.error : colors.primary;
     final onTileColor = active ? colors.onError : colors.onPrimary;
 
     final label = switch (_state) {
@@ -308,45 +407,78 @@ class _TalkTileState extends State<_TalkTile> {
       _TalkState.listening => 'Listening… tap to cancel',
     };
 
-    return GestureDetector(
-      onTap: _onTap,
-      child: Semantics(
-        button: true,
-        label: 'Tap to talk to Zekra',
-        child: Card(
-          color: tileColor,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 24),
-            child: Row(
-              children: [
-                Icon(
-                  active ? Icons.mic : Icons.mic_none,
-                  size: 64,
-                  color: onTileColor,
-                ),
-                const SizedBox(width: 20),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        label,
-                        style: theme.textTheme.headlineLarge
-                            ?.copyWith(color: onTileColor),
+    // Warm, friendly. Subtle two-stop gradient for depth without being flashy
+    // — top-left a touch deeper than bottom-right, lit-from-below feel.
+    // Listening state shifts to coral so the active state is unambiguous but
+    // still inviting, not alarming.
+    final gradientColors = active
+        ? const [Color(0xFFD9694E), Color(0xFFE38B72)]
+        : const [Color(0xFF6E4D8A), Color(0xFF8B6BA8)];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(24),
+        clipBehavior: Clip.antiAlias,
+        elevation: 2,
+        shadowColor: gradientColors.first.withValues(alpha: 0.25),
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: gradientColors,
+            ),
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: InkWell(
+            onTap: _onTap,
+            child: Semantics(
+              button: true,
+              label: 'Tap to talk to Zekra',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 20),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
                       ),
-                      if (active && _partial.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          _partial,
-                          style: theme.textTheme.bodyLarge
-                              ?.copyWith(color: onTileColor),
-                        ),
-                      ],
-                    ],
-                  ),
+                      child: Icon(
+                        active ? Icons.mic : Icons.mic_none,
+                        size: 32,
+                        color: onTileColor,
+                      ),
+                    ),
+                    const SizedBox(width: 18),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            label,
+                            style: theme.textTheme.headlineMedium
+                                ?.copyWith(color: onTileColor),
+                          ),
+                          if (active && _partial.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _partial,
+                              style: theme.textTheme.bodyLarge
+                                  ?.copyWith(color: onTileColor),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),

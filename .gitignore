@@ -258,4 +258,5 @@ flutter/assets/seed_family/*/*.png
 flutter/assets/seed_family/*/*.webp
 flutter/assets/seed_family/*/*.heic
 scripts/
-colab-upload/
+colab-upload/*
+colab-upload-stage/*

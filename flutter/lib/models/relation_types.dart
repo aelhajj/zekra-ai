@@ -37,6 +37,12 @@ abstract final class RelationType {
     neighbor,
     caregiver,
   };
+
+  /// Types capped at one row per anchor (you have at most one current
+  /// spouse, one primary caregiver). Writes of these types must first clear
+  /// any prior row of the same type incident to the anchor. Other types
+  /// (parent — up to two; sibling/child/friend/etc — many) stay multi.
+  static const singletonFor = {spouse, caregiver};
 }
 
 /// UI roles the caregiver picks when adding a person from the patient's

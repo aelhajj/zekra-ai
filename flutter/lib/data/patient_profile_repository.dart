@@ -44,11 +44,13 @@ class PatientProfileRepository {
 
   /// Returns the SELF Person's uid (creating the row on first save).
   String _upsertSelfPerson(PatientProfileEntity profile, String displayName) {
+    final desc = profile.description.trim();
     final selfPerson = store.selfPerson();
     if (selfPerson != null) {
       selfPerson.name = displayName;
       selfPerson.dateOfBirth =
           profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null;
+      selfPerson.description = desc.isEmpty ? null : desc;
       store.putPerson(selfPerson);
       return selfPerson.uid;
     }
@@ -58,6 +60,7 @@ class PatientProfileRepository {
       name: displayName,
       isSelf: true,
       dateOfBirth: profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null,
+      description: desc.isEmpty ? null : desc,
     );
     store.putPerson(created);
     return created.uid;
@@ -111,5 +114,23 @@ class PatientProfileRepository {
     }
 
     store.writeRelationship(selfUid, caregiver.uid, RelationType.caregiver);
+
+    // The caregiver typically also stands in a kinship/social relation
+    // to the patient (daughter, spouse, neighbour…). The onboarding form
+    // captures that as a canonical RelationRole key in
+    // [emergencyContactRelationship]; reuse it to write the matching
+    // canonical edge so the family graph reflects the link without a
+    // second "Add relative" trip.
+    final role = profile.emergencyContactRelationship.trim();
+    if (role.isNotEmpty &&
+        role != RelationRole.caregiver &&
+        RelationRole.all.contains(role)) {
+      final (fromUid, toUid, type) = RelationRole.canonicalize(
+        selfUid: selfUid,
+        relativeUid: caregiver.uid,
+        role: role,
+      );
+      store.writeRelationship(fromUid, toUid, type);
+    }
   }
 }

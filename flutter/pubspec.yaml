@@ -21,7 +21,7 @@ dependencies:
   # On-device LLM — direct flutter_gemma (genkit dropped: unused, was
   # pinning us to flutter_gemma 0.13.x which lacks Gemma 4 native tool
   # calling via the LiteRT-LM Conversation API).
-  flutter_gemma: ^0.14.0
+  flutter_gemma: ^0.15.0
 
   # Vision — face detection + ArcFace embedding
   onnxruntime: any
@@ -83,6 +83,21 @@ dependencies:
   # SVG rendering for branded logos/icons (main_logo, small_logo, second_logo)
   flutter_svg: ^2.0.0
 
+  # Phosphor icon set — duotone, rounded variants land friendlier than the
+  # stock Material outlines on the welcome / patient-home / caregiver hero.
+  phosphor_flutter: ^2.1.0
+
+  # Curated Material 3 colour schemes + better surface tinting than the
+  # raw `ColorScheme.fromSeed` flow gives us. Drives [patientTheme] /
+  # [adminTheme] in ui/shared/theme.dart.
+  flex_color_scheme: ^8.0.0
+
+  # Declarative micro-animations (`.animate().fade().slideY(...)`) for
+  # gentle entry transitions on the patient home tiles, chat bubbles, and
+  # caregiver dashboard cards. Polish-per-line is high for what's nominally
+  # a memory-care app demo.
+  flutter_animate: ^4.5.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -90,6 +105,12 @@ dev_dependencies:
   build_runner: ^2.0.0
   objectbox_generator: ^5.3.1
   fake_async: ^1.3.0
+
+  # Generates real native splash screens (Android drawable, iOS storyboard,
+  # macOS launch image) from a single config. Eliminates the black flash
+  # between OS launch and Flutter's first frame. Config block + asset path
+  # are below under `flutter_native_splash:`.
+  flutter_native_splash: ^2.4.0
 
 flutter:
   uses-material-design: true
@@ -103,6 +124,8 @@ flutter:
   assets:
     - assets/icons/
     - assets/models/arcface_zekra_r50_fp16.onnx
+    - assets/prompts/
+    - assets/tools/
 
     # Demo "Load sample family" reference photos. Each subfolder maps to one
     # seeded PersonEntity (uid in flutter/lib/data/demo_seed.dart). Drop 1-3
@@ -116,3 +139,29 @@ flutter:
     - assets/seed_family/mike/
     - assets/seed_family/layla/
     - assets/seed_family/dr_khoury/
+
+  # Nunito — friendly rounded sans, picked for legibility + warmth. Variable
+  # weight axis so we get every weight 200–900 from a single file. Bundled
+  # (vs google_fonts runtime download) so the patient device works offline.
+  fonts:
+    - family: Nunito
+      fonts:
+        - asset: assets/fonts/Nunito-Variable.ttf
+        - asset: assets/fonts/Nunito-Italic-Variable.ttf
+          style: italic
+
+# Native splash. Pale lavender background + main_logo, matching the in-app
+# splash so the cold-launch handoff is invisible. Re-run after editing:
+#   dart run flutter_native_splash:create
+flutter_native_splash:
+  color: "#F7F1FA"
+  color_dark: "#F7F1FA"
+  image: assets/icons/main_logo_splash.png
+  android: true
+  ios: true
+  android_12:
+    color: "#F7F1FA"
+    # Android 12+ masks the splash icon to a center circle. Use a pre-padded
+    # variant whose content sits inside the inner ~60% safe zone so the
+    # bouquet isn't clipped top/bottom.
+    image: assets/icons/main_logo_splash_android12.png

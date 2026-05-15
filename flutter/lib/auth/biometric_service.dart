@@ -1,10 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 
-// Thin wrapper over `local_auth`. Returns `false` cleanly when biometrics
-// aren't available, are not enrolled, or the platform throws — caller falls
-// back to PIN pad without surfacing the error to the user.
-
 class BiometricService {
   final LocalAuthentication _auth;
 

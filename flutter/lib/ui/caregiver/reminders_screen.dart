@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -54,7 +56,14 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
       live.done = false;
       live.updatedAt = DateTime.now().toIso8601String();
       _store.putReminder(live);
-      await _scheduler.scheduleReminder(live);
+      try {
+        await _scheduler.scheduleReminder(live);
+      } on ReminderScheduleException catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Couldn't reschedule: ${e.message}")),
+        );
+      }
     } else {
       await _store.markReminderDone(live.uid, scheduler: _scheduler);
     }
@@ -97,10 +106,13 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
     return reminders;
   }
 
+
   @override
   Widget build(BuildContext context) {
     final all = ref.watch(allRemindersProvider).value ?? const [];
-    final pending = _sortByTrigger(all.where((r) => !r.done).toList());
+    final pending = dedupePendingMedicationReminders(
+      _sortByTrigger(all.where((r) => !r.done).toList()),
+    );
     final done = all.where((r) => r.done).toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
@@ -187,7 +199,7 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _ReminderTile extends StatelessWidget {
+class _ReminderTile extends StatefulWidget {
   final ReminderEntity reminder;
   final VoidCallback onTap;
   final VoidCallback onToggle;
@@ -201,34 +213,88 @@ class _ReminderTile extends StatelessWidget {
   });
 
   @override
+  State<_ReminderTile> createState() => _ReminderTileState();
+}
+
+class _ReminderTileState extends State<_ReminderTile> {
+  /// Bumped each time the caregiver taps the toggle, so flutter_animate
+  /// re-runs the pulse + tint flash. Wrapping with `Animate(key: ...)` is
+  /// the canonical way to retrigger a one-shot animation.
+  int _pulse = 0;
+
+  void _handleToggle() {
+    HapticFeedback.lightImpact();
+    setState(() => _pulse += 1);
+    widget.onToggle();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      child: ListTile(
-        leading: IconButton(
-          icon: Icon(
-            reminder.done
-                ? Icons.check_circle
-                : Icons.radio_button_unchecked,
-            color: reminder.done
-                ? theme.colorScheme.primary
-                : theme.colorScheme.outline,
+    final reminder = widget.reminder;
+    return Animate(
+      key: ValueKey(_pulse),
+      effects: [
+        // Soft green-tinted glow + gentle scale pulse on toggle.
+        TintEffect(
+          duration: 600.ms,
+          color: theme.colorScheme.primary.withValues(alpha: 0.22),
+          curve: Curves.easeOut,
+        ),
+        ScaleEffect(
+          duration: 220.ms,
+          begin: const Offset(1, 1),
+          end: const Offset(1.02, 1.02),
+          curve: Curves.easeOut,
+        ),
+        ScaleEffect(
+          delay: 220.ms,
+          duration: 220.ms,
+          begin: const Offset(1.02, 1.02),
+          end: const Offset(1, 1),
+          curve: Curves.easeOutBack,
+        ),
+      ],
+      child: Card(
+        child: ListTile(
+          leading: IconButton(
+            icon: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              transitionBuilder: (child, animation) => ScaleTransition(
+                scale: animation,
+                child: FadeTransition(opacity: animation, child: child),
+              ),
+              child: Icon(
+                reminder.done
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked,
+                key: ValueKey(reminder.done),
+                color: reminder.done
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.outline,
+              ),
+            ),
+            tooltip: reminder.done ? 'Mark not done' : 'Mark done',
+            onPressed: _handleToggle,
           ),
-          tooltip: reminder.done ? 'Mark not done' : 'Mark done',
-          onPressed: onToggle,
-        ),
-        title: Text(
-          reminder.title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            decoration: reminder.done ? TextDecoration.lineThrough : null,
+          title: AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 220),
+            style: theme.textTheme.titleMedium!.copyWith(
+              decoration:
+                  reminder.done ? TextDecoration.lineThrough : null,
+              color: reminder.done
+                  ? theme.colorScheme.onSurfaceVariant
+                  : theme.colorScheme.onSurface,
+            ),
+            child: Text(reminder.title),
           ),
+          subtitle: Text(_subtitleFor(reminder)),
+          trailing: IconButton(
+            icon: const Icon(Icons.delete_outline),
+            onPressed: widget.onDelete,
+          ),
+          onTap: widget.onTap,
         ),
-        subtitle: Text(_subtitleFor(reminder)),
-        trailing: IconButton(
-          icon: const Icon(Icons.delete_outline),
-          onPressed: onDelete,
-        ),
-        onTap: onTap,
       ),
     );
   }

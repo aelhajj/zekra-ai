@@ -139,10 +139,12 @@ class _DisplayCluster {
 class _PendingPerson {
   final String name;
   final String? relationRole;
+  final String? gender;
   final String sourceClusterId;
   const _PendingPerson({
     required this.name,
     required this.relationRole,
+    required this.gender,
     required this.sourceClusterId,
   });
 }
@@ -284,6 +286,7 @@ class _ManageTabState extends State<ManageTab> {
         () => _PendingPerson(
           name: label.name,
           relationRole: label.relationRole,
+          gender: label.gender,
           sourceClusterId: entry.key,
         ),
       );
@@ -438,7 +441,7 @@ class _ManageTabState extends State<ManageTab> {
           _state = IngestDone(
             photoCount: result.photoCount,
             clusterCount: 0,
-            assignedCount: 0,
+            assignedCount: result.autoAssignedFaceCount,
             photoIds: result.photoIds,
           );
         });
@@ -451,9 +454,10 @@ class _ManageTabState extends State<ManageTab> {
           }
         });
       }
-    } catch (e) {
+    } catch (e, s) {
+      debugPrint('Ingest pipeline crashed: $e\n$s');
       setState(() {
-        _state = IngestError('Pipeline failed: $e');
+        _state = IngestError(e.toString());
       });
     }
   }
@@ -554,9 +558,6 @@ class _ManageTabState extends State<ManageTab> {
             photoIds: ids,
             store: _store,
             onReset: _reset,
-            onViewPeople: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => _PeopleListPage(store: _store)),
-            ),
           ),
         IngestError(message: final msg) => _ErrorView(
             message: msg,
@@ -601,6 +602,13 @@ class _UploadAreaState extends State<_UploadArea> {
     }
   }
 
+  Future<void> _takePhoto() async {
+    final taken = await _picker.pickImage(source: ImageSource.camera);
+    if (taken != null) {
+      setState(() => _selectedFiles.add(taken));
+    }
+  }
+
   void _removePhoto(int index) {
     setState(() => _selectedFiles.removeAt(index));
   }
@@ -619,158 +627,138 @@ class _UploadAreaState extends State<_UploadArea> {
     final peopleCount = widget.store.listPeople().length;
 
     return SingleChildScrollView(
-      padding: edgeInsets,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          gapMedium,
-          Text('Photo Ingest', style: theme.textTheme.headlineLarge),
+          gapSmall,
+          Text('Add photos', style: theme.textTheme.headlineLarge),
           gapSmall,
           Text(
-            'Upload photos to detect and cluster faces',
-            style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
+            peopleCount > 0
+                ? "$peopleCount ${peopleCount == 1 ? 'person' : 'people'} in the family so far"
+                : 'Add a few photos of family and close friends — Zekra learns their faces.',
+            style: theme.textTheme.bodyLarge
+                ?.copyWith(color: colors.onSurfaceVariant),
           ),
 
-          if (peopleCount > 0) ...[
-            gapSmall,
-            Text(
-              '$peopleCount people in database',
-              style: theme.textTheme.bodyMedium?.copyWith(color: colors.primary),
+          gapMedium,
+
+          // Primary CTA — opens the system multi-picker. Secondary camera
+          // affordance is a small inline pill so the bulk-pick path stays
+          // the obvious one.
+          FilledButton.icon(
+            onPressed: _pickPhotos,
+            icon: const Icon(Icons.photo_library_rounded, size: 22),
+            label: Text(
+              _selectedFiles.isEmpty
+                  ? 'Choose from photos'
+                  : 'Add more photos',
             ),
-          ],
-
-          gapLarge,
-
-          // Drop zone / picker
-          Semantics(
-            label: 'Select photos for face detection',
-            child: InkWell(
-              onTap: _pickPhotos,
-              borderRadius: BorderRadius.circular(16),
-              child: Container(
-                height: 180,
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: colors.outlineVariant,
-                    width: 2,
-                    strokeAlign: BorderSide.strokeAlignCenter,
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  color: colors.surfaceContainerHighest,
-                ),
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.add_photo_alternate, size: 48, color: colors.primary),
-                      gapSmall,
-                      Text(
-                        'Tap to select photos',
-                        style: theme.textTheme.titleMedium?.copyWith(color: colors.primary),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Select multiple photos of family and friends',
-                        style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                ),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(56),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
               ),
             ),
           ),
+          const SizedBox(height: 8),
+          TextButton.icon(
+            onPressed: _takePhoto,
+            icon: const Icon(Icons.photo_camera_outlined, size: 20),
+            label: const Text('Or take a photo now'),
+          ),
 
-          // Selected photos preview
+          // Selected photos preview — responsive grid scales for bulk.
           if (_selectedFiles.isNotEmpty) ...[
             gapMedium,
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  '${_selectedFiles.length} photos selected',
-                  style: theme.textTheme.titleMedium,
+                  '${_selectedFiles.length} ${_selectedFiles.length == 1 ? 'photo' : 'photos'} selected',
+                  style: theme.textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 TextButton(
                   onPressed: () => setState(() => _selectedFiles.clear()),
-                  child: const Text('Clear all'),
+                  child: const Text('Clear'),
                 ),
               ],
             ),
             gapSmall,
-            SizedBox(
-              height: 100,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: _selectedFiles.length,
-                itemBuilder: (context, index) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Stack(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Image.file(
-                            File(_selectedFiles[index].path),
-                            width: 100,
-                            height: 100,
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                        Positioned(
-                          top: 4,
-                          right: 4,
-                          child: GestureDetector(
-                            onTap: () => _removePhoto(index),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: colors.error,
-                                shape: BoxShape.circle,
-                              ),
-                              padding: const EdgeInsets.all(4),
-                              child: Icon(Icons.close, size: 16, color: colors.onError),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+            // GridView, not horizontal strip — bulk uploads of 20+ photos
+            // are unusable when squeezed into a single scrollable row.
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: _selectedFiles.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
               ),
+              itemBuilder: (context, index) {
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: Image.file(
+                        File(_selectedFiles[index].path),
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    Positioned(
+                      top: 4,
+                      right: 4,
+                      child: Material(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => _removePhoto(index),
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(Icons.close,
+                                size: 16, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
 
-            // Batch label
+            // Optional batch label — tucked under the photos so it doesn't
+            // grab attention before there's anything to label.
             gapMedium,
             TextField(
               controller: _batchLabelController,
               decoration: const InputDecoration(
-                labelText: 'Batch label (optional)',
-                hintText: 'e.g. Family reunion 2024',
+                hintText: 'Label this batch (optional, e.g. Family reunion 2024)',
               ),
             ),
 
-            // Upload button
             gapLarge,
             Semantics(
               label: 'Process ${_selectedFiles.length} photos for face detection',
               child: FilledButton.icon(
                 onPressed: _upload,
-                icon: const Icon(Icons.upload, size: 28),
-                label: Text('Process ${_selectedFiles.length} Photos'),
+                icon: const Icon(Icons.auto_awesome_rounded, size: 22),
+                label: Text(
+                  'Find faces in ${_selectedFiles.length} ${_selectedFiles.length == 1 ? 'photo' : 'photos'}',
+                ),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(60),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                ),
               ),
             ),
           ],
-
-          // Quick action: manage people manually
-          gapLarge,
-          const Divider(),
-          gapSmall,
-          OutlinedButton.icon(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => _PeopleListPage(store: widget.store)),
-            ),
-            icon: const Icon(Icons.people),
-            label: const Text('View / Add People Manually'),
-          ),
           gapLarge,
         ],
       ),
@@ -953,6 +941,10 @@ class _ReviewPanel extends StatelessWidget {
                       candidates: aggregated[dc.clusterId],
                       pendingPeople: pendingPeopleFor(dc.clusterId),
                       store: store,
+                      faceThumbnails: {
+                        for (final detection in review.detections)
+                          detection.faceId: detection.thumbnailPath,
+                      },
                       currentLabel: labelFor(dc),
                       selected: selectedIds.contains(dc.clusterId),
                       onLabelChanged: (label) =>
@@ -1123,6 +1115,13 @@ class _ClusterCard extends StatefulWidget {
   final List<FaceCandidate>? candidates;
   final List<_PendingPerson> pendingPeople;
   final ZekraStore store;
+
+  /// faceId → on-disk thumbnail path. Used to render every face in the
+  /// cluster, not just the 3 representatives. Confirming a cluster is
+  /// much easier when the caregiver can see all the photos that fell into
+  /// it before agreeing on a label.
+  final Map<String, String> faceThumbnails;
+
   final ClusterLabel currentLabel;
   final bool selected;
   final ValueChanged<ClusterLabel> onLabelChanged;
@@ -1137,6 +1136,7 @@ class _ClusterCard extends StatefulWidget {
     required this.candidates,
     required this.pendingPeople,
     required this.store,
+    required this.faceThumbnails,
     required this.currentLabel,
     required this.selected,
     required this.onLabelChanged,
@@ -1159,6 +1159,10 @@ class _ClusterCardState extends State<_ClusterCard> {
   /// face but defer kinship setup.
   String? _relationRole;
 
+  /// Optional gender (`'female' | 'male' | null`) used only to refine narrative
+  /// labels like sibling→sister/brother.
+  String? _gender;
+
   @override
   void initState() {
     super.initState();
@@ -1178,10 +1182,15 @@ class _ClusterCardState extends State<_ClusterCard> {
       case ExistingPersonLabel(personUid: final uid):
         _mode = 'existing';
         _selectedPersonUid = uid;
-      case NewPersonLabel(name: final name, relationRole: final role):
+      case NewPersonLabel(
+          name: final name,
+          relationRole: final role,
+          gender: final g,
+        ):
         _mode = 'new';
         _newNameController.text = name;
         _relationRole = role;
+        _gender = g;
       case SkipLabel():
         _mode = 'skip';
     }
@@ -1197,7 +1206,8 @@ class _ClusterCardState extends State<_ClusterCard> {
         final name = _newNameController.text.trim();
         if (name.isNotEmpty) {
           widget.onLabelChanged(
-            NewPersonLabel(name, relationRole: _relationRole),
+            NewPersonLabel(name,
+                relationRole: _relationRole, gender: _gender),
           );
         }
       default:
@@ -1293,34 +1303,50 @@ class _ClusterCardState extends State<_ClusterCard> {
 
             gapSmall,
 
-            // Thumbnails
-            if (cluster.representativeThumbnails.isNotEmpty) ...[
-              SizedBox(
-                height: 80,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: cluster.representativeThumbnails.length,
-                  itemBuilder: (context, index) {
-                    final path = cluster.representativeThumbnails[index];
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: File(path).existsSync()
-                            ? Image.file(File(path), width: 80, height: 80, fit: BoxFit.cover)
-                            : Container(
-                                width: 80,
-                                height: 80,
-                                color: colors.surfaceContainerHighest,
-                                child: Icon(Icons.face, color: colors.outlineVariant),
-                              ),
-                      ),
-                    );
-                  },
+            // Thumbnails — every face in the cluster, ordered by closeness
+            // to the centroid (representativeThumbnails first), then the
+            // remaining members. Lets the caregiver see all photos that
+            // fell into the cluster before agreeing on a label.
+            Builder(builder: (_) {
+              final ordered = <String>[
+                ...cluster.representativeThumbnails,
+                for (final fid in cluster.faceIds)
+                  if (widget.faceThumbnails[fid] != null &&
+                      !cluster.representativeThumbnails
+                          .contains(widget.faceThumbnails[fid]))
+                    widget.faceThumbnails[fid]!,
+              ];
+              if (ordered.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: 4, bottom: 8),
+                child: SizedBox(
+                  height: 88,
+                  child: ListView.builder(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: ordered.length,
+                    itemBuilder: (context, index) {
+                      final path = ordered[index];
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: File(path).existsSync()
+                              ? Image.file(File(path),
+                                  width: 88, height: 88, fit: BoxFit.cover)
+                              : Container(
+                                  width: 88,
+                                  height: 88,
+                                  color: colors.surfaceContainerHighest,
+                                  child: Icon(Icons.face,
+                                      color: colors.outlineVariant),
+                                ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              ),
-              gapSmall,
-            ],
+              );
+            }),
 
             // Candidate suggestions
             if (candidates != null && candidates.isNotEmpty) ...[
@@ -1416,7 +1442,8 @@ class _ClusterCardState extends State<_ClusterCard> {
                           'pending:${p.sourceClusterId}' == value,
                     );
                     widget.onLabelChanged(
-                      NewPersonLabel(pp.name, relationRole: pp.relationRole),
+                      NewPersonLabel(pp.name,
+                          relationRole: pp.relationRole, gender: pp.gender),
                     );
                   } else {
                     widget.onLabelChanged(ExistingPersonLabel(value));
@@ -1464,6 +1491,34 @@ class _ClusterCardState extends State<_ClusterCard> {
                     ),
                 ],
               ),
+              gapSmall,
+              Text(
+                'Gender (optional)',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final entry in const [
+                    ('female', 'Female'),
+                    ('male', 'Male'),
+                  ])
+                    ChoiceChip(
+                      label: Text(entry.$2),
+                      selected: _gender == entry.$1,
+                      onSelected: (selected) {
+                        setState(() {
+                          _gender = selected ? entry.$1 : null;
+                        });
+                        _emitLabel();
+                      },
+                    ),
+                ],
+              ),
             ],
           ],
         ),
@@ -1504,7 +1559,6 @@ class _DoneView extends StatefulWidget {
   final List<String> photoIds;
   final ZekraStore store;
   final VoidCallback onReset;
-  final VoidCallback onViewPeople;
 
   const _DoneView({
     required this.photoCount,
@@ -1513,7 +1567,6 @@ class _DoneView extends StatefulWidget {
     required this.photoIds,
     required this.store,
     required this.onReset,
-    required this.onViewPeople,
   });
 
   @override
@@ -1580,10 +1633,10 @@ class _DoneViewState extends State<_DoneView> {
           label: const Text('Upload More Photos'),
         ),
         gapSmall,
-        OutlinedButton.icon(
-          onPressed: widget.onViewPeople,
-          icon: const Icon(Icons.people),
-          label: const Text('View People'),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.check_rounded),
+          label: const Text('Back to People'),
         ),
         gapLarge,
       ],
@@ -1607,9 +1660,11 @@ class _PhotoMemoryRow extends StatelessWidget {
     required this.onChanged,
   });
 
-  /// People detected in this photo by the just-finished ingest run. Used to
-  /// pre-tag the memory so the caregiver doesn't repick names they already
-  /// labeled clusters with. Skips faces still unassigned to a person.
+  /// People associated with this photo from any source: faces ArcFace
+  /// auto-assigned + people the caregiver tagged in the attached memory.
+  /// Reading both means "I tagged Sarah here" shows up on the ingest-done
+  /// row even when face recognition missed her, instead of "No people
+  /// tagged yet" lying to the caregiver.
   List<PersonEntity> _peopleInPhoto() {
     final seen = <String>{};
     final out = <PersonEntity>[];
@@ -1617,6 +1672,11 @@ class _PhotoMemoryRow extends StatelessWidget {
       final person = face.person.target;
       if (person == null) continue;
       if (seen.add(person.uid)) out.add(person);
+    }
+    for (final memory in store.memoriesForPhoto(photo.uid)) {
+      for (final person in memory.people) {
+        if (seen.add(person.uid)) out.add(person);
+      }
     }
     return out;
   }
@@ -1729,7 +1789,8 @@ class _ErrorView extends StatelessWidget {
           children: [
             Icon(Icons.error_outline, size: 80, color: colors.error),
             gapMedium,
-            Text('Something went wrong', style: theme.textTheme.headlineMedium),
+            Text("Couldn't process those photos",
+                style: theme.textTheme.headlineMedium),
             gapSmall,
             Text(
               message,
@@ -1802,7 +1863,7 @@ class _PeopleListPageState extends State<_PeopleListPage> {
         onPressed: () async {
           final result = await Navigator.of(context).push<bool>(
             MaterialPageRoute(
-              builder: (_) => _PersonFormPage(store: widget.store),
+              builder: (_) => PersonFormPage(store: widget.store),
             ),
           );
           if (result == true) _refresh();
@@ -1879,7 +1940,7 @@ class _PersonCard extends StatelessWidget {
                 Navigator.pop(ctx);
                 final result = await Navigator.of(context).push<bool>(
                   MaterialPageRoute(
-                    builder: (_) => _PersonFormPage(store: store, existing: person),
+                    builder: (_) => PersonFormPage(store: store, existing: person),
                   ),
                 );
                 if (result == true) onChanged();
@@ -1955,7 +2016,7 @@ class _PersonDetailPage extends StatelessWidget {
             onPressed: () async {
               final result = await Navigator.of(context).push<bool>(
                 MaterialPageRoute(
-                  builder: (_) => _PersonFormPage(store: store, existing: person),
+                  builder: (_) => PersonFormPage(store: store, existing: person),
                 ),
               );
               if (result == true) {
@@ -2042,7 +2103,7 @@ class _PersonDetailPage extends StatelessWidget {
             onPressed: () async {
               final result = await Navigator.of(context).push<bool>(
                 MaterialPageRoute(
-                  builder: (_) => _MemoryFormPage(store: store, person: person),
+                  builder: (_) => _LegacyMemoryFormPage(store: store, person: person),
                 ),
               );
               if (result == true) onChanged();
@@ -2059,17 +2120,17 @@ class _PersonDetailPage extends StatelessWidget {
 
 // ─── Person form (add / edit) ─────────────────────────────────────────────
 
-class _PersonFormPage extends StatefulWidget {
+class PersonFormPage extends StatefulWidget {
   final ZekraStore store;
   final PersonEntity? existing;
 
-  const _PersonFormPage({required this.store, this.existing});
+  const PersonFormPage({required this.store, this.existing});
 
   @override
-  State<_PersonFormPage> createState() => _PersonFormPageState();
+  State<PersonFormPage> createState() => PersonFormPageState();
 }
 
-class _PersonFormPageState extends State<_PersonFormPage> {
+class PersonFormPageState extends State<PersonFormPage> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _descriptionController;
@@ -2172,17 +2233,17 @@ class _PersonFormPageState extends State<_PersonFormPage> {
 
 // ─── Memory form (add) ───────────────────────────────────────────────────
 
-class _MemoryFormPage extends StatefulWidget {
+class _LegacyMemoryFormPage extends StatefulWidget {
   final ZekraStore store;
   final PersonEntity person;
 
-  const _MemoryFormPage({required this.store, required this.person});
+  const _LegacyMemoryFormPage({required this.store, required this.person});
 
   @override
-  State<_MemoryFormPage> createState() => _MemoryFormPageState();
+  State<_LegacyMemoryFormPage> createState() => _LegacyMemoryFormPageState();
 }
 
-class _MemoryFormPageState extends State<_MemoryFormPage> {
+class _LegacyMemoryFormPageState extends State<_LegacyMemoryFormPage> {
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();

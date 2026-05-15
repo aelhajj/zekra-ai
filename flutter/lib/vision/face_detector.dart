@@ -3,12 +3,12 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
-/// Result of detecting a single face in an image.
 class DetectedFaceResult {
   final int x1, y1, x2, y2;
   final double score;
 
-  /// 5 key landmarks for ArcFace alignment: left eye, right eye, nose, left mouth, right mouth.
+  /// 5 landmarks for ArcFace alignment: left eye, right eye, nose, left mouth,
+  /// right mouth. Null when ML Kit returns a face without a full landmark set.
   final List<math.Point<double>>? landmarks;
 
   DetectedFaceResult({
@@ -25,21 +25,18 @@ class DetectedFaceResult {
   double get area => (x2 - x1).toDouble() * (y2 - y1).toDouble();
 }
 
-/// Face detector using Google ML Kit.
-///
-/// Replaces InsightFace SCRFD from the Python pipeline. Returns bounding boxes
-/// and landmarks for alignment before ArcFace embedding.
 class ZekraFaceDetector {
   late final _detector = FaceDetector(
     options: FaceDetectorOptions(
       enableLandmarks: true,
       enableContours: false,
       performanceMode: FaceDetectorMode.accurate,
-      minFaceSize: 0.03,
+      // Below 0.15, ML Kit emits noise + overlapping boxes for the same face
+      // that produce duplicate FaceDetectionEntity rows downstream.
+      minFaceSize: 0.15,
     ),
   );
 
-  /// Detect all faces in an image file.
   Future<List<DetectedFaceResult>> detect(String imagePath) async {
     final inputImage = InputImage.fromFilePath(imagePath);
     final faces = await _detector.processImage(inputImage);
@@ -60,14 +57,12 @@ class ZekraFaceDetector {
     }).toList();
   }
 
-  /// Detect the largest face in an image.
   Future<DetectedFaceResult?> detectLargest(String imagePath) async {
     final faces = await detect(imagePath);
     if (faces.isEmpty) return null;
     return faces.reduce((a, b) => a.area > b.area ? a : b);
   }
 
-  /// Extract 5-point landmarks for ArcFace alignment.
   List<math.Point<double>>? _extractLandmarks(Face face) {
     final leftEye = face.landmarks[FaceLandmarkType.leftEye];
     final rightEye = face.landmarks[FaceLandmarkType.rightEye];

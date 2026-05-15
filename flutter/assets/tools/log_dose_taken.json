@@ -1,0 +1,15 @@
+{
+  "name": "log_dose_taken",
+  "description": "Log a dose the patient took (past tense). Optional `medication` scopes to one drug. STEP=logged|nothing_due|unknown_med (+active list).",
+  "description_verbose": "ALWAYS call this when the patient says they took, had, or swallowed their medication, meds, pills, tablet, dose, or names a specific drug in past tense. This is the ONLY tool for medication confirmations — never use `make_note` for these. Examples that MUST trigger this tool: \"I just took my meds\", \"I took them\", \"I took my pills\", \"yes I took it\", \"already took my pills\", \"I had it this morning\", \"I swallowed the tablet\", \"I took my Metformin\". DO NOT CALL for future intent (no dose taken yet): \"I'll take it in the morning\", \"I will\", \"I'm going to take it\", \"remind me later\", \"in a minute\", \"after lunch\". For those, reply in prose only — no tool. Optional medication name scopes the log to one prescription; without it, every overdue dose today is logged. Returns STEP=logged|nothing_due|unknown_med. On STEP=unknown_med the tool echoes the active list under `active:` — use it to ask the patient which one they mean, or if the patient was clearly talking about something non-medical (plants, a walk, water), don't re-call the tool.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "medication": {
+        "type": "string",
+        "description": "Specific medication name, optional. Never a pronoun.",
+        "description_verbose": "Name of the medication, if the patient mentioned a specific one (e.g. 'Vyvanse'). Omit — leave empty — when the patient uses a pronoun ('it', 'them', 'this', 'that', 'one') or a generic word ('meds', 'pills', 'my medication'). Never pass a pronoun as the medication name."
+      }
+    }
+  }
+}

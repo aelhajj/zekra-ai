@@ -6,8 +6,6 @@ import '../models/entities.dart';
 import 'biometric_service.dart';
 import 'settings_repository.dart';
 
-// State machine for the dual-mode shell. See docs/decisions.md § 2026-04-26.
-
 enum AppMode { onboarding, patient, caregiver }
 
 class AppModeController extends Notifier<AppMode> {
@@ -70,6 +68,10 @@ class PatientProfileController extends Notifier<PatientProfileEntity?> {
   @override
   PatientProfileEntity? build() {
     _repo = PatientProfileRepository(ref.read(zekraStoreProvider));
+    final profile = _repo.get();
+    // Re-run save on load to reconcile SELF PersonEntity (mirror) with the
+    // canonical PatientProfileEntity, healing any divergence from direct writes.
+    if (profile != null) _repo.save(profile);
     return _repo.get();
   }
 
@@ -82,8 +84,6 @@ class PatientProfileController extends Notifier<PatientProfileEntity?> {
 final patientProfileProvider =
     NotifierProvider<PatientProfileController, PatientProfileEntity?>(
         PatientProfileController.new);
-
-// ─── Biometric service + availability ────────────────────────────────────────
 
 final biometricServiceProvider = Provider<BiometricService>((ref) {
   return BiometricService();

@@ -1,12 +1,5 @@
-// Multi-layer safety validation for clinically safe output.
-//
-// Layer 1: System prompt (baked-in rules in reply prompt)
-// Layer 2: Tool result sanitization (scrub KG data before the agent sees it)
-// Layer 3: Output validation (catch banned phrases in the final response)
-
 /// Phrases that must NEVER appear in patient-facing output.
 const bannedPhrases = <String>[
-  // Memory failure highlighting
   'you forgot',
   "you don't remember",
   "you can't remember",
@@ -21,7 +14,6 @@ const bannedPhrases = <String>[
   'you asked that already',
   'you just asked',
   'we talked about this',
-  // Recognition testing
   'do you know who',
   'do you recognize',
   'do you remember',
@@ -29,7 +21,6 @@ const bannedPhrases = <String>[
   'think hard',
   'try harder',
   'can you recall',
-  // Diagnostic / labeling
   'you have alzheimer',
   'your alzheimer',
   'your dementia',
@@ -40,22 +31,19 @@ const bannedPhrases = <String>[
   'memory loss',
   'memory problem',
   'cognitive decline',
-  // Condescending
   'good job remembering',
   "i'm proud of you for remembering",
   'see, you do remember',
 ];
 
-/// Single combined alternation pattern. One pass over the text catches every
-/// banned phrase regardless of overlap — sequential per-phrase replacement
-/// would skip the longer phrase if a shorter prefix had already been
-/// rewritten to `[...]` (e.g. "your memory has" vs "your memory is").
+// Single combined alternation: sequential per-phrase replacement would skip
+// the longer phrase if a shorter prefix had already been rewritten to `[...]`
+// (e.g. "your memory has" vs "your memory is").
 final _bannedPattern = RegExp(
   bannedPhrases.map((p) => '\\b${RegExp.escape(p)}\\b').join('|'),
   caseSensitive: false,
 );
 
-/// Result of validating an agent response.
 class ValidationResult {
   final bool isSafe;
   final List<String> flaggedPhrases;
@@ -70,10 +58,6 @@ class ValidationResult {
   });
 }
 
-/// Check agent output for banned phrases and return a sanitized version.
-///
-/// If banned phrases are found, they are redacted. The caller decides
-/// whether to use the sanitized version or regenerate.
 ValidationResult validateResponse(String text) {
   final matches = _bannedPattern.allMatches(text).toList();
   if (matches.isEmpty) {
@@ -95,28 +79,58 @@ ValidationResult validateResponse(String text) {
   );
 }
 
-// ─── Recoverable-failure steps ───────────────────────────────────────────────
-//
-// STEP sentinels that mean "the action FAILED but the model has enough info
-// to either ask the patient a clarification question or re-call the tool with
-// corrected args." Distinct from terminal steps (logged|marked|created|...)
-// where the action succeeded, and from soft-fail steps (nothing_due|no_pending)
-// where the patient should just be told plainly.
-//
-// chat_flow.dart uses these to (a) prepend strict instructions to the tool
-// result fed back to the model and (b) detect false-success prose
-// ("I've noted that you took it.") on the next response.
+// flutter_gemma 0.15 sometimes returns KV-cache garbage: coherent English then
+// mid-stream switch into Thai/Chinese/Arabic. No exception fires (chat_flow's
+// _isKvCacheCrash only catches LiteRT executor errors), so the patient sees
+// the corrupted reply and the next turn stays poisoned. Heuristic: count
+// script-family runs; a patient reply is effectively monolingual.
+bool looksLikeCorruptedResponse(String text) {
+  if (text.length < 20) return false;
+  var latinCount = 0;
+  var arabicCount = 0;
+  var cjkOrThaiCount = 0;
+  for (final rune in text.runes) {
+    if (rune < 0x80) {
+      if ((rune >= 0x41 && rune <= 0x5A) || (rune >= 0x61 && rune <= 0x7A)) {
+        latinCount++;
+      }
+    } else if (rune >= 0x0600 && rune <= 0x06FF) {
+      arabicCount++;
+    } else if ((rune >= 0x0E00 && rune <= 0x0E7F) ||
+        (rune >= 0x3000 && rune <= 0x9FFF) ||
+        (rune >= 0xAC00 && rune <= 0xD7AF)) {
+      cjkOrThaiCount++;
+    } else if (rune >= 0x00C0 && rune <= 0x024F) {
+      latinCount++;
+    }
+  }
+  // 10-char threshold ≈ a clause, not a stray accent or named entity.
+  final hasLatin = latinCount >= 10;
+  final hasArabic = arabicCount >= 10;
+  final hasCjkOrThai = cjkOrThaiCount >= 10;
+  final scriptsSeen =
+      (hasLatin ? 1 : 0) + (hasArabic ? 1 : 0) + (hasCjkOrThai ? 1 : 0);
+  return scriptsSeen >= 2;
+}
+
+// STEP sentinels meaning "the action FAILED but the model can ask a
+// clarification question or re-call the tool with corrected args." Distinct
+// from terminal steps (logged|marked|created) and soft-fail steps
+// (nothing_due|no_pending). chat_flow.dart uses these to prepend strict
+// instructions and detect false-success prose on the next response.
 const _recoverableFailureSteps = <String>[
   'unknown_med',
-  'unknown_reminder',
+  // `unknown_reminder` intentionally excluded — the strict "ask or re-call"
+  // nudge fought against the legitimate "narration, just acknowledge" path.
+  // reminders.dart's own guidance lets the model judge based on whether any
+  // pending title plausibly matches.
   'needs_title',
+  'needs_time',
   'duplicate_check',
   'no_match',
   'low_confidence',
 ];
 
-/// Returns the recoverable-failure STEP name found in [toolResult], or null
-/// when the result isn't one of them. Matches on `STEP=<name>` at any position.
 String? recoverableFailureStep(String toolResult) {
   for (final step in _recoverableFailureSteps) {
     if (toolResult.contains('STEP=$step')) return step;
@@ -124,14 +138,9 @@ String? recoverableFailureStep(String toolResult) {
   return null;
 }
 
-/// When [toolResult] is a recoverable failure, append a strict instruction
-/// to the result text so the model sees both the data AND the directive in
-/// the same tool-response frame. Returns the input unchanged otherwise.
-///
-/// This is the cheap, first-line guard against the model claiming success
-/// after the action failed (e.g. "I've noted that you took it" after
-/// `STEP=unknown_med`). chat_flow.dart adds a second-line guard (retry on
-/// statement-shaped response).
+/// First-line guard against the model claiming success after the action
+/// failed (e.g. "I've noted that you took it" after `STEP=unknown_med`).
+/// chat_flow.dart adds a second-line guard (retry on statement-shaped reply).
 String augmentIfRecoverableFailure(String toolResult) {
   if (recoverableFailureStep(toolResult) == null) return toolResult;
   return '$toolResult\n\n'
@@ -140,8 +149,6 @@ String augmentIfRecoverableFailure(String toolResult) {
       'question (end with a question mark), or re-call the tool with the '
       'corrected argument.';
 }
-
-// ─── Layer 2: Tool result sanitization ───────────────────────────────────────
 
 /// Subset of banned phrases that could appear in caregiver-authored KG data.
 const _kgToxicPhrases = <String>[
@@ -166,17 +173,11 @@ final _kgToxicPattern = RegExp(
   caseSensitive: false,
 );
 
-/// Hard cap on a single tool result fed back to the model. KV cache pressure
-/// from a runaway tool reply (a caregiver typo producing 100 duplicate med
-/// rows, a patient asking `lookup` with a noisy topic) can crash the LiteRT
-/// executor mid-stream. 2 KB ≈ 500 tokens — generous for any well-shaped
-/// tool reply, brutal for a pathological one. Truncated payloads get a
-/// trailing marker so the model knows it's incomplete.
+/// Hard cap on tool result size. KV cache pressure from a runaway tool reply
+/// (caregiver typo producing 100 duplicate med rows, noisy `lookup` topic)
+/// can crash the LiteRT executor mid-stream. 2 KB ≈ 500 tokens.
 const int _maxToolResultChars = 2000;
 
-/// Scrub KG data for phrases that would be harmful if the agent echoed them.
-/// Also enforces [_maxToolResultChars] so a runaway tool result can't blow
-/// the model's context window.
 String sanitizeToolResult(String text) {
   var result = text.replaceAll(_kgToxicPattern, '[redacted]');
   if (result.length > _maxToolResultChars) {

@@ -29,6 +29,12 @@ class PersonEntity {
   String? description;
   String? notes;
 
+  /// Optional gender used only to refine narrative labels like
+  /// sibling→sister/brother and parent→mother/father. Stored as a free
+  /// string with the convention `'female' | 'male' | null` (null = unknown,
+  /// fall back to gender-neutral term). Never used for filtering or logic.
+  String? gender;
+
   @Backlink('person')
   final faceDetections = ToMany<FaceDetectionEntity>();
 
@@ -46,6 +52,7 @@ class PersonEntity {
     this.dateOfBirth,
     this.description,
     this.notes,
+    this.gender,
   });
 }
 
@@ -385,7 +392,7 @@ class SettingsEntity {
     this.failedAttempts = 0,
     this.lockoutUntilMs,
     this.biometricEnabled = false,
-    this.speakRepliesEnabled = false,
+    this.speakRepliesEnabled = true,
   });
 }
 

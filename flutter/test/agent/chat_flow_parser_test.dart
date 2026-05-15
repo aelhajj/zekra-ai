@@ -10,11 +10,11 @@ import 'package:zekra/agent/chat_flow.dart';
 void main() {
   group('parseGemma4ToolCalls', () {
     test('returns empty when text contains no tool-call envelope', () {
-      expect(parseGemma4ToolCallsForTesting('hello, how are you?'), isEmpty);
+      expect(parseGemma4ToolCalls('hello, how are you?'), isEmpty);
     });
 
     test('parses a single empty-arg call', () {
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:check_meds{}<tool_call|>',
       );
       expect(calls, hasLength(1));
@@ -23,7 +23,7 @@ void main() {
     });
 
     test('parses a single string arg via the <|"|> quote token', () {
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:lookup{topic:<|"|>keys<|"|>}<tool_call|>',
       );
       expect(calls, hasLength(1));
@@ -32,7 +32,7 @@ void main() {
     });
 
     test('parses multiple calls in one text', () {
-      final calls = parseGemma4ToolCallsForTesting('''
+      final calls = parseGemma4ToolCalls('''
 prelude prose
 <|tool_call>call:check_meds{}<tool_call|>
 some interleaving
@@ -43,7 +43,7 @@ trailing prose
     });
 
     test('parses bool and number args without quote tokens', () {
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:create_reminder{title:<|"|>pills<|"|>,'
         'trigger_at:<|"|>5pm<|"|>,confirm:true}<tool_call|>',
       );
@@ -56,7 +56,7 @@ trailing prose
     });
 
     test('handles unicode inside string values', () {
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:make_note{topic:<|"|>café<|"|>,'
         'content:<|"|>près de la cuisine<|"|>}<tool_call|>',
       );
@@ -71,7 +71,7 @@ trailing prose
       // The tool-call regex uses dotAll, but JSON itself doesn't tolerate raw
       // newlines in strings — we expect this to surface as a parse failure
       // and the call to be dropped (logged to debugPrint), not crash.
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:make_note{topic:<|"|>keys<|"|>,'
         'content:<|"|>on the\nkitchen counter<|"|>}<tool_call|>',
       );
@@ -81,7 +81,7 @@ trailing prose
     });
 
     test('drops a malformed call but keeps siblings', () {
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:lookup{topic:<|"|>keys<|"|>}<tool_call|>'
         '<|tool_call>call:bad{not valid json at all}<tool_call|>'
         '<|tool_call>call:check_meds{}<tool_call|>',
@@ -91,26 +91,26 @@ trailing prose
 
     test('returns empty when only the open marker is present', () {
       expect(
-        parseGemma4ToolCallsForTesting('<|tool_call>call:lookup{topic:'),
+        parseGemma4ToolCalls('<|tool_call>call:lookup{topic:'),
         isEmpty,
       );
     });
 
     test('returns empty when only the close marker is present', () {
-      expect(parseGemma4ToolCallsForTesting('}<tool_call|>'), isEmpty);
+      expect(parseGemma4ToolCalls('}<tool_call|>'), isEmpty);
     });
 
     test('skips empty tool name', () {
       // Pathological — but the regex `\w+` requires at least one char, so
       // this won't even match. Ensure no exception.
       expect(
-        parseGemma4ToolCallsForTesting('<|tool_call>call:{}<tool_call|>'),
+        parseGemma4ToolCalls('<|tool_call>call:{}<tool_call|>'),
         isEmpty,
       );
     });
 
     test('handles whitespace around args body', () {
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:lookup{ topic : <|"|>keys<|"|> }<tool_call|>',
       );
       expect(calls, hasLength(1));
@@ -121,7 +121,7 @@ trailing prose
       // Gemma 4 sometimes echoes the JSON-Schema definition shape and emits
       // args wrapped in `properties:{...}` instead of flat. Without unwrap,
       // dispatchTool reads the inner keys as null and rejects the call.
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:make_note{properties:{topic:<|"|>remote<|"|>,'
         'content:<|"|>on the counter<|"|>}}<tool_call|>',
       );
@@ -136,7 +136,7 @@ trailing prose
     test('unwraps deeply nested `properties` wrappers', () {
       // Belt-and-braces: if Gemma double-nests (`properties:{properties:{}}`),
       // the loop in `_gemma4ArgsToMap` peels both layers.
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:make_note{properties:{properties:{'
         'topic:<|"|>remote<|"|>,content:<|"|>on the counter<|"|>}}}'
         '<tool_call|>',
@@ -152,7 +152,7 @@ trailing prose
       // Gemma 4 also emits the schema shape with siblings — `kind:"object"`,
       // `type:"object"`, sometimes `required:[...]`. The actual args still
       // live under `properties`; the siblings are noise we drop.
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:make_note{kind:<|"|>object<|"|>,'
         'properties:{content:<|"|>on the counter<|"|>,topic:<|"|>remote<|"|>}}'
         '<tool_call|>',
@@ -169,7 +169,7 @@ trailing prose
       // Some prompt templates condition the model on `arguments:{...}`
       // (the OpenAI / Anthropic tool-call convention). Treat it identically
       // to `properties` so a leaked template doesn't stall the dispatch.
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:lookup{arguments:{topic:<|"|>keys<|"|>}}<tool_call|>',
       );
       expect(calls, hasLength(1));
@@ -179,7 +179,7 @@ trailing prose
     test('drops trailing comma before close brace', () {
       // Gemma 4 frequently emits a trailing comma — strict jsonDecode rejects
       // it. The pre-clean step strips it so we don't fall back to salvage.
-      final calls = parseGemma4ToolCallsForTesting(
+      final calls = parseGemma4ToolCalls(
         '<|tool_call>call:lookup{topic:<|"|>keys<|"|>,}<tool_call|>',
       );
       expect(calls, hasLength(1));

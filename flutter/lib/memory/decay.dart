@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import '../models/enums.dart';
 
 /// Freshness thresholds per NoteKind: (freshLimit, hedgeLimit).
@@ -31,14 +29,4 @@ FreshnessTier freshnessTier(
   if (age < threshold.$1) return FreshnessTier.fresh;
   if (age < threshold.$2) return FreshnessTier.hedge;
   return FreshnessTier.stale;
-}
-
-/// Frequency-weighted recency score for ranking note alternatives.
-///
-/// score = count * recencyFactor
-/// Recency decays over days: 1.0 at t=0, ~0.5 at 24h, ~0.33 at 48h.
-double recallScore(int count, DateTime lastObserved) {
-  final ageHours = math.max(DateTime.now().difference(lastObserved).inSeconds / 3600.0, 0.0);
-  final recency = 1.0 / (1.0 + ageHours / 24.0);
-  return count * recency;
 }

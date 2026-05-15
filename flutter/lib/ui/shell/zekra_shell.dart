@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -34,12 +36,19 @@ class ZekraShell extends ConsumerStatefulWidget {
 
 class _ZekraShellState extends ConsumerState<ZekraShell>
     with WidgetsBindingObserver {
+  /// Periodic in-app prune so a long foreground session doesn't accumulate
+  /// stale `object` notes (24h expiry) or finished reminders between the
+  /// resume-time sweeps. Cadence is coarse — note decay thresholds are in
+  /// hours/days, not seconds, so a 15-min tick is plenty.
+  static const _pruneInterval = Duration(minutes: 15);
+  Timer? _pruneTimer;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _runResumeTasks();
+      _runMaintenance();
       final payload = widget.coldTapPayload;
       if (payload != null && payload.isNotEmpty) {
         Navigator.of(context).push(
@@ -49,10 +58,12 @@ class _ZekraShellState extends ConsumerState<ZekraShell>
         );
       }
     });
+    _pruneTimer = Timer.periodic(_pruneInterval, (_) => _runPruneSweep());
   }
 
   @override
   void dispose() {
+    _pruneTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -60,26 +71,37 @@ class _ZekraShellState extends ConsumerState<ZekraShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _runResumeTasks();
+      _runMaintenance();
     }
   }
 
-  Future<void> _runResumeTasks() async {
+  /// Resume-time maintenance — top up the 14-day notification window for
+  /// active MedSchedules (only needed when waking from background), then
+  /// run the prune sweep shared with the periodic timer.
+  Future<void> _runMaintenance() async {
     final store = ref.read(zekraStoreProvider);
     final materializer = ref.read(medScheduleMaterializerProvider);
     for (final schedule in store.listActiveSchedules()) {
-      await materializer.materialize(schedule);
+      final result = await materializer.materialize(schedule);
+      if (!result.success) {
+        debugPrint(
+          '[medMaterializer] resume topup for ${schedule.medication}: '
+          '${result.summary()}',
+        );
+      }
     }
-    // Two-pass note prune: explicit eventExpires first (event-category notes),
-    // then category-driven stale sweep (volatile after 24h, slow_decay after
-    // 7d). Without the second sweep, "keys on the kitchen counter" stays
-    // forever and `lookup` keeps surfacing it days after the patient's last
-    // observation, leading the agent to hallucinate stale locations.
+    _runPruneSweep();
+  }
+
+  /// Shared by resume + the periodic in-app timer. Two-pass note prune:
+  /// explicit eventExpires first (event-category notes), then category-
+  /// driven stale sweep (object after 24h, routine after 7d). Then reap
+  /// finished reminders so today_summary doesn't carry leftovers forward.
+  void _runPruneSweep() {
+    if (!mounted) return;
+    final store = ref.read(zekraStoreProvider);
     pruneExpiredNotes(store);
     pruneStaleNotes(store);
-    // Reap completed reminders + past-trigger medication reminders that have
-    // already had their dose either taken or skipped, so today_summary's
-    // "Due today" doesn't carry yesterday's leftovers forward.
     pruneFinishedReminders(store);
   }
 

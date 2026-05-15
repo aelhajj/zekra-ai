@@ -3,22 +3,19 @@ import 'package:uuid/uuid.dart';
 import 'face_embedder.dart';
 import 'math_utils.dart' as vec;
 
-// ─── Constants ───────────────────────────────────────────────────────────────
-
 const defaultEps = 0.45;
 const defaultMinSamples = 2;
 const defaultMergeMinCosine = 0.45;
 const defaultTemporalBonus = 0.15;
 const temporalGapYears = 2;
 
-// ─── Data classes ────────────────────────────────────────────────────────────
-
 class Cluster {
   final String clusterId;
   final List<String> faceIds;
   final List<double> centroid;
   final List<String> representativeThumbnails;
-  final (String, String)? dateRange; // (earliest, latest) ISO date strings
+  /// (earliest, latest) ISO date strings.
+  final (String, String)? dateRange;
 
   const Cluster({
     required this.clusterId,
@@ -69,12 +66,9 @@ class MergeHint {
   };
 }
 
-// ─── DBSCAN with co-occurrence constraint ────────────────────────────────────
-
-/// Cluster detected faces with a co-occurrence constraint.
-///
-/// Faces from the same photo can never end up in the same cluster.
-/// Noise points are promoted to singleton clusters.
+/// DBSCAN with a co-occurrence constraint: faces from the same photo are
+/// forced apart (distance 2.0) so they can never land in one cluster. Noise
+/// points are promoted to singleton clusters.
 List<Cluster> dbscanWithCoOccurrence(
   List<DetectedFace> detections, {
   Map<String, String?> photoDates = const {},
@@ -87,10 +81,8 @@ List<Cluster> dbscanWithCoOccurrence(
   final n = detections.length;
   final embeddings = detections.map((d) => d.embedding).toList();
 
-  // L2-normalize embeddings
   final normalized = embeddings.map(vec.l2Normalize).toList();
 
-  // Build cosine distance matrix
   final distanceMatrix = List.generate(n, (_) => List.filled(n, 0.0));
   for (var i = 0; i < n; i++) {
     for (var j = i + 1; j < n; j++) {
@@ -101,7 +93,6 @@ List<Cluster> dbscanWithCoOccurrence(
     }
   }
 
-  // Co-occurrence: inflate distance between faces from the same photo
   for (var i = 0; i < n; i++) {
     for (var j = i + 1; j < n; j++) {
       if (detections[i].photoId == detections[j].photoId) {
@@ -111,7 +102,6 @@ List<Cluster> dbscanWithCoOccurrence(
     }
   }
 
-  // Run DBSCAN
   final labels = _dbscan(distanceMatrix, eps: eps, minSamples: minSamples);
 
   return _labelsToClusters(
@@ -123,19 +113,16 @@ List<Cluster> dbscanWithCoOccurrence(
   );
 }
 
-/// Pure Dart DBSCAN on a precomputed distance matrix.
-///
-/// Returns a label for each point: ≥0 for cluster ID, -1 for noise.
+/// Returns a label per point: ≥0 for cluster ID, -1 for noise.
 List<int> _dbscan(
   List<List<double>> distanceMatrix, {
   required double eps,
   required int minSamples,
 }) {
   final n = distanceMatrix.length;
-  final labels = List.filled(n, -1); // -1 = unvisited/noise
+  final labels = List.filled(n, -1);
   var clusterId = 0;
 
-  // Find neighbors within eps for each point
   List<int> regionQuery(int p) {
     final neighbors = <int>[];
     for (var q = 0; q < n; q++) {
@@ -152,11 +139,10 @@ List<int> _dbscan(
 
     final neighbors = regionQuery(i);
     if (neighbors.length < minSamples) {
-      labels[i] = -1; // noise
+      labels[i] = -1;
       continue;
     }
 
-    // Expand cluster
     labels[i] = clusterId;
     final seeds = neighbors.toList();
     var j = 0;
@@ -171,7 +157,7 @@ List<int> _dbscan(
           }
         }
       }
-      if (labels[q] == -1) labels[q] = clusterId; // was noise, now border
+      if (labels[q] == -1) labels[q] = clusterId;
       j++;
     }
 
@@ -190,7 +176,6 @@ List<Cluster> _labelsToClusters({
 }) {
   final clusters = <Cluster>[];
 
-  // Real clusters
   final uniqueLabels = labels.where((l) => l >= 0).toSet().toList()..sort();
   for (final label in uniqueLabels) {
     final memberIndices = <int>[];
@@ -206,7 +191,6 @@ List<Cluster> _labelsToClusters({
     ));
   }
 
-  // Noise → singletons
   for (var i = 0; i < labels.length; i++) {
     if (labels[i] == -1) {
       clusters.add(_buildCluster(
@@ -231,7 +215,6 @@ Cluster _buildCluster({
 }) {
   const uuid = Uuid();
 
-  // Compute centroid as L2-normalized mean
   final dim = normalized[0].length;
   final mean = List.filled(dim, 0.0);
   for (final idx in memberIndices) {
@@ -244,7 +227,6 @@ Cluster _buildCluster({
   }
   final centroid = vec.l2Normalize(mean);
 
-  // Pick representative thumbnails closest to centroid
   final distances = memberIndices.map((idx) => 1.0 - vec.dot(normalized[idx], centroid)).toList();
   final sortedLocalIndices = List.generate(memberIndices.length, (i) => i)
     ..sort((a, b) => distances[a].compareTo(distances[b]));
@@ -255,7 +237,6 @@ Cluster _buildCluster({
 
   final faceIds = memberIndices.map((i) => detections[i].faceId).toList();
 
-  // Date range from EXIF
   final memberDates = <String>[];
   for (final idx in memberIndices) {
     final date = photoDates[detections[idx].photoId];
@@ -274,8 +255,6 @@ Cluster _buildCluster({
     dateRange: dateRange,
   );
 }
-
-// ─── Merge suggestions ───────────────────────────────────────────────────────
 
 /// Suggest cluster pairs that might represent the same person across ages.
 List<MergeHint> proposeMerges(
@@ -314,7 +293,7 @@ List<MergeHint> proposeMerges(
   return hints.take(topN).toList();
 }
 
-/// Check whether merging two clusters would violate co-occurrence.
+/// Returns an error message if merging would violate co-occurrence, else null.
 String? validateMerge(
   Cluster clusterA,
   Cluster clusterB,
@@ -330,7 +309,6 @@ String? validateMerge(
   return null;
 }
 
-/// Merge two clusters, recomputing centroid and representatives.
 Cluster mergeClusterPair(
   Cluster clusterA,
   Cluster clusterB, {
@@ -342,7 +320,6 @@ Cluster mergeClusterPair(
 }) {
   final combinedFaceIds = [...clusterA.faceIds, ...clusterB.faceIds];
 
-  // Recompute centroid
   final embeddings = combinedFaceIds
       .where((fid) => faceEmbeddings.containsKey(fid))
       .map((fid) => vec.l2Normalize(faceEmbeddings[fid]!))
@@ -360,7 +337,6 @@ Cluster mergeClusterPair(
   }
   final centroid = vec.l2Normalize(mean);
 
-  // Representative thumbnails closest to new centroid
   final faceIdsWithEmbeddings = combinedFaceIds
       .where((fid) => faceEmbeddings.containsKey(fid))
       .toList();
@@ -375,7 +351,6 @@ Cluster mergeClusterPair(
       .where((t) => t.isNotEmpty)
       .toList();
 
-  // Merge date ranges
   final memberDates = <String>[];
   for (final fid in combinedFaceIds) {
     final photoId = facePhotos[fid];
@@ -398,10 +373,7 @@ Cluster mergeClusterPair(
   );
 }
 
-/// Walk transitive redirects until a stable id is reached.
-///
-/// `redirect` maps absorbed → surviving; this returns whatever id `from` chains
-/// up to. For non-merged clusters the input id passes through unchanged.
+/// Walk transitive `absorbed → surviving` redirects to a stable id.
 String resolveRoot(String from, Map<String, String> redirect) {
   var current = from;
   while (redirect.containsKey(current)) {
@@ -410,9 +382,8 @@ String resolveRoot(String from, Map<String, String> redirect) {
   return current;
 }
 
-/// Build a flat redirect map from [mergePairs] with transitive chains
-/// pre-resolved. Returned map has every absorbed id pointing directly at its
-/// final surviving root, so consumers don't need to walk the chain themselves.
+/// Flat redirect map with transitive chains pre-resolved. Every absorbed id
+/// points directly at its final surviving root.
 Map<String, String> buildRedirectMap(List<List<String>> mergePairs) {
   final redirect = <String, String>{};
   for (final pair in mergePairs) {
@@ -421,16 +392,13 @@ Map<String, String> buildRedirectMap(List<List<String>> mergePairs) {
     if (surviving == absorbed) continue;
     redirect[absorbed] = surviving;
   }
-  // Flatten transitive chains: absorbed → ... → root collapses to absorbed → root.
   for (final key in redirect.keys.toList()) {
     redirect[key] = resolveRoot(key, redirect);
   }
   return redirect;
 }
 
-/// Apply a list of merge operations to the cluster set.
-///
-/// Each merge pair is [survivingId, absorbedId]. Transitive chains are resolved.
+/// Each merge pair is `[survivingId, absorbedId]`. Transitive chains resolved.
 List<Cluster> applyMerges(
   List<Cluster> clusters,
   List<List<String>> mergePairs,
@@ -438,7 +406,6 @@ List<Cluster> applyMerges(
 ) {
   if (mergePairs.isEmpty) return clusters;
 
-  // Build lookup dicts
   final faceEmbeddings = <String, List<double>>{};
   final faceThumbnails = <String, String>{};
   final facePhotos = <String, String>{};
@@ -480,27 +447,22 @@ List<Cluster> applyMerges(
   return clusterMap.values.toList();
 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
 bool _hasTemporalGap(
   (String, String)? rangeA,
   (String, String)? rangeB,
 ) {
   if (rangeA == null || rangeB == null) return false;
 
-  // Parse ISO date strings and compare
   final aEnd = DateTime.tryParse(rangeA.$2);
   final bStart = DateTime.tryParse(rangeB.$1);
   final bEnd = DateTime.tryParse(rangeB.$2);
   final aStart = DateTime.tryParse(rangeA.$1);
   if (aEnd == null || bStart == null || bEnd == null || aStart == null) return false;
 
-  // Sort by end date
   final (earlier, later) = aEnd.isBefore(bEnd)
       ? ((aStart, aEnd), (bStart, bEnd))
       : ((bStart, bEnd), (aStart, aEnd));
 
-  // Check non-overlapping
   if (earlier.$2.isAfter(later.$1) || earlier.$2.isAtSameMomentAs(later.$1)) return false;
 
   final gapDays = later.$1.difference(earlier.$2).inDays;

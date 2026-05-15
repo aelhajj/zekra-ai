@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/entities.dart';
+import 'mapbox_address_field.dart';
 
 // Form for the patient's own identity. Used in onboarding (step 2) and the
 // caregiver-mode profile-edit screen. Caller owns the [PatientProfileDraft]
@@ -78,7 +79,6 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
   late final TextEditingController _name;
   late final TextEditingController _preferredName;
   late final TextEditingController _description;
-  late final TextEditingController _homeAddress;
 
   @override
   void initState() {
@@ -86,7 +86,6 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
     _name = TextEditingController(text: widget.draft.name);
     _preferredName = TextEditingController(text: widget.draft.preferredName);
     _description = TextEditingController(text: widget.draft.description);
-    _homeAddress = TextEditingController(text: widget.draft.homeAddress);
   }
 
   @override
@@ -94,7 +93,6 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
     _name.dispose();
     _preferredName.dispose();
     _description.dispose();
-    _homeAddress.dispose();
     super.dispose();
   }
 
@@ -126,78 +124,203 @@ class _PatientProfileFormState extends State<PatientProfileForm> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _name,
-          decoration: const InputDecoration(
-            labelText: 'Full name *',
-            helperText: 'Required',
-          ),
-          textInputAction: TextInputAction.next,
-          autocorrect: false,
-          textCapitalization: TextCapitalization.words,
-          onChanged: (v) {
-            widget.draft.name = v;
-            _notify();
-          },
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _preferredName,
-          decoration: const InputDecoration(
-            labelText: 'Preferred name (optional)',
-            helperText: 'What the patient likes to be called',
-          ),
-          textInputAction: TextInputAction.next,
-          textCapitalization: TextCapitalization.words,
-          onChanged: (v) {
-            widget.draft.preferredName = v;
-            _notify();
-          },
-        ),
-        const SizedBox(height: 16),
-        InkWell(
-          onTap: _pickDateOfBirth,
-          child: InputDecorator(
-            decoration: const InputDecoration(
-              labelText: 'Date of birth (optional)',
+        _FieldGroup(
+          children: [
+            _LabeledField(
+              icon: Icons.person_outline_rounded,
+              label: 'Full name',
+              required: true,
+              child: TextField(
+                controller: _name,
+                decoration: const InputDecoration(
+                  hintText: 'Their full name',
+                ),
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                textCapitalization: TextCapitalization.words,
+                onChanged: (v) {
+                  widget.draft.name = v;
+                  _notify();
+                },
+              ),
             ),
-            child: Text(
-              widget.draft.dateOfBirth.isEmpty
-                  ? 'Tap to choose'
-                  : widget.draft.dateOfBirth,
-              style: Theme.of(context).textTheme.bodyLarge,
+            _LabeledField(
+              icon: Icons.tag_faces_rounded,
+              label: 'Preferred name',
+              child: TextField(
+                controller: _preferredName,
+                decoration: const InputDecoration(
+                  hintText: 'What they like to be called',
+                ),
+                textInputAction: TextInputAction.next,
+                textCapitalization: TextCapitalization.words,
+                onChanged: (v) {
+                  widget.draft.preferredName = v;
+                  _notify();
+                },
+              ),
             ),
-          ),
+            _LabeledField(
+              icon: Icons.cake_outlined,
+              label: 'Date of birth',
+              child: Builder(
+                builder: (context) {
+                  final theme = Theme.of(context);
+                  final fill =
+                      theme.inputDecorationTheme.fillColor ??
+                          theme.colorScheme.surfaceContainer;
+                  return InkWell(
+                    onTap: _pickDateOfBirth,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 18),
+                      decoration: BoxDecoration(
+                        color: fill,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        widget.draft.dateOfBirth.isEmpty
+                            ? 'Tap to choose a date'
+                            : widget.draft.dateOfBirth,
+                        style: TextStyle(
+                          fontSize: 18,
+                          color: widget.draft.dateOfBirth.isEmpty
+                              ? theme.colorScheme.onSurfaceVariant
+                              : theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _description,
-          decoration: const InputDecoration(
-            labelText: 'About the patient (optional)',
-            helperText: 'Background, interests, things you want the app to remember',
-          ),
-          minLines: 2,
-          maxLines: 4,
-          textCapitalization: TextCapitalization.sentences,
-          onChanged: (v) {
-            widget.draft.description = v;
-            _notify();
-          },
+        const SizedBox(height: 20),
+        _FieldGroup(
+          children: [
+            _LabeledField(
+              icon: Icons.notes_rounded,
+              label: 'About them',
+              child: TextField(
+                controller: _description,
+                decoration: const InputDecoration(
+                  hintText: 'Background, interests, things to know',
+                ),
+                minLines: 3,
+                maxLines: 5,
+                textCapitalization: TextCapitalization.sentences,
+                onChanged: (v) {
+                  widget.draft.description = v;
+                  _notify();
+                },
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _homeAddress,
-          decoration: const InputDecoration(
-            labelText: 'Home address',
-          ),
-          minLines: 2,
-          maxLines: 3,
-          textCapitalization: TextCapitalization.words,
-          onChanged: (v) {
-            widget.draft.homeAddress = v;
-            _notify();
-          },
+        const SizedBox(height: 20),
+        _FieldGroup(
+          children: [
+            _LabeledField(
+              icon: Icons.home_outlined,
+              label: 'Home address',
+              required: true,
+              child: MapboxAddressField(
+                initialValue: widget.draft.homeAddress,
+                onChanged: (v) {
+                  widget.draft.homeAddress = v;
+                  _notify();
+                },
+              ),
+            ),
+          ],
         ),
+      ],
+    );
+  }
+}
+
+/// Card-like grouping with a soft surface so related fields read as one
+/// block. Replaces the bare vertical stack of floating-label TextFields.
+class _FieldGroup extends StatelessWidget {
+  final List<Widget> children;
+  const _FieldGroup({required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        // Pale lavender-tinted card — same hue family as the scaffold so
+        // it doesn't read as "yellow paper on lavender desk" the way pure
+        // white did. Lifted ~3 shades brighter than the scaffold.
+        color: const Color(0xFFFCF9FD),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.4),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const SizedBox(height: 16),
+            children[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Bold label + leading icon above a borderless-ish input. Replaces the
+/// floating-label TextField look that the user called "meh".
+class _LabeledField extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool required;
+  final Widget child;
+
+  const _LabeledField({
+    required this.icon,
+    required this.label,
+    required this.child,
+    this.required = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 20, color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: theme.colorScheme.onSurface,
+                letterSpacing: 0.2,
+              ),
+            ),
+            if (!required) ...[
+              const SizedBox(width: 6),
+              Text(
+                'optional',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        child,
       ],
     );
   }

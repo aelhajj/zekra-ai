@@ -1,0 +1,9 @@
+{
+  "name": "check_meds",
+  "description": "Today's medication status: due, taken, overdue.",
+  "description_verbose": "Check today's medication status: what is due and what has been taken. Use when the patient asks about their pills, medication, or whether they have already taken a dose today.",
+  "parameters": {
+    "type": "object",
+    "properties": {}
+  }
+}

@@ -1,0 +1,64 @@
+import 'package:flutter/material.dart';
+
+import 'events_screen.dart';
+import 'meds_screen.dart';
+import 'reminders_screen.dart';
+
+/// Care-plan hub: reminders, events, and medications in one screen with an
+/// inner TabBar.
+class CarePlanScreen extends StatelessWidget {
+  const CarePlanScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    // Inner screens use their own Scaffolds; transparent so the shell
+    // gradient bleeds through.
+    final base = Theme.of(context);
+    final transparent = base.copyWith(
+      scaffoldBackgroundColor: Colors.transparent,
+      canvasColor: Colors.transparent,
+    );
+    return Theme(
+      data: transparent,
+      child: DefaultTabController(
+        length: 3,
+        child: Column(
+          children: const [
+            _CarePlanTabBar(),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  RemindersScreen(),
+                  EventsScreen(),
+                  MedsScreen(),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CarePlanTabBar extends StatelessWidget {
+  const _CarePlanTabBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surface,
+      child: TabBar(
+        labelColor: theme.colorScheme.primary,
+        unselectedLabelColor: theme.colorScheme.onSurfaceVariant,
+        indicatorColor: theme.colorScheme.primary,
+        tabs: const [
+          Tab(icon: Icon(Icons.alarm_outlined), text: 'Reminders'),
+          Tab(icon: Icon(Icons.event_outlined), text: 'Events'),
+          Tab(icon: Icon(Icons.medication_outlined), text: 'Meds'),
+        ],
+      ),
+    );
+  }
+}

@@ -338,7 +338,7 @@
     },
     {
       "id": "7:1589612987192252504",
-      "lastPropertyId": "8:5759842738994894624",
+      "lastPropertyId": "9:5208001487204842906",
       "name": "PersonEntity",
       "properties": [
         {
@@ -382,6 +382,11 @@
         {
           "id": "8:5759842738994894624",
           "name": "relationship",
+          "type": 9
+        },
+        {
+          "id": "9:5208001487204842906",
+          "name": "gender",
           "type": 9
         }
       ],

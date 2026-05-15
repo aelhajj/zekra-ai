@@ -1,0 +1,9 @@
+{
+  "name": "whos_with_me",
+  "description": "Identify a face via the camera. STEP=identified|low_confidence|self|no_match|no_face|cancelled|unavailable|error.",
+  "description_verbose": "Identify a person near the patient using the camera. Call when patient asks 'who is this', 'who's with me', or wants to know about a face in front of them. Opens camera, captures, matches against the people graph. Returns STEP=identified|low_confidence|self|no_match|no_face|cancelled|unavailable|error. STEP=self means the camera caught the patient's own face — reply warmly with \"That's you, <name>.\"",
+  "parameters": {
+    "type": "object",
+    "properties": {}
+  }
+}

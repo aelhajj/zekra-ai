@@ -78,106 +78,146 @@ Future<DemoSeedSummary> seedDemoFamily(
   String iso(DateTime d) => d.toIso8601String();
 
   // ─── People ──────────────────────────────────────────────────────────────
-  final omar = PersonEntity(
+  // Canadian family across three generations — parents (so siblings hang off
+  // a shared parent in the family-tree view), siblings, spouse, daughter +
+  // son-in-law, family doctor.
+  final helen = PersonEntity(
     uid: uuid.v4(),
-    name: 'Omar',
-    description: 'Your husband. You met in Beirut in 1968.',
+    name: 'Helen',
+    description: 'Your mother. Kept the family together for sixty years.',
+    gender: 'female',
   );
-  final sarah = PersonEntity(
+  final edward = PersonEntity(
     uid: uuid.v4(),
-    name: 'Sarah',
+    name: 'Edward',
+    description: 'Your father. Worked the rail line out of Sudbury.',
+    gender: 'male',
+  );
+  final james = PersonEntity(
+    uid: uuid.v4(),
+    name: 'James',
+    description: 'Your older brother. Lives in Halifax with his boat.',
+    gender: 'male',
+  );
+  final margaret = PersonEntity(
+    uid: uuid.v4(),
+    name: 'Margaret',
+    description: 'Your younger sister. Schoolteacher in Toronto.',
+    gender: 'female',
+  );
+  final william = PersonEntity(
+    uid: uuid.v4(),
+    name: 'William',
+    description: 'Your younger brother. Engineer in Calgary.',
+    gender: 'male',
+  );
+  final robert = PersonEntity(
+    uid: uuid.v4(),
+    name: 'Robert',
+    description: 'Your husband. You met at McGill in 1968.',
+    gender: 'male',
+  );
+  final catherine = PersonEntity(
+    uid: uuid.v4(),
+    name: 'Catherine',
     description: 'Your daughter. Lives nearby, visits often, brings the kids.',
+    gender: 'female',
   );
-  final mike = PersonEntity(
+  final david = PersonEntity(
     uid: uuid.v4(),
-    name: 'Mike',
-    description: "Sarah's husband. Loves cooking and old films.",
+    name: 'David',
+    description: "Catherine's husband. Loves cooking and old films.",
+    gender: 'male',
   );
-  final layla = PersonEntity(
+  final drMacKenzie = PersonEntity(
     uid: uuid.v4(),
-    name: 'Layla',
-    description: 'Your younger sister. Calls every Sunday.',
-  );
-  final drKhoury = PersonEntity(
-    uid: uuid.v4(),
-    name: 'Dr. Khoury',
+    name: 'Dr. MacKenzie',
     description: 'Your family doctor for the past twelve years.',
   );
 
   onProgress?.call('Writing people, memories, events…');
-  for (final p in [omar, sarah, mike, layla, drKhoury]) {
+  final everyone = [
+    helen, edward, james, margaret, william,
+    robert, catherine, david, drMacKenzie,
+  ];
+  for (final p in everyone) {
     store.putPerson(p);
   }
 
   // ─── Relationships (atomic kinship + non-kin tags) ───────────────────────
-  // Kinship (directional or symmetric, written via writeRelationship which
-  // handles inverses). Patient is SELF.
-  store.writeRelationship(self.uid, omar.uid, RelationType.spouse);
-  store.writeRelationship(self.uid, sarah.uid, RelationType.parent);
-  store.writeRelationship(sarah.uid, mike.uid, RelationType.spouse);
-  store.writeRelationship(self.uid, layla.uid, RelationType.sibling);
-  store.writeRelationship(self.uid, drKhoury.uid, RelationType.doctor);
+  // Parents → SELF and SELF's siblings (so the family-tree layout hangs all
+  // four of them off the shared parent unit and reads as one generation).
+  for (final parent in [helen, edward]) {
+    for (final child in [self, james, margaret, william]) {
+      store.writeRelationship(parent.uid, child.uid, RelationType.parent);
+    }
+  }
+  // Spouse, daughter, son-in-law, doctor.
+  store.writeRelationship(self.uid, robert.uid, RelationType.spouse);
+  store.writeRelationship(self.uid, catherine.uid, RelationType.parent);
+  store.writeRelationship(catherine.uid, david.uid, RelationType.spouse);
+  store.writeRelationship(self.uid, drMacKenzie.uid, RelationType.doctor);
 
   // ─── Memories ────────────────────────────────────────────────────────────
   final memWedding = MemoryEntity(
     uid: uuid.v4(),
-    title: "Sarah's wedding, 1995",
+    title: "Catherine's wedding, 1995",
     description:
-        'A summer afternoon in the village. Mike wore the cream suit, '
-        'Sarah carried jasmine. You danced with Omar to the dabke.',
-    date: '1995-07-18',
+        'An autumn afternoon at the lake in Muskoka. David wore the cream '
+        'suit, Catherine carried wildflowers. You danced with Robert under '
+        'the maples turning red.',
+    date: '1995-09-23',
   );
   final memHoneymoon = MemoryEntity(
     uid: uuid.v4(),
-    title: 'Honeymoon in Beirut, 1972',
+    title: 'Honeymoon in Banff, 1972',
     description:
-        'You and Omar took the long bus ride down to Beirut. The corniche '
-        'at sunset, fish on the rocks at Raouché, café strong as oil.',
+        'You and Robert rode the train west to the Rockies. Lake Louise '
+        'turquoise in the morning, elk on the road at dusk, coffee strong '
+        'enough to wake the mountains.',
     date: '1972-09-04',
   );
   final memChristmas = MemoryEntity(
     uid: uuid.v4(),
-    title: 'Christmas dinner, 2014',
+    title: 'Christmas at the cottage, 2014',
     description:
-        'The whole family at the long table — Sarah and Mike brought their '
-        'first baby, Layla flew in from Paris. You made the kibbeh.',
+        'The whole family up at the cottage — Catherine and David brought '
+        'the new baby, Margaret drove up from Toronto in the snow. You made '
+        'the tourtière and the butter tarts came out perfect.',
     date: '2014-12-25',
   );
   for (final m in [memWedding, memHoneymoon, memChristmas]) {
     store.putMemory(m);
   }
   // Tag memories to people via the backlink-bearing side.
-  omar.memories.addAll([memWedding, memHoneymoon, memChristmas]);
-  sarah.memories.addAll([memWedding, memChristmas]);
-  mike.memories.add(memWedding);
-  layla.memories.add(memChristmas);
-  for (final p in [omar, sarah, mike, layla]) {
+  robert.memories.addAll([memWedding, memHoneymoon, memChristmas]);
+  catherine.memories.addAll([memWedding, memChristmas]);
+  david.memories.add(memWedding);
+  margaret.memories.add(memChristmas);
+  for (final p in [robert, catherine, david, margaret]) {
     store.putPerson(p);
   }
 
   // ─── Events today ────────────────────────────────────────────────────────
-  // 3pm visit with Sarah, plus a doctor's appointment late afternoon. Stored
-  // as full ISO so _EventCard can extract the time component.
-  final visitWithSarah = EventEntity(
+  final visitWithCatherine = EventEntity(
     uid: uuid.v4(),
-    title: 'Sarah is coming over',
-    description: 'Afternoon visit, tea on the balcony.',
+    title: 'Catherine is coming over',
+    description: 'Afternoon visit, tea on the porch.',
     eventDate: iso(dateOnly.add(const Duration(hours: 15))),
     eventType: 'visit',
-  )..person.target = sarah;
+  )..person.target = catherine;
   final docAppt = EventEntity(
     uid: uuid.v4(),
-    title: 'Check-up with Dr. Khoury',
+    title: 'Check-up with Dr. MacKenzie',
     description: 'Routine appointment.',
     eventDate: iso(dateOnly.add(const Duration(hours: 17, minutes: 30))),
     eventType: 'appointment',
-  )..person.target = drKhoury;
-  for (final e in [visitWithSarah, docAppt]) {
+  )..person.target = drMacKenzie;
+  for (final e in [visitWithCatherine, docAppt]) {
     store.putEvent(e);
   }
 
-  // ─── Med schedule (and the materializer will spawn its reminders on the
-  //     next app-resume cycle, so we don't double-schedule here). ───────────
+  // ─── Med schedule ───────────────────────────────────────────────────────
   final donepezil = MedScheduleEntity(
     uid: uuid.v4(),
     medication: 'Donepezil',
@@ -187,28 +227,25 @@ Future<DemoSeedSummary> seedDemoFamily(
   );
   store.putMedSchedule(donepezil);
 
-  // ─── Reminders (non-medication: a freeform todo + an event-linked one) ──
+  // ─── Reminders ──────────────────────────────────────────────────────────
   final waterPlants = ReminderEntity(
     uid: uuid.v4(),
-    title: 'Water the basil on the balcony',
+    title: 'Water the geraniums on the porch',
   );
-  final callLayla = ReminderEntity(
+  final callMargaret = ReminderEntity(
     uid: uuid.v4(),
-    title: 'Call Layla on Sunday',
+    title: 'Call Margaret on Sunday',
     content: 'She calls every Sunday at 11.',
     triggerAt: iso(dateOnly.add(const Duration(days: 1, hours: 11))),
-  )..person.target = layla;
-  for (final r in [waterPlants, callLayla]) {
+  )..person.target = margaret;
+  for (final r in [waterPlants, callMargaret]) {
     store.putReminder(r);
   }
 
   // ─── Reference photos (optional — folders may be empty) ─────────────────
-  // We embed face vectors here so the patient "Who's with me?" flow can
-  // recognise the seeded family on a fresh install without going through the
-  // caregiver ingest workflow first.
   var totalPhotos = 0;
   var totalFaces = 0;
-  for (final p in [omar, sarah, mike, layla, drKhoury]) {
+  for (final p in everyone) {
     onProgress?.call('Adding photos for ${p.name}…');
     final result = await seedPhotosForPerson(
       person: p,
@@ -220,8 +257,8 @@ Future<DemoSeedSummary> seedDemoFamily(
   }
 
   return DemoSeedSummary(
-    people: 5,
-    relationships: 5,
+    people: everyone.length,
+    relationships: 12,
     memories: 3,
     events: 2,
     reminders: 2,
