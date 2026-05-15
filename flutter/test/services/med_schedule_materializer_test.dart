@@ -55,9 +55,10 @@ void main() {
 
       // now = midnight so neither dose has passed today.
       final now = DateTime(2026, 5, 1, 0, 0);
-      final created = await materializer.materialize(schedule, now: now);
+      final result = await materializer.materialize(schedule, now: now);
 
-      expect(created, hasLength(28));
+      expect(result.created, hasLength(28));
+      expect(result.success, isTrue);
       expect(scheduler.scheduled, hasLength(28));
       expect(handle.zekra.remindersForMedSchedule('s1'), hasLength(28));
     });
@@ -69,9 +70,9 @@ void main() {
       // now = 09:00 → today's 08:00 dose is in the past, so we expect
       // 14 days * 2 doses - 1 missed = 27.
       final now = DateTime(2026, 5, 1, 9, 0);
-      final created = await materializer.materialize(schedule, now: now);
+      final result = await materializer.materialize(schedule, now: now);
 
-      expect(created, hasLength(27));
+      expect(result.created, hasLength(27));
     });
 
     test('is idempotent — second call creates no new reminders', () async {
@@ -82,8 +83,8 @@ void main() {
       final first = await materializer.materialize(schedule, now: now);
       final second = await materializer.materialize(schedule, now: now);
 
-      expect(first, hasLength(14));
-      expect(second, isEmpty);
+      expect(first.created, hasLength(14));
+      expect(second.created, isEmpty);
       expect(handle.zekra.remindersForMedSchedule('s1'), hasLength(14));
     });
 
