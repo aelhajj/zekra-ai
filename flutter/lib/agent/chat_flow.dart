@@ -436,16 +436,40 @@ const _schemaNoiseKeys = {
 
 Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   if (raw.trim().isEmpty) return const {};
-  var jsonish = raw.replaceAll(_gemma4StringQuote, '"');
-  jsonish = jsonish.replaceAllMapped(
-    RegExp(r'(?<![\w"])([a-zA-Z_]\w*)\s*:'),
-    (m) => '"${m.group(1)}":',
-  );
+  // Walk segments split by `<|"|>` so key-quoting only runs OUTSIDE string
+  // literals. Naively swapping `<|"|>` for `"` first lets the key-quoting
+  // regex match inner colons (e.g. `Grocery list: milk` → quotes `list:` as
+  // a key and breaks the JSON). Verified on-device 2026-05-15.
+  final segments = raw.split(_gemma4StringQuote);
+  final buffer = StringBuffer();
+  for (var i = 0; i < segments.length; i++) {
+    if (i.isOdd) {
+      final escaped =
+          segments[i].replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+      buffer
+        ..write('"')
+        ..write(escaped)
+        ..write('"');
+    } else {
+      buffer.write(
+        segments[i].replaceAllMapped(
+          RegExp(r'(?<![\w"])([a-zA-Z_]\w*)\s*:'),
+          (m) => '"${m.group(1)}":',
+        ),
+      );
+    }
+  }
+  var jsonish = buffer.toString();
   // featherless-ai strips `<|"|>` before it reaches us, leaving bare values
   // like `"title":call my daughter`. Wrap unquoted non-scalar values.
+  // The negative-lookahead consumes whitespace then rejects already-quoted
+  // / array / object / keyword starts — `\s*["\[{]` inside the lookahead
+  // closes the loophole where the engine backtracked `\s*` to zero and
+  // then re-quoted an already-quoted value (regression introduced when the
+  // segment-walk rewrite landed).
   jsonish = jsonish.replaceAllMapped(
     RegExp(
-      r'":\s*(?!["\[{]|true\b|false\b|null\b)([^,}\]]+?)(?=\s*(?:[,}\]]|$))',
+      r'":\s*(?!\s*["\[{]|true\b|false\b|null\b)([^,}\]]+?)(?=\s*(?:[,}\]]|$))',
     ),
     (m) {
       final value = m.group(1)!.trim();

@@ -248,6 +248,24 @@ trailing prose
       );
     });
 
+    test('preserves colons inside string values (regression: r3_07 grocery)', () {
+      expect(
+        gemma4ArgsToMapForTesting(
+          'note:<|"|>Grocery list: milk, bread, butter<|"|>',
+        ),
+        {'note': 'Grocery list: milk, bread, butter'},
+      );
+    });
+
+    test('preserves keyword-like substrings inside string values', () {
+      expect(
+        gemma4ArgsToMapForTesting(
+          'note:<|"|>Eva is looking for a task: written on a piece of paper<|"|>',
+        ),
+        {'note': 'Eva is looking for a task: written on a piece of paper'},
+      );
+    });
+
     test('throws on unparseable garbage so caller can drop the call', () {
       expect(
         () => gemma4ArgsToMapForTesting('not valid json at all'),
