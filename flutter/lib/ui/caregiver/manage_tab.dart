@@ -714,14 +714,33 @@ class _UploadAreaState extends State<_UploadArea> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  '${_selectedFiles.length} ${_selectedFiles.length == 1 ? 'photo' : 'photos'} selected',
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.collections_outlined,
+                          size: 16, color: colors.onPrimaryContainer),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${_selectedFiles.length} ${_selectedFiles.length == 1 ? 'photo' : 'photos'} ready',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: colors.onPrimaryContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                TextButton(
+                TextButton.icon(
                   onPressed: () => setState(() => _selectedFiles.clear()),
-                  child: const Text('Clear'),
+                  icon: const Icon(Icons.close, size: 18),
+                  label: const Text('Clear'),
                 ),
               ],
             ),
@@ -734,49 +753,68 @@ class _UploadAreaState extends State<_UploadArea> {
               itemCount: _selectedFiles.length,
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 3,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
               ),
               itemBuilder: (context, index) {
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: Image.file(
-                        File(_selectedFiles[index].path),
-                        fit: BoxFit.cover,
+                return DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.10),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
                       ),
-                    ),
-                    Positioned(
-                      top: 4,
-                      right: 4,
-                      child: Material(
-                        color: Colors.black.withValues(alpha: 0.55),
-                        shape: const CircleBorder(),
-                        child: InkWell(
-                          customBorder: const CircleBorder(),
-                          onTap: () => _removePhoto(index),
-                          child: const Padding(
-                            padding: EdgeInsets.all(4),
-                            child: Icon(Icons.close,
-                                size: 16, color: Colors.white),
+                    ],
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Image.file(
+                          File(_selectedFiles[index].path),
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        top: 4,
+                        right: 4,
+                        child: Material(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () => _removePhoto(index),
+                            child: const Padding(
+                              padding: EdgeInsets.all(4),
+                              child: Icon(Icons.close,
+                                  size: 16, color: Colors.white),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 );
               },
             ),
 
             // Optional batch label — tucked under the photos so it doesn't
-            // grab attention before there's anything to label.
+            // grab attention before there's anything to label. Outlined
+            // input + label-icon affordance makes it discoverable as a
+            // useful-but-skippable touch.
             gapMedium,
             TextField(
               controller: _batchLabelController,
-              decoration: const InputDecoration(
-                hintText: 'Label this batch (optional, e.g. Family reunion 2024)',
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.label_outline, size: 20),
+                labelText: 'Label this batch (optional)',
+                hintText: 'e.g. Family reunion 2024',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
               ),
             ),
 
