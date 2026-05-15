@@ -460,13 +460,13 @@ Map<String, dynamic> _gemma4ArgsToMap(String raw) {
     }
   }
   var jsonish = buffer.toString();
-  // featherless-ai strips `<|"|>` before it reaches us, leaving bare values
-  // like `"title":call my daughter`. Wrap unquoted non-scalar values.
-  // The negative-lookahead consumes whitespace then rejects already-quoted
-  // / array / object / keyword starts — `\s*["\[{]` inside the lookahead
-  // closes the loophole where the engine backtracked `\s*` to zero and
-  // then re-quoted an already-quoted value (regression introduced when the
-  // segment-walk rewrite landed).
+  // Defensive: wrap unquoted non-scalar values that slip through without the
+  // `<|"|>` envelope (rare on-device wire glitches). The negative-lookahead
+  // consumes whitespace then rejects already-quoted / array / object /
+  // keyword starts — `\s*["\[{]` inside the lookahead closes the loophole
+  // where the engine backtracked `\s*` to zero and then re-quoted an
+  // already-quoted value (regression introduced when the segment-walk
+  // rewrite landed).
   jsonish = jsonish.replaceAllMapped(
     RegExp(
       r'":\s*(?!\s*["\[{]|true\b|false\b|null\b)([^,}\]]+?)(?=\s*(?:[,}\]]|$))',

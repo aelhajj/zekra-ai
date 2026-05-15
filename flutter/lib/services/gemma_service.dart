@@ -82,8 +82,7 @@ class GemmaService implements LlmService {
       // template, which conflicts with the model's SFT-trained `<|tool_call>`
       // wire format. Tool firing breaks. The wire format example in the
       // system prompt + the SFT weights carry routing; chat_flow.dart's
-      // parser handles emission. HF backend keeps the JSON schemas
-      // (featherless needs OpenAI format) — that's a separate path.
+      // parser handles emission.
       modelType: ModelType.gemma4,
       isThinking: false,
       tools: const [],
@@ -134,9 +133,9 @@ class GemmaService implements LlmService {
     required Map<String, dynamic> toolArgs,
     required String toolResult,
   }) async {
-    // On-device would need to addQueryChunk three turns into the KV cache,
-    // double-counting tokens vs the HF inline-history path. Fall back to a
-    // regular send — slower but correct, the model still picks the right tool.
+    // Synthetic precall would need to addQueryChunk three turns into the KV
+    // cache, double-counting tokens. Fall back to a regular send — slower but
+    // correct, the model still picks the right tool.
     final chat = _requireChat();
     await chat.addQueryChunk(Message.text(text: userText, isUser: true));
     return _drainAsync(chat.generateChatResponseAsync());

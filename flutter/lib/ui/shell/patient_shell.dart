@@ -11,7 +11,6 @@ import '../../auth/settings_repository.dart';
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
-import '../../services/speech_service.dart';
 import '../patient/chat_tab.dart';
 import '../patient/help_screen.dart';
 import '../patient/stories_tab.dart';
@@ -79,8 +78,17 @@ class _PatientShellState extends ConsumerState<PatientShell> {
                     children: [
                       _TodayBody(
                         hasFamily: hasFamily,
-                        onTalk: (text) =>
-                            _openChat(context, initialMessage: text),
+                        onTalk: (text) {
+                          // Empty transcript means "tap to talk" — push chat
+                          // and let it start listening there. Non-empty would
+                          // be an inline transcript handoff (unused now that
+                          // the tile no longer captures speech itself).
+                          if (text == null || text.isEmpty) {
+                            _openChat(context, startListening: true);
+                          } else {
+                            _openChat(context, initialMessage: text);
+                          }
+                        },
                         onIdentify: () =>
                             _openChat(context, initialMessage: "Who's with me?"),
                         onHelp: () => Navigator.of(context).push(
@@ -121,12 +129,19 @@ class _PatientShellState extends ConsumerState<PatientShell> {
     );
   }
 
-  void _openChat(BuildContext context, {String? initialMessage}) {
+  void _openChat(
+    BuildContext context, {
+    String? initialMessage,
+    bool startListening = false,
+  }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
           appBar: AppBar(title: const Text('Chat')),
-          body: ChatTab(initialMessage: initialMessage),
+          body: ChatTab(
+            initialMessage: initialMessage,
+            startListening: startListening,
+          ),
         ),
       ),
     );
@@ -363,117 +378,27 @@ class _ActionTile extends StatelessWidget {
   }
 }
 
-/// Press-and-hold dictation tile. Primary CTA on the patient home for the
-/// "I can't type any more, just want to ask" case. Press → mic opens, partial
-/// transcript shown live. Release → final transcript routes into [ChatTab]
-/// via its existing `initialMessage` auto-send path, so the patient never
-/// touches a Send button.
-///
-/// Owns its own [SpeechService] — cheap to construct, lazy-inits on the
-/// first press so the mic permission prompt fires only when actually needed.
-class _TalkTile extends StatefulWidget {
+/// Primary home CTA. Tap → push [ChatTab] with `startListening: true` so the
+/// mic engages inside chat, not on the tile. Eliminates the previous
+/// home-tile speech capture path which raced with the platform recognizer and
+/// left the tile stuck in "Sending…". Now the tile is purely a navigation
+/// surface — speech lives in one place, the chat screen.
+class _TalkTile extends StatelessWidget {
+  /// Invoked with empty string — the parent uses that signal to push chat
+  /// with `startListening: true`. (Non-empty values are reserved for direct
+  /// text handoffs from other entry points.)
   final void Function(String transcript) onTranscript;
   const _TalkTile({required this.onTranscript});
-
-  @override
-  State<_TalkTile> createState() => _TalkTileState();
-}
-
-enum _TalkState { idle, listening }
-
-class _TalkTileState extends State<_TalkTile> {
-  final _speech = SpeechService();
-  String _partial = '';
-  _TalkState _state = _TalkState.idle;
-
-  @override
-  void dispose() {
-    _speech.cancel();
-    super.dispose();
-  }
-
-  /// Tap-to-toggle, mirroring the chat tab's mic. First tap arms the
-  /// recognizer (3s silence auto-stops, same dementia-friendly window we
-  /// tuned for chat); second tap mid-listen cancels without sending.
-  ///
-  /// The previous press-and-hold pattern raced badly with the speech
-  /// service — a tap too short to register as a "hold" started and stopped
-  /// before the platform recognizer engaged, leaving the tile stuck in
-  /// "Sending…" or firing an empty transcript.
-  Future<void> _onTap() async {
-    // ANY tap that isn't on an idle tile cancels the in-flight session and
-    // resets to idle. Without this the tile got "stuck" in `processing` if
-    // the chat handoff happened but the user navigated back without the
-    // session being torn down — `processing` is a transient state, not a
-    // long-lived one, so a tap is the right way out.
-    if (_state != _TalkState.idle) {
-      setState(() => _state = _TalkState.idle);
-      await _speech.cancel();
-      return;
-    }
-    HapticFeedback.mediumImpact();
-    setState(() {
-      _state = _TalkState.listening;
-      _partial = '';
-    });
-    await _speech.start(
-      pauseFor: const Duration(seconds: 3),
-      listenFor: const Duration(seconds: 60),
-      onPartial: (partial) {
-        if (mounted) setState(() => _partial = partial);
-      },
-      onFinal: (text) {
-        if (!mounted) return;
-        final trimmed = text.trim();
-        if (trimmed.isEmpty) {
-          setState(() => _state = _TalkState.idle);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text("Didn't catch that — try again"),
-              duration: Duration(seconds: 3),
-            ),
-          );
-          return;
-        }
-        // Hand off to chat and immediately drop back to idle. The chat
-        // route is pushed on top, so the user doesn't see the tile until
-        // they come back — and when they do, it's ready for the next tap
-        // instead of stuck in "Sending…".
-        widget.onTranscript(trimmed);
-        setState(() => _state = _TalkState.idle);
-      },
-      onError: (message) {
-        if (!mounted) return;
-        setState(() => _state = _TalkState.idle);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(message),
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      },
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final active = _state == _TalkState.listening;
-    final onTileColor = active ? colors.onError : colors.onPrimary;
-
-    final label = switch (_state) {
-      _TalkState.idle => 'Tap to talk',
-      _TalkState.listening => 'Listening… tap to cancel',
-    };
+    const label = 'Tap to talk';
 
     // Warm, friendly. Subtle two-stop gradient for depth without being flashy
     // — top-left a touch deeper than bottom-right, lit-from-below feel.
-    // Listening state shifts to coral so the active state is unambiguous but
-    // still inviting, not alarming.
-    final gradientColors = active
-        ? const [Color(0xFFD9694E), Color(0xFFE38B72)]
-        : const [Color(0xFF6E4D8A), Color(0xFF8B6BA8)];
+    const gradientColors = [Color(0xFF6E4D8A), Color(0xFF8B6BA8)];
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -493,7 +418,10 @@ class _TalkTileState extends State<_TalkTile> {
             borderRadius: BorderRadius.circular(24),
           ),
           child: InkWell(
-            onTap: _onTap,
+            onTap: () {
+              HapticFeedback.mediumImpact();
+              onTranscript('');
+            },
             child: Semantics(
               button: true,
               label: 'Tap to talk to Zekra',
@@ -509,31 +437,17 @@ class _TalkTileState extends State<_TalkTile> {
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
-                        active ? Icons.mic : Icons.mic_none,
+                        Icons.mic_none,
                         size: 32,
-                        color: onTileColor,
+                        color: colors.onPrimary,
                       ),
                     ),
                     const SizedBox(width: 18),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            label,
-                            style: theme.textTheme.headlineMedium
-                                ?.copyWith(color: onTileColor),
-                          ),
-                          if (active && _partial.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              _partial,
-                              style: theme.textTheme.bodyLarge
-                                  ?.copyWith(color: onTileColor),
-                            ),
-                          ],
-                        ],
+                      child: Text(
+                        label,
+                        style: theme.textTheme.headlineMedium
+                            ?.copyWith(color: colors.onPrimary),
                       ),
                     ),
                   ],

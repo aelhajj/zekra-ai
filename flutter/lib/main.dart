@@ -59,7 +59,7 @@ Future<void> main() async {
 
   // ZEKRA_OBJECTBOX_DIR lets the harness pool run multiple Flutter instances
   // side-by-side with their own store dirs; otherwise they corrupt each
-  // other's lock files. ZEKRA_NO_GEMMA=1 skips Gemma load for HF harness mode.
+  // other's lock files. ZEKRA_NO_GEMMA=1 skips Gemma load for non-LLM probes.
   final dir = await getApplicationDocumentsDirectory();
   appDocumentsPath = dir.path;
   final objectboxDirOverride = Platform.environment['ZEKRA_OBJECTBOX_DIR'];
@@ -125,7 +125,7 @@ Future<void> _loadArcFace() async {
 
 Future<void> _loadGemma(String docsPath) async {
   if (Platform.environment['ZEKRA_NO_GEMMA'] == '1') {
-    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (HF harness mode)');
+    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (non-LLM probe mode)');
     return;
   }
   try {
