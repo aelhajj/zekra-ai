@@ -97,7 +97,7 @@ class _IdentifyTabState extends State<IdentifyTab> {
 
     if (candidates.isEmpty) {
       setState(() => _errorMessage = "Zekra doesn't know this person yet. "
-          'Your caregiver can add their photos so you can remember them together.');
+          'Your caregiver can add their photos so Zekra recognises them next time.');
       return;
     }
 
