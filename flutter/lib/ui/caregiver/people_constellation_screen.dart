@@ -333,17 +333,24 @@ class _ConstellationState extends State<_Constellation>
 
   @override
   Widget build(BuildContext context) {
-    // Soft warm wash matching caregiverGradient — same family as the rest
-    // of the caregiver shell. A subtle radial spotlight in the centre
-    // anchors the eye on SELF without going dark-theme.
+    // Soft radial wash matching caregiverGradient — same family as the
+    // rest of the caregiver shell. A subtle spotlight in the centre
+    // anchors the eye on SELF. Brightness-aware so dark mode doesn't
+    // strand a cream wash inside an otherwise dark shell.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: RadialGradient(
           radius: 1.0,
-          colors: [
-            Color(0xFFFBF6EF), // bright warm cream (spot)
-            Color(0xFFEBE2EA), // dusty blush outer
-          ],
+          colors: isDark
+              ? const [
+                  Color(0xFF3A3447), // raised aubergine spot
+                  Color(0xFF272229), // mantle outer
+                ]
+              : const [
+                  Color(0xFFFBF6EF), // bright warm cream spot
+                  Color(0xFFEBE2EA), // dusty blush outer
+                ],
         ),
       ),
       child: InteractiveViewer(
