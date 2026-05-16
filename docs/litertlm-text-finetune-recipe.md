@@ -1,20 +1,23 @@
 # Text-only LoRA → `.litertlm` recipe for Gemma 4 on-device
 
-End-to-end reproduction of the working text-finetune `.litertlm` pipeline. This is the spiritual sibling of [`fine-tuned-gemma4-on-device.md`](fine-tuned-gemma4-on-device.md) (which targets the vision+language LoRA), narrowed to **text-only** SFT/ORPO LoRAs (e.g., `lora_care_dialogue/`).
+End-to-end reproduction of the working text-finetune `.litertlm` pipeline.
 
-> **Why this doc exists:** the proven vision-LoRA recipe was rewritten on 2026-04-26 and has held. Text-only fine-tunes through `merge_care_dialogue_lora.ipynb` produced six broken bundles before the **SP_Tokenizer splice fix** (2026-05-12). This doc bakes that fix into the recipe so you don't repeat the mistake. Source-of-truth diagnosis is in [`litertlm-bundle-quantization-2026-05-15.md`](litertlm-bundle-quantization-2026-05-15.md).
+> **THE ONE RECIPE THAT WORKS (validated 2026-05-15 by independent Claude session):** copy `notebooks/merge_lora.ipynb` (the vision-LoRA notebook), point Phase 1 at your text LoRA, and run Phase 2 unchanged — including `--task image_text_to_text` and the `add_hf_tokenizer()` call. The bundle exports as multimodal even though your LoRA is text-only, and chat output is coherent.
+>
+> **What does NOT work today:** `--task text_generation` via `notebooks/merge_care_dialogue_lora.ipynb` or `merge_care_dialogue_lora_e2b.ipynb`. That pipeline produces 6+ broken bundles per the 2026-05-15 troubleshooting doc — half-formed `<\|tool_call>` envelopes, mixed-language token spam, emoji walls. The 2026-05-15 SP_Tokenizer splice fix recovers usable bundles via [`scripts/splice_lora_into_base.py`](../scripts/splice_lora_into_base.py), but the cleaner path is to never produce broken bundles in the first place.
+>
+> **Why the vision recipe works for text LoRAs:** `--task image_text_to_text` exports a multimodal-aware embedder + tokenizer.json that the `tf_lite_prefill_decode` runtime expects. `--task text_generation` exports a different embedder (SIGSEGVs in `embedding_lookup::EvalHybrid` on-device) AND a different tokenizer.json with subtle special-token differences from what the LoRA-merged transformer was trained against. The "text-only optimization" of `--task text_generation` is not viable on Gemma 4 in `litert-torch` today.
+>
+> Companion doc: [`fine-tuned-gemma4-on-device.md`](fine-tuned-gemma4-on-device.md) for the original vision-LoRA recipe (the recipe is now identical for text-only — just swap the LoRA source).
 
 ## TL;DR
 
-For any text-only LoRA (q/k/v/o on language layers; no vision, no MLP, no embed):
+1. Train your text-only LoRA with Unsloth (q/k/v/o on language layers, attention-only).
+2. Merge with `model.save_pretrained_merged()`.
+3. Use **`notebooks/merge_lora.ipynb`** for export+bundle — change Phase 1 cells to load your text LoRA, leave Phase 2 unchanged.
+4. Result: 2.84 GB multimodal bundle that runs on Pixel 9 Pro GPU with full delegation.
 
-1. Train the LoRA with Unsloth (any text-only target_modules config), merge via `model.save_pretrained_merged()`.
-2. Export to `.tflite` via `litert-torch export_hf` with `--task text_generation` (NOT `image_text_to_text`) — text-only fine-tunes don't need vision tracing, but you still need both `litert-torch` patches loaded so the import succeeds.
-3. **Splice `SP_Tokenizer` byte-for-byte from the official base bundle** — do *not* call `add_hf_tokenizer()`. The HF tokenizer section produces wrong vocab IDs for the LoRA-merged transformer, and the symptom is on-device gibberish across **every** quantization recipe (so a flaky bundle is always tokenizer-first, not quant-first).
-4. Splice `tf_lite_embedder` and `tf_lite_per_layer_embedder` byte-for-byte from base too — your LoRA didn't touch the embed table, and our quantizer's embedder output crashes `embedding_lookup::EvalHybrid` on-device (SIGSEGV during prefill, wi4 packing).
-5. Bundle in the official 12-section order. Use the official `llm_metadata.pb` byte-for-byte.
-
-If you already have a broken bundle on disk, **don't re-export** — use [`scripts/splice_lora_into_base.py`](../scripts/splice_lora_into_base.py) to swap just the broken sections in place (~1 minute per bundle).
+If you have a broken bundle from `--task text_generation`, salvage with [`scripts/splice_lora_into_base.py --from-base SP_Tokenizer tf_lite_embedder tf_lite_per_layer_embedder`](../scripts/splice_lora_into_base.py). One-minute byte-level fix, no re-export.
 
 ---
 
