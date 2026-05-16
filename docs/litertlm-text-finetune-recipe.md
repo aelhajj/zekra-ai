@@ -320,6 +320,66 @@ If `[1]` says `HF_Tokenizer_Zlib` → the splice fix wasn't applied → bundle w
 
 ---
 
+## The actually-working shipping recipe (2026-05-15) — face-shell + care-wi8 splice
+
+Phase 3 above (SP_Tokenizer splice from base) produces a bundle that loads cleanly but had two persistent runtime issues for care-dialogue LoRA: `dyn-wi4-e2b` ANRs the app on the first chat turn (generation too slow), and `dyn-wi8` produced token salad on its own. Tested 8 care variants this way — none worked.
+
+What works: **take the proven face-LoRA bundle's structure and splice in only the care-LoRA's `prefill_decode`**, at **wi8 precision (not wi4)**. The face LoRA's bundle has fine-tuned embedders (204 MB vs base's 104 MB) at a less aggressive quant recipe; those produce well-behaved activations going into the LoRA-merged-and-quantized prefill_decode. wi8 (vs wi4) on the care prefill_decode is required for persona signal to survive quantization — wi4 muted the care persona to base-Gemma identity.
+
+### Inputs
+
+- `models/gemma4-e2b-faces/model.litertlm` — the proven-working GPU face-LoRA bundle (2.84 GB, `dynamic_wi4_afp32`, flag-OFF). Do not regenerate — this is the canonical shell.
+- `models/gemma4-e2b-care-fixed/model-dyn-wi8.litertlm` — care-dialogue LoRA-merged + `dynamic_wi8_afp32` export. On its own this bundle produced picnic (broken HF_Tokenizer_Zlib at section [1]); spliced this way it works because we use face's tokenizer + face's embedders.
+
+### Splice command
+
+```bash
+python scripts/splice_lora_into_base.py \
+  --lora-bundle models/gemma4-e2b-care-fixed/model-dyn-wi8.litertlm \
+  --base-bundle models/gemma4-e2b-faces/model.litertlm \
+  --output     models/gemma4-e2b-care-fixed/model-faceshell-care-wi8.litertlm \
+  --from-base  LlmMetadataProto HF_Tokenizer_Zlib \
+               tf_lite_embedder tf_lite_per_layer_embedder \
+               tf_lite_audio_encoder_hw tf_lite_audio_adapter tf_lite_end_of_audio \
+               tf_lite_vision_encoder tf_lite_vision_adapter tf_lite_end_of_vision \
+               tf_lite_mtp_drafter
+```
+
+Output: 3.98 GB. Section [1] = `HF_Tokenizer_Zlib` (face's — `SP_Tokenizer` fix from Phase 3 is NOT required when face's HF tokenizer is what surrounds the prefill_decode; the earlier SP/HF distinction mattered for the standalone care bundle, not for this splice).
+
+### Verified on-device (2026-05-15 21:41, Pixel 9 Pro)
+
+```
+backend: GPU
+Replacing 865/865 + 1533/1533 nodes (LITERT_CL) — full GPU delegation, single partition each
+GemmaService: model loaded
+GemmaService: session started (12 tools)
+GemmaService: warm-up done in 2663ms
+```
+
+Chat turn 1: clean, in-character Zekra reply.
+
+### Why this works when the SP_Tokenizer splice didn't
+
+| section | Phase-3 SP splice path | Face-shell splice path |
+|---|---|---|
+| `[1] tokenizer` | base `SP_Tokenizer` (4.7 MB) | face's `HF_Tokenizer_Zlib` (5.5 MB) |
+| `[2] embedder` | base (103.8 MB) | face's fine-tuned (204.5 MB, less aggressive quant) |
+| `[3] per_layer_embedder` | base (1284.5 MB) | face's (1177.6 MB) |
+| `[10] prefill_decode` | care `dyn-wi4` (1162 MB, ANR'd) or care `dyn-wi8` (2302 MB, picnic standalone) | care `dyn-wi8` (2302 MB, works in this shell) |
+
+The Phase-3 path mismatches base's aggressively-quantized embedder output with the LoRA-merged-and-quantized prefill_decode input. The numerical interaction triggers slow dequant paths on GPU (ANR at wi4) or wrong logits (picnic at wi8). The face shell's embedder was exported by the same `litert-torch` pipeline as the care `prefill_decode`, so the cross-section numerical conventions are compatible.
+
+### Constraint — E2B-only
+
+`wi8 prefill_decode` for E4B would be ~4.5 GB just for the language model, plus embedders + audio + vision = ~7-8 GB total. Android `lowmemorykiller` already killed this size class once (memory `project_e2b_is_ondevice_target`). On-device is E2B-only territory. Use HF Inference for E4B.
+
+### Open question — persona stability across long conversations
+
+Verified `warm-up done` + at least one clean chat turn on 2026-05-15. Long-conversation persona stability, tool-calling reliability across many turns, and behavioral fidelity vs the Mac/Ollama reference are not yet measured. Treat as "the first bundle that runs and sounds Zekra-shaped," not "production-ready."
+
+---
+
 ## Salvage path — fix existing broken bundles without re-export
 
 If you have already-exported bundles with the HF tokenizer and don't want to burn another 25-min Colab cycle:
