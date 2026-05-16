@@ -177,7 +177,7 @@ Other Google E2B artifacts on HF:
 Community E2B litertlm uploads:
 
 - Most are byte-identical reuploads of the canonical `litert-community` bundle under personal namespaces (samirsayyed/, aufklarer/, huggingworld/, …).
-- **[`nqd145/Gemma-4-E2B-it-abliterated-litertlm`](https://huggingface.co/nqd145/Gemma-4-E2B-it-abliterated-litertlm)**: an abliterated (uncensored) E2B fine-tune. File size: **5.07 GB**. ~2× larger than base, in the same range as our `wo-wi8-auto.litertlm` (4.7 GB) — strongly suggests uniform-INT8 weights with no mixed-precision recipe. The community modifier hit roughly the same ceiling we did. Useful data point: **nobody outside Google has reproduced the INT2/INT4/INT8 mixed recipe** in a public bundle.
+- **[`nqd145/Gemma-4-E2B-it-abliterated-litertlm`](https://huggingface.co/nqd145/Gemma-4-E2B-it-abliterated-litertlm)**: an abliterated (uncensored) E2B fine-tune. File size: **5.07 GB**. The README confirms `dynamic_wi8_afp32` (same canned `ai_edge_quantizer` recipe as our `model-dyn-wi8`), exported via a "safetensors-to-litertlm" pipeline (not litert-torch). Their bundle lands ~1.2 GB larger than our wi8 fix likely because they re-exported `tf_lite_embedder` + `tf_lite_per_layer_embedder` at INT8 rather than splicing base's bytes (we splice those, saving ~1.2 GB on disk). Useful confirmation: **nobody outside Google has reproduced the INT2/INT4/INT8 mixed recipe** in a public bundle — vanilla `dynamic_wi8_afp32` is the standard community path.
 
 So matching base more closely is not blocked by missing prior art we could just copy — it's a real engineering task (custom recipe + calibration data, or trace-pipeline changes).
 
