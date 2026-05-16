@@ -8,32 +8,24 @@ const int _maxMemoriesSurfaced = 10;
 /// `currentLocation` is `LocationService.inferLocation()`'s output — a saved
 /// `PlaceEntity.label` on a Wi-Fi/GPS hit, otherwise `'unknown'`/null.
 /// [nearbyEvents] are events within ±1h (pre-filtered in dispatchTool).
+///
+/// The map-home attachment is always added so the patient always has a
+/// way home one tap away — disorientation is the hero failure mode this
+/// tool defends against. STEP=at_known_place vs get_home only signals
+/// whether the location was recognised.
 String whereAmIStep(
   String? currentLocation, {
   double? distanceFromHomeKm,
   required String homeAddress,
   List<EventEntity>? nearbyEvents,
   ToolAttachmentSink? attachments,
-  /// True only when the patient asks for navigation home, not just
-  /// orientation ("take me home" / "how do I get home"). Forces a map
-  /// attachment regardless of whether the current place is known.
-  bool requestMap = false,
 }) {
   final hasPlace = currentLocation != null &&
       currentLocation.isNotEmpty &&
       currentLocation != 'unknown';
 
-  final String step;
-  if (requestMap && homeAddress.trim().isNotEmpty) {
-    step = 'get_home';
-    attachments?.add(MapHomeAttachment(
-      homeAddress: homeAddress,
-      distanceKm: distanceFromHomeKm,
-    ));
-  } else if (hasPlace) {
-    step = 'at_known_place';
-  } else {
-    step = 'get_home';
+  final step = hasPlace ? 'at_known_place' : 'get_home';
+  if (homeAddress.trim().isNotEmpty) {
     attachments?.add(MapHomeAttachment(
       homeAddress: homeAddress,
       distanceKm: distanceFromHomeKm,
@@ -59,10 +51,10 @@ String whereAmIStep(
   }
   if (step == 'at_known_place') {
     lines.add(
-      "hint: Tell the patient where they are in plain language. If there's "
-      "a scheduled `event`, name it warmly ('You're at the clinic for your "
-      "Dr. Khoury appointment.'). Do NOT offer a map unless they explicitly "
-      "ask to go home — that's a separate two-step escalation.",
+      "hint: A map-home button is now on the screen. Tell the patient where "
+      "they are in plain language. If there's a scheduled `event`, name it "
+      "warmly ('You're at the clinic for your Dr. Khoury appointment.'). "
+      "Then offer the map naturally — 'There's a map home if you'd like it.'",
     );
   } else {
     lines.add(

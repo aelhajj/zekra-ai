@@ -1,13 +1,17 @@
 {
   "name": "get_help",
-  "description": "Distress / fear / explicit help ask. Pass `step:caregiver` for explicit caregiver ask, `step:presence` for raw distress, or omit to auto-ramp. STEP=presence|reflect|caregiver. For lost / home-finding use `where_am_i`, not this.",
-  "description_verbose": "Surface presence, reflection, or caregiver contact when the patient expresses distress, fear, or asks for help. Skip for vague or calm uncertainty — reply in prose. For orientation/lost-ness use `where_am_i` (it surfaces a map-home button when the patient is near home). Pass `step` to drive the action directly when intent is clear: `caregiver` for explicit \"call my caregiver\" / \"I need my daughter now\", `presence` for raw distress where the right first move is just being there, `reflect` to mirror feeling after a `presence` reply. Omit `step` to let the dispatcher ramp presence → reflect → caregiver across calls. Returns STEP=presence|reflect|caregiver.",
+  "description": "Escalate to caregiver or 911 for distress, harm, or beyond-self situations.",
+  "description_verbose": "Surface presence, reflection, or caregiver contact when the patient expresses distress, fear, or asks for help. Skip for vague or calm uncertainty \u2014 reply in prose. For orientation/lost-ness use `where_am_i` (it surfaces a map-home button when the patient is near home). Pass `step` to drive the action directly when intent is clear: `caregiver` for explicit \"call my caregiver\" / \"I need my daughter now\", `presence` for raw distress where the right first move is just being there, `reflect` to mirror feeling after a `presence` reply. Omit `step` to let the dispatcher ramp presence \u2192 reflect \u2192 caregiver across calls. Returns STEP=presence|reflect|caregiver.",
   "parameters": {
     "type": "object",
     "properties": {
       "step": {
         "type": "string",
-        "enum": ["presence", "reflect", "caregiver"],
+        "enum": [
+          "presence",
+          "reflect",
+          "caregiver"
+        ],
         "description": "presence | reflect | caregiver (optional).",
         "description_verbose": "Which step to drive directly. Omit to auto-ramp."
       }

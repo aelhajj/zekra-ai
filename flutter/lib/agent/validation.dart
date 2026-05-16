@@ -129,6 +129,9 @@ const _recoverableFailureSteps = <String>[
   'duplicate_check',
   'no_match',
   'low_confidence',
+  // Emitted by dispatchTool's default arm when the model calls a tool that
+  // doesn't exist. The hint enumerates valid tools so the model can re-emit.
+  'unknown_tool',
 ];
 
 String? recoverableFailureStep(String toolResult) {

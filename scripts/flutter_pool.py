@@ -121,6 +121,17 @@ class FlutterPool:
             env["ZEKRA_OBJECTBOX_DIR"] = str(store_dir)
             if profile:
                 env["ZEKRA_SEED_POOL"] = profile
+            # Per-instance model bundle: ZEKRA_POOL_MODELS is a comma-separated
+            # list of absolute .litertlm paths, one per instance (in order).
+            # Lets us test multiple exports in parallel without symlink games.
+            models_env = os.environ.get("ZEKRA_POOL_MODELS", "")
+            if models_env:
+                models = [m.strip() for m in models_env.split(",") if m.strip()]
+                if i < len(models):
+                    env["ZEKRA_MODEL_PATH"] = models[i]
+            # --no-hot looked like a fix for the "Lost connection to device"
+            # crashes, but it strips the Dart compilation service that we
+            # need for DDS evaluate-from-source. Reverted 2026-05-15.
             cmd = ["flutter", "run", "-d", "macos", "--debug"]
             log_fh = open(log_path, "wb")
             proc = subprocess.Popen(

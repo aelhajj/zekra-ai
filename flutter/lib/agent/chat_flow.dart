@@ -11,7 +11,10 @@ import 'prompt_loader.dart';
 import 'tools.dart';
 import 'validation.dart';
 
-const maxHops = 3;
+// Bumped from 3→5 to give the model headroom for the 2-retry recovery loop:
+// hop 0 = original tool call, hops 1-2 = stricter-nudge retries on prose-only
+// false-success, hops 3-4 = the model's corrected re-call(s) of the tool.
+const maxHops = 5;
 
 /// Trim flutter_gemma's `_modelHistory` every N turns to keep the LiteRT
 /// executor's working set from drifting into mis-sampled token scripts.
@@ -248,24 +251,26 @@ class ChatAgent {
 
   /// Two-layer false-success guard: on recoverable-failure STEPs, the tool
   /// result is augmented (Layer 1); if the model's prose still lacks a `?`
-  /// it gets one stricter retry (Layer 2), bounded by [maxHops].
+  /// it gets up to two stricter retries (Layer 2), bounded by [maxHops].
+  static const _maxRecoveryRetries = 2;
+
   Future<ModelResponse> _resolveToolCalls(ModelResponse initial) async {
     var response = initial;
     String? pendingRecoveryTool;
-    bool retryConsumed = false;
+    int retriesUsed = 0;
 
     for (var hop = 0; hop < maxHops; hop++) {
       final calls = _extractCalls(response);
 
       if (calls.isEmpty) {
-        if (pendingRecoveryTool != null && !retryConsumed) {
+        if (pendingRecoveryTool != null && retriesUsed < _maxRecoveryRetries) {
           final text = response is TextResponse ? response.token : '';
           if (!_looksLikeClarification(text)) {
-            retryConsumed = true;
+            retriesUsed += 1;
             debugPrint(
               'chat_flow: model stated prose without clarification after '
-              'recoverable failure on $pendingRecoveryTool — forcing one '
-              'retry with stricter nudge',
+              'recoverable failure on $pendingRecoveryTool — forcing retry '
+              '$retriesUsed/$_maxRecoveryRetries with stricter nudge',
             );
             final nudge = sanitizeToolResult(_strictRecoveryNudge);
             response = await gemma.sendToolResponse(

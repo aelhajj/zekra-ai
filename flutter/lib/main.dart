@@ -258,11 +258,18 @@ Future<void> _loadGemma(String docsPath) async {
     return;
   }
   try {
-    final gemmaPath = '$docsPath/$gemmaModelFilename';
+    // ZEKRA_MODEL_PATH overrides the default ~/Documents/model.litertlm —
+    // lets each pool instance load a different bundle for parallel export
+    // testing without symlink conflicts.
+    final overridePath = Platform.environment['ZEKRA_MODEL_PATH']?.trim();
+    final gemmaPath = (overridePath != null && overridePath.isNotEmpty)
+        ? overridePath
+        : '$docsPath/$gemmaModelFilename';
     if (!File(gemmaPath).existsSync()) {
       debugPrint('Gemma model not found at $gemmaPath');
       return;
     }
+    debugPrint('GemmaService: loading bundle $gemmaPath');
     await gemmaService.initialize(modelPath: gemmaPath);
   } catch (e) {
     debugPrint('Gemma init failed (ignored): $e');

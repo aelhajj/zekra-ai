@@ -386,16 +386,42 @@ class _PersonCard extends StatelessWidget {
     final isSelf = person.isSelf;
     final relation = describeRelationToSelf(person.uid, snapshot);
     final thumb = _bestThumbnail();
+    final cardWidth = isSelf ? 138.0 : 118.0;
+    final avatarSize = isSelf ? 78.0 : 60.0;
+
+    final avatar = Container(
+      width: avatarSize,
+      height: avatarSize,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        boxShadow: [
+          BoxShadow(
+            color: (isSelf
+                    ? const Color(0xFFE8A86A) // warm gold halo for SELF
+                    : theme.colorScheme.primary)
+                .withValues(alpha: isSelf ? 0.45 : 0.18),
+            blurRadius: isSelf ? 22 : 10,
+            spreadRadius: isSelf ? 2 : 0,
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: thumb != null && File(thumb).existsSync()
+            ? Image.file(File(thumb), fit: BoxFit.cover)
+            : GradientAvatar(seed: person.name, size: avatarSize),
+      ),
+    );
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(22),
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeOutCubic,
-          width: 120,
-          padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
+          width: cardWidth,
+          padding: const EdgeInsets.fromLTRB(10, 14, 10, 12),
           decoration: BoxDecoration(
             gradient: isSelf
                 ? LinearGradient(
@@ -409,55 +435,43 @@ class _PersonCard extends StatelessWidget {
                   )
                 : null,
             color: isSelf ? null : theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(22),
             border: Border.all(
               color: isSelf
-                  ? theme.colorScheme.primary.withValues(alpha: 0.6)
-                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
-              width: isSelf ? 1.5 : 1,
+                  ? theme.colorScheme.primary.withValues(alpha: 0.7)
+                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+              width: isSelf ? 2 : 1,
             ),
             boxShadow: [
               BoxShadow(
-                color: theme.colorScheme.shadow.withValues(alpha: 0.05),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
+                color: theme.colorScheme.primary
+                    .withValues(alpha: isSelf ? 0.18 : 0.06),
+                blurRadius: isSelf ? 22 : 10,
+                offset: const Offset(0, 6),
               ),
             ],
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 56,
-                height: 56,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: theme.colorScheme.surfaceContainerHigh,
-                  border: Border.all(
-                    color: isSelf
-                        ? theme.colorScheme.primary.withValues(alpha: 0.4)
-                        : Colors.transparent,
-                    width: 2,
-                  ),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: thumb != null && File(thumb).existsSync()
-                    ? Image.file(File(thumb), fit: BoxFit.cover)
-                    : Center(
-                        child: Text(
-                          _initials(person.name),
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
-                      ),
-              ),
+              isSelf
+                  ? avatar
+                      .animate(onPlay: (c) => c.repeat(reverse: true))
+                      .scaleXY(
+                        duration: 2400.ms,
+                        begin: 1.0,
+                        end: 1.04,
+                        curve: Curves.easeInOut,
+                      )
+                  : avatar,
               const SizedBox(height: 8),
               Text(
                 person.name,
                 style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
+                  color: isSelf
+                      ? theme.colorScheme.onPrimaryContainer
+                      : theme.colorScheme.onSurface,
                 ),
                 textAlign: TextAlign.center,
                 maxLines: 1,
@@ -467,8 +481,12 @@ class _PersonCard extends StatelessWidget {
               Text(
                 isSelf ? 'patient' : relation,
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                  color: isSelf
+                      ? theme.colorScheme.onPrimaryContainer
+                          .withValues(alpha: 0.75)
+                      : theme.colorScheme.onSurfaceVariant,
                   fontStyle: FontStyle.italic,
+                  fontWeight: FontWeight.w500,
                 ),
                 textAlign: TextAlign.center,
                 maxLines: 1,
