@@ -1382,3 +1382,28 @@ The reproducibility test (`bash scripts/build_all_sft.sh`) now produces a stable
 - [scripts/resync_sft_system_prompts.py](../scripts/resync_sft_system_prompts.py)
 - `project_sft_pipeline_fragile.md` + `project_runtime_corpus_drift.md` in agent memory
 
+
+## 2026-05-15: Splice SP_Tokenizer from base, never `add_hf_tokenizer` for Gemma 4 LiteRT-LM exports
+
+### Decision
+
+When building a `.litertlm` bundle from a LoRA-merged Gemma 4 checkpoint, the tokenizer section must come from base verbatim — extracted as bytes and inserted as `data_type=schema.AnySectionDataType.SP_Tokenizer`. Do not call `builder.add_hf_tokenizer(tokenizer.json)`, even when Unsloth's `save_pretrained_merged` writes a valid `tokenizer.json` next to the merged checkpoint.
+
+Applies to: `notebooks/merge_care_dialogue_lora_e2b.ipynb`, `notebooks/merge_care_dialogue_lora.ipynb`, any future merge-and-rebundle notebook.
+
+### Context
+
+`add_hf_tokenizer` writes a zlib-wrapped `HF_Tokenizer_Zlib` section. Base Gemma 4 bundles ship `SP_Tokenizer` (SentencePiece, ~4.7 MB on E2B). The two encode the same vocabulary, but their on-the-wire ID sequences for the same input differ — whitespace handling, special-token boundaries, and merge rules diverge. The LoRA-merged `prefill_decode` was trained against the base SP vocabulary, so feeding it HF-tokenized IDs at runtime produces token-distribution salad in output: half-formed `<|tool_call>` envelopes, mixed-language token spam, emoji walls. The pathology is identical across every quantization recipe because the bug is upstream of quantization.
+
+The two sibling scripts that already worked (`scripts/rebuild_care_bundle.py`, `scripts/splice_lora_into_base.py`) had inline comments documenting exactly this trap. The merge notebook diverged from the proven pattern when it was first written and the failure mode wasn't surfaced until a fresh on-device probe.
+
+### What this commits us to
+
+- The merge notebook's `_WANTED` map gains `"SP_Tokenizer": "sp_tokenizer.bin"`; `extract_base_sections` resolves it by `dtype_name` (no `model_type` kv on tokenizer sections); `build_custom_bundle` appends the raw bytes via the private `_SectionObject` path with `data_type=SP_Tokenizer`. The `add_hf_tokenizer` call is removed.
+- `scripts/splice_lora_into_base.py --from-base ... SP_Tokenizer` is the official salvage path for any already-exported broken bundle.
+- A new bundle is not considered "ready" until `python notebooks/inspect_litertlm.py <bundle> | head -8` shows `[1] SP_Tokenizer (4.7 MB)`. This is the validation gate that should have caught the original break.
+
+### Companion analysis
+
+[`docs/litertlm-bundle-quantization-2026-05-15.md`](litertlm-bundle-quantization-2026-05-15.md) has the byte-level measurements, the on-device verification logs, and the separate quant-recipe gap analysis that surfaced during the same investigation (base uses INT2/INT4/INT8 mixed; our exports are uniform-bit-width and ~3× larger — partially recipe, partially structural).
+
