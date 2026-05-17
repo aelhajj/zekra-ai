@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -123,7 +124,18 @@ String? _urgencyPrefix(Duration d) {
 }
 
 class TodayTab extends ConsumerStatefulWidget {
-  const TodayTab({super.key});
+  final bool hasFamily;
+  final void Function(String?) onTalk;
+  final VoidCallback onIdentify;
+  final VoidCallback onHelp;
+
+  const TodayTab({
+    super.key,
+    required this.hasFamily,
+    required this.onTalk,
+    required this.onIdentify,
+    required this.onHelp,
+  });
 
   @override
   ConsumerState<TodayTab> createState() => _TodayTabState();
@@ -239,18 +251,76 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     }
     final isEmpty = reminders.isEmpty && medsToday.isEmpty && events.isEmpty;
 
+    final sectionPad = const EdgeInsets.symmetric(horizontal: 24);
     return SafeArea(
       child: RefreshIndicator(
         onRefresh: _refresh,
         child: ListView(
-          padding: edgeInsets,
+          padding: const EdgeInsets.only(bottom: 16),
           children: [
-            Text('Your Day', style: theme.textTheme.headlineMedium),
+            // Top action tiles — scrollable items at the head of the list so
+            // the user can always swipe back up to them, instead of being
+            // pinned outside the scroll region (which traps scroll at the
+            // first section header).
+            _TalkTile(onTranscript: widget.onTalk)
+                .animate()
+                .fadeIn(duration: 350.ms)
+                .slideY(
+                  begin: 0.08,
+                  end: 0,
+                  duration: 350.ms,
+                  curve: Curves.easeOutCubic,
+                ),
+            if (widget.hasFamily)
+              _ActionTile(
+                icon: PhosphorIconsDuotone.camera,
+                label: "Who's with me?",
+                description: 'Snap a photo and I’ll tell you',
+                tint: const Color(0xFFB8CFEA),
+                onTap: widget.onIdentify,
+              ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
+                    begin: 0.08,
+                    end: 0,
+                    delay: 100.ms,
+                    duration: 350.ms,
+                    curve: Curves.easeOutCubic,
+                  ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: OutlinedButton.icon(
+                onPressed: widget.onHelp,
+                icon: Icon(PhosphorIconsDuotone.shieldCheck,
+                    size: 22, color: const Color(0xFF8A6E9C)),
+                label: const Text(
+                  'I need help',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF8A6E9C),
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  side: const BorderSide(color: Color(0xFFC7B2D8), width: 1.5),
+                ),
+              ),
+            ).animate().fadeIn(delay: 180.ms, duration: 350.ms),
+            const SizedBox(height: 16),
+            Padding(
+              padding: sectionPad,
+              child: Text('Your Day', style: theme.textTheme.headlineMedium),
+            ),
             gapSmall,
-            _LocationCard(
-              locationFuture: _locationFuture,
-              distanceFuture: _distanceFromHomeFuture,
-              homeAddress: _profileRepo.get()?.homeAddress ?? '',
+            Padding(
+              padding: sectionPad,
+              child: _LocationCard(
+                locationFuture: _locationFuture,
+                distanceFuture: _distanceFromHomeFuture,
+                homeAddress: _profileRepo.get()?.homeAddress ?? '',
+              ),
             ),
             gapMedium,
 
@@ -267,39 +337,67 @@ class _TodayTabState extends ConsumerState<TodayTab> {
             ],
 
             if (medsToday.isNotEmpty) ...[
-              _SectionHeader(icon: PhosphorIconsDuotone.pill, title: 'Medications'),
+              Padding(
+                padding: sectionPad,
+                child: _SectionHeader(
+                  icon: PhosphorIconsDuotone.pill,
+                  title: 'Medications',
+                ),
+              ),
               gapSmall,
               for (final pair in medsToday)
-                _MedCard(
-                  med: pair.$1,
-                  doses: pair.$2,
-                  store: _store,
-                  onChanged: _refresh,
+                Padding(
+                  padding: sectionPad,
+                  child: _MedCard(
+                    med: pair.$1,
+                    doses: pair.$2,
+                    store: _store,
+                    onChanged: _refresh,
+                  ),
                 ),
               gapMedium,
             ],
 
             if (reminders.isNotEmpty) ...[
-              _SectionHeader(icon: PhosphorIconsDuotone.bellRinging, title: 'Reminders'),
+              Padding(
+                padding: sectionPad,
+                child: _SectionHeader(
+                  icon: PhosphorIconsDuotone.bellRinging,
+                  title: 'Reminders',
+                ),
+              ),
               gapSmall,
               for (final reminder in reminders)
-                _ReminderCard(reminder: reminder, store: _store, onChanged: _refresh),
+                Padding(
+                  padding: sectionPad,
+                  child: _ReminderCard(
+                    reminder: reminder,
+                    store: _store,
+                    onChanged: _refresh,
+                  ),
+                ),
               gapMedium,
             ],
 
             if (events.isNotEmpty) ...[
-              _SectionHeader(
-                icon: PhosphorIconsDuotone.calendarDots,
-                title: _eventsHeader(events),
+              Padding(
+                padding: sectionPad,
+                child: _SectionHeader(
+                  icon: PhosphorIconsDuotone.calendarDots,
+                  title: _eventsHeader(events),
+                ),
               ),
               gapSmall,
               Builder(builder: (_) {
                 final graph = _store.relationGraphSnapshot();
-                return Column(
-                  children: [
-                    for (final event in events)
-                      _EventCard(event: event, graph: graph),
-                  ],
+                return Padding(
+                  padding: sectionPad,
+                  child: Column(
+                    children: [
+                      for (final event in events)
+                        _EventCard(event: event, graph: graph),
+                    ],
+                  ),
                 );
               }),
               gapMedium,
@@ -833,6 +931,8 @@ class _LocationCard extends StatelessWidget {
           if (leadIn.isEmpty && label.isEmpty) {
             return const SizedBox.shrink();
           }
+          final showLeadIn = leadIn;
+          final showLabel = label;
           return Card(
             color: cardColor,
             elevation: 0,
@@ -850,14 +950,14 @@ class _LocationCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            leadIn,
+                            showLeadIn,
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: textColor.withValues(alpha: 0.7),
                             ),
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            label,
+                            showLabel,
                             style: theme.textTheme.titleLarge?.copyWith(
                               color: textColor,
                               fontWeight: FontWeight.w600,
@@ -915,6 +1015,145 @@ class _LocationCard extends StatelessWidget {
     }
     // No location AND no distance. Sentinel; the card hides itself.
     return ('', '');
+  }
+}
+
+class _ActionTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String description;
+  final VoidCallback onTap;
+  final Color tint;
+
+  const _ActionTile({
+    required this.icon,
+    required this.label,
+    required this.description,
+    required this.onTap,
+    required this.tint,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final iconFg =
+        ThemeData.estimateBrightnessForColor(tint) == Brightness.dark
+            ? Colors.white
+            : colors.onSurface;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+      child: Material(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: tint,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Icon(icon, size: 28, color: iconFg),
+                ),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(label, style: theme.textTheme.titleLarge),
+                      const SizedBox(height: 2),
+                      Text(description,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          )),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TalkTile extends StatelessWidget {
+  final void Function(String transcript) onTranscript;
+  const _TalkTile({required this.onTranscript});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    const label = 'Tap to talk';
+    const gradientColors = [Color(0xFF6E4D8A), Color(0xFF8B6BA8)];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(24),
+        clipBehavior: Clip.antiAlias,
+        elevation: 2,
+        shadowColor: gradientColors.first.withValues(alpha: 0.25),
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: gradientColors,
+            ),
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: InkWell(
+            onTap: () {
+              HapticFeedback.mediumImpact();
+              onTranscript('');
+            },
+            child: Semantics(
+              button: true,
+              label: 'Tap to talk to Zekra',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 20),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.mic_none,
+                        size: 32,
+                        color: colors.onPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 18),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: theme.textTheme.headlineMedium
+                            ?.copyWith(color: colors.onPrimary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

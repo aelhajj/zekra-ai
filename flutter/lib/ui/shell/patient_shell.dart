@@ -1,9 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../../auth/app_mode.dart';
@@ -94,7 +91,7 @@ class _PatientShellState extends ConsumerState<PatientShell> {
                   child: IndexedStack(
                     index: _tab,
                     children: [
-                      _TodayBody(
+                      TodayTab(
                         hasFamily: hasFamily,
                         onTalk: (text) {
                           // Empty transcript means "tap to talk" — push chat
@@ -166,84 +163,6 @@ class _PatientShellState extends ConsumerState<PatientShell> {
   }
 }
 
-class _TodayBody extends StatelessWidget {
-  final bool hasFamily;
-  final void Function(String?) onTalk;
-  final VoidCallback onIdentify;
-  final VoidCallback onHelp;
-
-  const _TodayBody({
-    required this.hasFamily,
-    required this.onTalk,
-    required this.onIdentify,
-    required this.onHelp,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Single talk entry — taps OR a held-mic both end in the same
-        // ChatTab. No separate "Chat" tile: it was a duplicate path to
-        // the same agent, and an extra tile dilutes the single-task
-        // focus principle (AbilityNet, PMC concept analysis).
-        _TalkTile(onTranscript: onTalk)
-            .animate()
-            .fadeIn(duration: 350.ms)
-            .slideY(
-              begin: 0.08,
-              end: 0,
-              duration: 350.ms,
-              curve: Curves.easeOutCubic,
-            ),
-        // Hide the tile entirely when the caregiver hasn't added
-        // anyone yet — a disabled tile is still a visual element on a
-        // screen meant to minimise cognitive load.
-        if (hasFamily)
-          _ActionTile(
-            icon: PhosphorIconsDuotone.camera,
-            label: "Who's with me?",
-            description: 'Snap a photo and I’ll tell you',
-            tint: const Color(0xFFB8CFEA),
-            onTap: onIdentify,
-          ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
-                begin: 0.08,
-                end: 0,
-                delay: 100.ms,
-                duration: 350.ms,
-                curve: Curves.easeOutCubic,
-              ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-          child: OutlinedButton.icon(
-            onPressed: onHelp,
-            icon: Icon(PhosphorIconsDuotone.shieldCheck,
-                size: 22, color: const Color(0xFF8A6E9C)),
-            label: const Text(
-              'I need help',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFF8A6E9C),
-              ),
-            ),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(48),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              side: const BorderSide(color: Color(0xFFC7B2D8), width: 1.5),
-            ),
-          ),
-        ).animate().fadeIn(delay: 180.ms, duration: 350.ms),
-        const SizedBox(height: 8),
-        const Expanded(child: _TodaySection()),
-      ],
-    );
-  }
-}
-
 class _PatientHeader extends ConsumerWidget {
   final PatientProfileEntity? profile;
 
@@ -288,32 +207,15 @@ class _PatientHeader extends ConsumerWidget {
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(dateLine,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      )),
-                  const SizedBox(height: 8),
-                  Text(_greeting(profile), style: theme.textTheme.displayLarge),
-                ],
-              ),
-            ),
-            Opacity(
-              // Logo's hard-coded lavender glows against the dark scaffold —
-              // dim it a touch so it sits with the rest of the header.
-              opacity: theme.brightness == Brightness.dark ? 0.7 : 1.0,
-              child: SvgPicture.asset(
-                'assets/icons/small_logo.svg',
-                width: 72,
-                height: 72,
-              ),
-            ),
+            Text(dateLine,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                )),
+            const SizedBox(height: 8),
+            Text(_greeting(profile), style: theme.textTheme.displayLarge),
           ],
         ),
       ),
@@ -334,167 +236,6 @@ String _formatToday() {
   return '${weekdays[now.weekday - 1]}, ${months[now.month - 1]} ${now.day}';
 }
 
-class _ActionTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String description;
-  final VoidCallback onTap;
-  final Color tint;
-
-  const _ActionTile({
-    required this.icon,
-    required this.label,
-    required this.description,
-    required this.onTap,
-    required this.tint,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final iconFg =
-        ThemeData.estimateBrightnessForColor(tint) == Brightness.dark
-            ? Colors.white
-            : colors.onSurface;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
-      child: Material(
-        color: colors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: tint,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Icon(icon, size: 28, color: iconFg),
-                ),
-                const SizedBox(width: 20),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(label, style: theme.textTheme.titleLarge),
-                      const SizedBox(height: 2),
-                      Text(description,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          )),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Primary home CTA. Tap → push [ChatTab] with `startListening: true` so the
-/// mic engages inside chat, not on the tile. Eliminates the previous
-/// home-tile speech capture path which raced with the platform recognizer and
-/// left the tile stuck in "Sending…". Now the tile is purely a navigation
-/// surface — speech lives in one place, the chat screen.
-class _TalkTile extends StatelessWidget {
-  /// Invoked with empty string — the parent uses that signal to push chat
-  /// with `startListening: true`. (Non-empty values are reserved for direct
-  /// text handoffs from other entry points.)
-  final void Function(String transcript) onTranscript;
-  const _TalkTile({required this.onTranscript});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    const label = 'Tap to talk';
-
-    // Warm, friendly. Subtle two-stop gradient for depth without being flashy
-    // — top-left a touch deeper than bottom-right, lit-from-below feel.
-    const gradientColors = [Color(0xFF6E4D8A), Color(0xFF8B6BA8)];
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(24),
-        clipBehavior: Clip.antiAlias,
-        elevation: 2,
-        shadowColor: gradientColors.first.withValues(alpha: 0.25),
-        child: Ink(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: gradientColors,
-            ),
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: InkWell(
-            onTap: () {
-              HapticFeedback.mediumImpact();
-              onTranscript('');
-            },
-            child: Semantics(
-              button: true,
-              label: 'Tap to talk to Zekra',
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 20),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 60,
-                      height: 60,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        Icons.mic_none,
-                        size: 32,
-                        color: colors.onPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 18),
-                    Expanded(
-                      child: Text(
-                        label,
-                        style: theme.textTheme.headlineMedium
-                            ?.copyWith(color: colors.onPrimary),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TodaySection extends StatelessWidget {
-  const _TodaySection();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.symmetric(horizontal: 8),
-      child: TodayTab(),
-    );
-  }
-}
 
 // ─── Hidden caregiver entry ─────────────────────────────────────────────────
 
