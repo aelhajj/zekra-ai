@@ -4,12 +4,5 @@
   "buildCommand": "next build",
   "devCommand": "next dev",
   "installCommand": "npm install",
-  "outputDirectory": ".next",
-  "experimentalServices": {
-    "web": {
-      "routePrefix": "/",
-      "framework": "nextjs",
-      "buildCommand": "npm ci && npm run build"
-    }
-  }
+  "outputDirectory": ".next"
 }
