@@ -8,6 +8,11 @@
 .build/
 .buildlog/
 .history
+
+# Android release signing — must never be committed
+android/key.properties
+*.jks
+*.keystore
 .svn/
 .swiftpm/
 migrate_working_dir/

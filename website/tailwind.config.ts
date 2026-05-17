@@ -28,8 +28,8 @@ const config: Config = {
         warm: "#f4ead8",
       },
       fontFamily: {
-        display: ["'Instrument Serif'", "Georgia", "serif"],
-        body: ["'DM Sans'", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
+        display: ["'Fraunces'", "Georgia", "serif"],
+        body: ["'Inter'", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
       },
       keyframes: {
         float: {
