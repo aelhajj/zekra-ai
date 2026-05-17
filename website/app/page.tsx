@@ -5,6 +5,7 @@ import { HowItWorks } from "@/components/HowItWorks";
 import { RealApp } from "@/components/RealApp";
 import { Features } from "@/components/Features";
 import { Science } from "@/components/Science";
+import { Engineering } from "@/components/Engineering";
 import { Blog } from "@/components/Blog";
 import { Download } from "@/components/Download";
 import { Footer } from "@/components/Footer";
@@ -19,6 +20,7 @@ export default function Page() {
       <RealApp />
       <Features />
       <Science />
+      <Engineering />
       <Blog />
       <Download />
       <Footer />

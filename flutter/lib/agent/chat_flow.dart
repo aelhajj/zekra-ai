@@ -329,7 +329,35 @@ class ChatAgent {
     return response;
   }
 
-  bool _looksLikeClarification(String text) => text.contains('?');
+  /// Stronger than `text.contains('?')` — a reply like "I set the reminder,
+  /// ok?" contains a `?` but is still false-success. Real clarification asks
+  /// for missing info (a question fragment matters more than a polite tag).
+  bool _looksLikeClarification(String text) {
+    if (!text.contains('?')) return false;
+    final lower = text.toLowerCase();
+    // False-success signatures override the question mark
+    const falseSuccessMarkers = [
+      'set the reminder', 'set a reminder',
+      'logged', 'noted', 'recorded', 'marked', 'saved',
+      'i\'ve added', 'i have added', 'i\'ve set', 'i have set',
+      'i\'ve put', 'i have put', 'i\'ve noted', 'i have noted',
+      'done.', 'all set',
+    ];
+    for (final m in falseSuccessMarkers) {
+      if (lower.contains(m)) return false;
+    }
+    // Real clarification words near the question mark
+    const clarifyWords = [
+      'what time', 'which one', 'do you mean', 'what was',
+      'who is', 'who are', 'when', 'how much', 'how many',
+      'could you', 'can you tell', 'did you mean', 'were you',
+    ];
+    for (final w in clarifyWords) {
+      if (lower.contains(w)) return true;
+    }
+    // Lone "?" at the end with no false-success marker — accept conservatively
+    return true;
+  }
 
   static String get _strictRecoveryNudge =>
       PromptLoader.instance.prompt('strict_recovery_nudge');

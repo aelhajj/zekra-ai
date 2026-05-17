@@ -157,7 +157,6 @@ export function Science() {
               <StackRow k="Storage" v="ObjectBox for entities and edges, all on-device" />
               <StackRow k="Agent" v="LangGraph-style tool loop, fine-tuned care-dialogue corpus (SFT v9)" />
               <StackRow k="Fine-tuning" v="Unsloth LoRA on Gemma 4, exported to LiteRT-LM for on-device inference" />
-              <StackRow k="Languages" v="Bilingual: Arabic + English, for diaspora families" />
               <StackRow k="Frontend" v="Flutter, one codebase, Android first, iOS planned" />
             </dl>
 

@@ -266,3 +266,19 @@ flutter/assets/seed_family/*/*.heic
 scripts/
 colab-upload/*
 colab-upload-stage/*
+
+# Stray dev artifacts (Dart profiler, build logs, ObjectBox host dylib copy,
+# pubspec backups, IntelliJ project metadata, asset hot-swap backups)
+default.profraw
+*.profraw
+flutter/flutter_*.log
+flutter/libobjectbox.dylib
+flutter/pubspec.yaml.bak
+flutter/zekra.iml
+flutter/assets/*.bak_*
+flutter/assets/**/*.bak_*
+
+# Session-handoff / morning-report scratch notes — never meant for git
+MORNING_REPORT*.md
+SESSION_HANDOFF*.md
+docs/corpus-cleanup-*.md

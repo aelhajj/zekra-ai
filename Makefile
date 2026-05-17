@@ -1,60 +1,21 @@
-.PHONY: run dev setup-kg setup-db reset-db lint format typecheck test install-runtime typecheck-runtime dev-frontend build-frontend deploy-pixel flutter-analyze flutter-run
+.PHONY: format lint deploy-pixel flutter-analyze flutter-run flutter-test
 
-# --- Python backend (hub mode) ---
-
-run:
-	PYTHONPATH=. uv run uvicorn backend.api.app:app --reload
-
-setup-kg:
-	PYTHONPATH=. uv run python scripts/setup_kg.py
-
-setup-db:
-	@mkdir -p packs data/photos data/thumbnails
-	@echo "Ensuring Kuzu schema + SQLite tables..."
-	@PYTHONPATH=. uv run python -c "\
-	import kuzu; \
-	from backend.config import settings; \
-	from backend.graph.schema import init_schema; \
-	db = kuzu.Database(str(settings.packs_dir / 'zekra.kuzu')); \
-	init_schema(kuzu.Connection(db)); \
-	from backend.llm.checkpointer import get_checkpointer; \
-	get_checkpointer(); \
-	print('Databases ready.')"
-
-reset-db:
-	@echo "Removing Kuzu DB, SQLite checkpoints, thumbnails, and ingest photos..."
-	rm -rf packs/zekra.kuzu packs/checkpoints.sqlite data/thumbnails data/photos/ingest
-	@mkdir -p packs data/photos data/thumbnails
-	@echo "Databases reset. Run 'make setup-db' or 'make dev' to recreate."
+# --- Python (training notebooks + offline scripts) ---
 
 lint:
-	uv run ruff check backend/ scripts/ notebooks/
+	uv run ruff check notebooks/
 
 format:
-	uv run ruff check --select I --fix backend/ scripts/ notebooks/
-	uv run ruff format backend/ scripts/ notebooks/
-
-test:
-	uv run pytest tests/ -v
-
-typecheck:
-	uv run ty check backend/
-
-# --- TypeScript runtime (offline mode) ---
-
-install-runtime:
-	cd runtime && npm install
-
-typecheck-runtime:
-	cd runtime && npx tsc --noEmit
+	uv run ruff check --select I --fix notebooks/
+	uv run ruff format notebooks/
 
 # --- Flutter ---
 
-deploy-pixel:
-	bash scripts/deploy_pixel.sh
-
 flutter-analyze:
 	cd flutter && flutter analyze
+
+flutter-test:
+	cd flutter && flutter test
 
 # Run the Flutter app on the connected device with build-time secrets sourced
 # from .env. Pass extra flutter-run args via ARGS, e.g.
@@ -68,25 +29,5 @@ flutter-run:
 		[ -n "$$MAPBOX_PUBLIC_TOKEN" ] && DEFINES+=("--dart-define=MAPBOX_PUBLIC_TOKEN=$$MAPBOX_PUBLIC_TOKEN"); \
 		cd flutter && flutter run "$${DEFINES[@]}" $(ARGS)'
 
-# --- Frontend ---
-
-dev-frontend:
-	cd frontend && npm run dev
-
-build-frontend:
-	cd frontend && npm run build
-
-# --- All ---
-
-dev: setup-db
-	@echo "Starting Ollama, backend, and frontend..."
-	@ollama serve &>/dev/null & echo "Ollama PID: $$!"
-	@sleep 2
-	@PYTHONPATH=. uv run uvicorn backend.api.app:app --reload & echo "Backend PID: $$!"
-	@cd frontend && npm run dev
-
-install: install-runtime
-	cd frontend && npm install
-	uv sync
-
-check: typecheck typecheck-runtime lint
+deploy-pixel:
+	bash scripts/deploy_pixel.sh

@@ -81,7 +81,7 @@ class GemmaService implements LlmService {
       // SFT is trained on canonical-shaped data, run with tools-empty and
       // rich textual descriptions in system.md. Custom parser stays on.
       // Full evidence: docs/tool-calling-decision-2026-05-15.md.
-      temperature: 0.2,
+      temperature: 0.5,
       topK: 40,
       systemInstruction: systemInstruction,
       modelType: ModelType.gemma4,
@@ -132,11 +132,22 @@ class GemmaService implements LlmService {
     required Map<String, dynamic> toolArgs,
     required String toolResult,
   }) async {
-    // Synthetic precall would need to addQueryChunk three turns into the KV
-    // cache, double-counting tokens. Fall back to a regular send — slower but
-    // correct, the model still picks the right tool.
+    // Inject user → synthetic assistant tool_call → tool_response, then ask
+    // the model for prose only. Without the synthetic tool_call message the
+    // model sees an orphan tool_response in cache and acts like the data is
+    // unrelated to the prior user turn (verified on base E2B 2026-05-16:
+    // "I don't have X" after a clean force-fired where_am_i).
     final chat = _requireChat();
+    final argsParts = toolArgs.entries
+        .map((e) => '${e.key}:<|"|>${e.value}<|"|>')
+        .join(',');
+    final synthEnvelope =
+        '<|tool_call>call:$toolName{$argsParts}<tool_call|>';
     await chat.addQueryChunk(Message.text(text: userText, isUser: true));
+    await chat.addQueryChunk(Message.toolCall(text: synthEnvelope));
+    await chat.addQueryChunk(
+      Message.toolResponse(toolName: toolName, response: {'result': toolResult}),
+    );
     return _drainAsync(chat.generateChatResponseAsync());
   }
 

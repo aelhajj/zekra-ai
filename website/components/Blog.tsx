@@ -1,6 +1,6 @@
 import { ArrowUpRight, Clock, Sparkles } from "lucide-react";
 
-const MEDIUM_HANDLE = "amanieelhajj"; // TODO: confirm — change to your Medium @handle
+const MEDIUM_HANDLE = "amanie.elhajj";
 const MEDIUM_TAG = "zekra";
 
 type MediumPost = {

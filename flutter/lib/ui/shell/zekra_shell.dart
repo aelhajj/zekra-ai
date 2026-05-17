@@ -77,11 +77,18 @@ class _ZekraShellState extends ConsumerState<ZekraShell>
 
   /// Resume-time maintenance — top up the 14-day notification window for
   /// active MedSchedules (only needed when waking from background), then
-  /// run the prune sweep shared with the periodic timer.
+  /// run the prune sweep shared with the periodic timer. Materialize only
+  /// the deduped survivors; cancel + delete reminders that any duplicate
+  /// schedule already queued so the patient stops getting 5x notifications
+  /// at 09:00 for one dose.
   Future<void> _runMaintenance() async {
     final store = ref.read(zekraStoreProvider);
     final materializer = ref.read(medScheduleMaterializerProvider);
-    for (final schedule in store.listActiveSchedules()) {
+    final partition = store.partitionActiveSchedulesByDedup();
+    for (final duplicate in partition.dropped) {
+      await materializer.cancelAndDeleteFor(duplicate.uid);
+    }
+    for (final schedule in partition.kept) {
       final result = await materializer.materialize(schedule);
       if (!result.success) {
         debugPrint(

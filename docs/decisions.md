@@ -2,6 +2,8 @@
 
 Decisions made during development, with reasoning. Used as source material for the Kaggle writeup.
 
+> **Historical note.** Early entries reference a Python/FastAPI/LangGraph backend and a React frontend (`backend/`, `frontend/`). Both were removed once the project consolidated onto an on-device Flutter app — the equivalent logic now lives in [`flutter/lib/agent/`](../flutter/lib/agent/), [`flutter/lib/vision/`](../flutter/lib/vision/), and [`flutter/lib/data/`](../flutter/lib/data/). Links to those deleted paths are kept verbatim so the chronology stays honest; they will 404.
+
 ## 2026-04-03: Original Technology Choices
 
 ### Why Graph RAG over pure RAG?
@@ -612,7 +614,7 @@ Sources:
 ## 2026-04-08: Synthetic Data Prompting — Research & Design Decisions
 
 ### Problem
-Before burning thousands of tokens on the full 10-language × 15-variant expansion in `care_dialogue_generate.ipynb`, we need to know: (1) is our expansion prompt optimal, (2) how do we evaluate quality before scaling, and (3) are there known pitfalls in our current approach?
+Before burning thousands of tokens on the full 10-language × 15-variant synthetic-expansion pipeline (originally drafted in the now-removed `care_dialogue_generate.ipynb`; the current corpus is hand-curated via `scripts/` + targeted Claude rewrites — see memory `project_sft_pipeline_fragile`), we need to know: (1) is our expansion prompt optimal, (2) how do we evaluate quality before scaling, and (3) are there known pitfalls in our current approach?
 
 ### Research findings (papers & best practices reviewed)
 

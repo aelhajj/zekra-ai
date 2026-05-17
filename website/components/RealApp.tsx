@@ -30,7 +30,7 @@ export function RealApp() {
             <Bullet>Gemma 4 E2B runs on-device via LiteRT-LM, no cloud roundtrips.</Bullet>
             <Bullet>ArcFace embeddings for face recognition, stored locally.</Bullet>
             <Bullet>ObjectBox + an embedded graph layer for people, memories, and events.</Bullet>
-            <Bullet>Bilingual aware (Arabic + English) for diaspora families.</Bullet>
+            <Bullet>Native Gemma 4 tool-call parsing — twelve patient-facing tools, all offline.</Bullet>
           </ul>
         </div>
 

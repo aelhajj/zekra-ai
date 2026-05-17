@@ -78,17 +78,20 @@ String whosWithMeStep(IdentificationOutcome outcome) {
           "trying again — do NOT say 'I don't see anyone'; the camera never "
           "opened.";
     case IdentifyStatus.error:
-      return 'STEP=error\n'
+      return 'STEP=unavailable\n'
+          'reason: error\n'
           'hint: Photo identification failed on our side. Apologise briefly '
           'and ask the patient to try again. Do NOT phrase this as "I don\'t '
           'know that person" — that\'s a different state.';
     case IdentifyStatus.cancelled:
-      return 'STEP=cancelled\n'
+      return 'STEP=unavailable\n'
+          'reason: cancelled\n'
           "hint: The patient closed the camera before a photo was taken. "
           "Acknowledge briefly and warmly — 'Alright, no problem' / 'OK, let "
           "me know if you want to try again.' Do NOT pretend you saw anyone.";
     case IdentifyStatus.noFace:
-      return 'STEP=no_face\n'
+      return 'STEP=unavailable\n'
+          'reason: no_face\n'
           "hint: A photo was taken but no face was detected in it. Tell the "
           "patient gently that you couldn't quite see a face and offer to "
           "try again. Do NOT say 'I don't see anyone with you' — that "
@@ -111,8 +114,9 @@ String whosWithMeStep(IdentificationOutcome outcome) {
         return 'STEP=self\n'
             'name: ${candidate.personName}\n'
             "hint: The camera caught the patient's own face (mirror or "
-            "selfie). Reply warmly — \"That's you, <name>.\" / 'That's you "
-            "in the mirror.' Don't treat it as a third-party identification.";
+            "selfie). Reply warmly using the actual name above (e.g. "
+            "\"That's you, Eleanor.\" / 'That's you in the mirror.'). "
+            "Don't print the literal word 'name'.";
       }
       final tier =
           candidate.score >= confidenceHigh ? 'identified' : 'low_confidence';
@@ -140,9 +144,11 @@ String whosWithMeStep(IdentificationOutcome outcome) {
         );
       } else {
         lines.add(
-          "hint: A low-confidence match. Hedge gently — 'That might be "
-          "<name>, your <relationship>.' or 'I think that's <name>, but "
-          "I'm not entirely sure.' Invite confirmation. Don't assert.",
+          "hint: A low-confidence match. Hedge gently using the actual "
+          "name + relationship from above (e.g. 'That might be Sarah, your "
+          "daughter.' / 'I think that's Sarah, but I'm not entirely sure.'). "
+          "Don't print the literal words 'name' or 'relationship'. Invite "
+          "confirmation.",
         );
       }
       return lines.join('\n');

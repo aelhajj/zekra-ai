@@ -1,37 +1,20 @@
 [project]
 name = "zekra-ai"
 version = "0.1.0"
-description = "Alzheimer's care app — Knowledge Graph of people through time with Gemma 4 multimodal"
+description = "Alzheimer's care app — on-device Gemma 4 + face knowledge graph. Python here drives the training notebooks and offline data-prep scripts; the shipping app is Flutter (flutter/)."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "langchain>=0.3",
-    "langgraph>=0.4",
-    "langgraph-checkpoint-sqlite>=2.0",
-    "langchain-ollama",
-    "fastapi[standard]",
-    "pydantic-settings>=2.0",
-    "httpx",
-    "jinja2>=3.1.6",
-    "tenacity>=9.1.4",
-    "langchain-huggingface>=1.2.1",
     "pillow>=11.0",
-    "python-multipart>=0.0.20",
     "insightface>=0.7.3",
     "onnxruntime>=1.24.4",
     "scikit-learn>=1.5",
-    "kuzu>=0.11.3",
-    "langchain-google-genai>=2.1",
-    "google-api-core>=2.30.2",
-    "langfuse>=3.0",
     "dateparser>=1.2",
 ]
 
 [dependency-groups]
 dev = [
     "ruff>=0.9.0",
-    "pytest>=8.0.0",
-    "ty>=0.0.28",
     "pandas>=3.0.2",
     "polars>=1.0",
     "datasets>=4.8.4",
@@ -44,11 +27,6 @@ train = [
     "peft>=0.18",
     "accelerate>=1.0",
 ]
-# train-mlx removed: the upstream `unsloth-mlx` package was renamed to
-# `mlx-tune` (not an official Unsloth project), and Unsloth's own MLX
-# training support is "coming soon" as of April 2026. Face-verify
-# training runs on Kaggle T4 via the `train` extras instead —
-# see notebooks/face_recognition_finetune.ipynb.
 
 [tool.ruff]
 target-version = "py313"
@@ -57,9 +35,6 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 ignore = ["E501"]
-
-[tool.ruff.lint.isort]
-known-first-party = ["backend"]
 
 [tool.ruff.format]
 quote-style = "double"

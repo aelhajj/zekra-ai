@@ -29,10 +29,10 @@ String makeNote(
   return 'STEP=saved\n'
       'topic: $topic\n'
       'content: $content\n'
-      "hint: Note saved. Acknowledge briefly and warmly — echo back what was "
-      "saved so the patient knows you got it ('Got it, your $topic are "
-      "$content.' / 'OK, $content.'). Don't say 'noted' alone; restate the "
-      "value.";
+      "hint: Note saved. Acknowledge briefly and warmly — one short sentence, "
+      "natural English. Restate the value so the patient knows it's caught "
+      "(e.g. 'Got it — $content.' or 'OK, I have $topic: $content.'). "
+      "Avoid the words 'noted', 'logged', 'saved' alone.";
 }
 
 String lookup(ZekraStore store, String topic) {
@@ -45,27 +45,33 @@ String lookup(ZekraStore store, String topic) {
   }
   final notes = store.notesByTopic(topic);
   if (notes.isEmpty) {
+    // Fuzzy substring match still counts as STEP=found — the model treats
+    // both the same prose-wise, so we don't need a separate STEP. The
+    // `match: fuzzy` marker lets prose hedge gently when needed.
     final fuzzy = store.notesByTopicSubstring(topic);
     if (fuzzy.isNotEmpty) {
       final lines = fuzzy.take(5).map((n) {
         final k = NoteKind.fromValue(n.category).value;
         return '- ${n.topic}: ${n.content} [kind=$k]';
       });
-      return "STEP=fuzzy_match\n"
+      return "STEP=found\n"
           "query: $topic\n"
+          "match: fuzzy\n"
           "related:\n${lines.join('\n')}\n"
           "hint: No exact match, but related notes turned up. Offer the "
-          "closest one as a gentle suggestion — 'I don't have a note for "
-          "$topic specifically, but I have one for X — would that help?' "
-          "Don't claim certainty about a fuzzy match.";
+          "closest related topic by NAME (use the actual topic value from "
+          "the related list above; don't print a placeholder). Hedge gently: "
+          "'I don't have a note for $topic, but I have one for <related_topic> "
+          "— would that help?'";
     }
     return "STEP=no_match\n"
         "query: $topic\n"
         "hint: Nothing saved for '$topic'. Be honest — 'I don't have a "
         "note about that' / 'I haven't written anything down about $topic.' "
-        "Don't invent a location or a value. If it sounds like a routine "
-        "object (keys, glasses, phone), gently suggest the caregiver could "
-        "help track it down.";
+        "Don't invent a location or value. Stay with the patient: ask where "
+        "they usually keep it, or what they last did with it. Do NOT redirect "
+        "to a caregiver — that's their job to track lost objects, not yours "
+        "to delegate.";
   }
 
   final counts = <String, int>{};
@@ -106,6 +112,7 @@ String lookup(ZekraStore store, String topic) {
   });
   return "STEP=found\n"
       "topic: $topic\n"
+      "match: exact\n"
       "observations:\n${lines.join('\n')}\n"
       "hint: Reply with the CURRENT value (the one tagged CURRENT — that's "
       "the most recently observed). Don't recite alternatives unless asked. "
