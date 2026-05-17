@@ -13,6 +13,21 @@ import 'package:flutter/material.dart';
 // adminTheme()   — cooler slate, slightly denser layout, signals "admin" to
 //                  caregivers without sacrificing accessibility for older eyes.
 
+// ─── Brand-mauve dark tokens ────────────────────────────────────────────────
+// Hand-tuned dark palette anchored on the Zekra brand purple (#43135A) and
+// the dusty admin mauve (#6B5B7E). Reads as "lights-down" on the same
+// canvas as light mode rather than a different theme. Catppuccin Mocha
+// experiment (Sapphire/Lavender/Blue family) didn't match — see git log.
+const zekraDarkCrust = Color(0xFF221E26);    // deepest — borders, scrim
+const zekraDarkMantle = Color(0xFF272229);   // caregiver scaffold
+const zekraDarkBase = Color(0xFF2E2935);     // patient scaffold
+const zekraDarkSurface0 = Color(0xFF3A3442); // assistant bubble, cards
+const zekraDarkSurface1 = Color(0xFF4A4452); // raised chips, input fill
+const zekraDarkText = Color(0xFFEDE5F0);     // primary body text
+const zekraDarkSubtext = Color(0xFFB8B0BE);  // secondary text
+const zekraDarkMauve = Color(0xFFA48BC2);    // user bubble — soft mauve
+                                             // accent, slightly desaturated
+
 const _patientSeed = Color(0xFF43135A); // Zekra brand purple
 const _adminSeed = Color(0xFF6B5B7E);   // dusty mauve — desaturated cousin
                                         // of the patient brand purple. Sits
@@ -21,35 +36,67 @@ const _adminSeed = Color(0xFF6B5B7E);   // dusty mauve — desaturated cousin
                                         // signals "admin" through its
                                         // softness, not through hue contrast.
 
-ThemeData patientTheme() => _buildTheme(seed: _patientSeed, dense: false);
+ThemeData patientTheme() =>
+    _buildTheme(seed: _patientSeed, dense: false, brightness: Brightness.light);
+ThemeData patientThemeDark() =>
+    _buildTheme(seed: _patientSeed, dense: false, brightness: Brightness.dark);
 
-ThemeData adminTheme() => _buildTheme(seed: _adminSeed, dense: true);
+ThemeData adminTheme() =>
+    _buildTheme(seed: _adminSeed, dense: true, brightness: Brightness.light);
+ThemeData adminThemeDark() =>
+    _buildTheme(seed: _adminSeed, dense: true, brightness: Brightness.dark);
 
-ThemeData _buildTheme({required Color seed, required bool dense}) {
+ThemeData _buildTheme({
+  required Color seed,
+  required bool dense,
+  required Brightness brightness,
+}) {
+  final isDark = brightness == Brightness.dark;
   // FlexColorScheme — better surface tints + curated tones than the raw
   // ColorScheme.fromSeed flow. We feed our brand seed in as the primary
   // and let FCS derive the rest; surfacesMode keeps the off-white canvas
   // we override below in `scaffoldBackgroundColor`.
-  final colorScheme = FlexColorScheme.light(
-    colors: FlexSchemeColor.from(
-      primary: seed,
-      brightness: Brightness.light,
-    ),
-    surfaceMode: FlexSurfaceMode.levelSurfacesLowScaffold,
-    // Zero surface-tint blending on caregiver — any seed blend painted the
-    // chrome and made surfaces read neon. Patient keeps the warmer
-    // lavender blend for the cozy effect.
-    blendLevel: dense ? 0 : 14,
-    appBarStyle: FlexAppBarStyle.surface,
-    appBarElevation: 0,
-    subThemesData: const FlexSubThemesData(
-      defaultRadius: 14,
-      blendOnLevel: 12,
-      useM2StyleDividerInM3: false,
-    ),
-    keyColors: const FlexKeyColors(useSecondary: false, useTertiary: false),
-    useMaterial3: true,
-  ).toScheme;
+  final colorScheme = (isDark
+          ? FlexColorScheme.dark(
+              colors: FlexSchemeColor.from(
+                primary: seed,
+                brightness: Brightness.dark,
+              ),
+              surfaceMode: FlexSurfaceMode.levelSurfacesLowScaffold,
+              blendLevel: dense ? 6 : 18,
+              appBarStyle: FlexAppBarStyle.surface,
+              appBarElevation: 0,
+              subThemesData: const FlexSubThemesData(
+                defaultRadius: 14,
+                blendOnLevel: 16,
+                useM2StyleDividerInM3: false,
+              ),
+              keyColors:
+                  const FlexKeyColors(useSecondary: false, useTertiary: false),
+              useMaterial3: true,
+            )
+          : FlexColorScheme.light(
+              colors: FlexSchemeColor.from(
+                primary: seed,
+                brightness: Brightness.light,
+              ),
+              surfaceMode: FlexSurfaceMode.levelSurfacesLowScaffold,
+              // Zero surface-tint blending on caregiver — any seed blend
+              // painted the chrome and made surfaces read neon. Patient keeps
+              // the warmer lavender blend for the cozy effect.
+              blendLevel: dense ? 0 : 14,
+              appBarStyle: FlexAppBarStyle.surface,
+              appBarElevation: 0,
+              subThemesData: const FlexSubThemesData(
+                defaultRadius: 14,
+                blendOnLevel: 12,
+                useM2StyleDividerInM3: false,
+              ),
+              keyColors:
+                  const FlexKeyColors(useSecondary: false, useTertiary: false),
+              useMaterial3: true,
+            ))
+      .toScheme;
 
   // Dense (caregiver) shrinks display/headline text but keeps body ≥16sp and
   // touch targets ≥48px so AbilityNet guidance still holds.
@@ -57,10 +104,15 @@ ThemeData _buildTheme({required Color seed, required bool dense}) {
   double fs(double v) => (v * scale).roundToDouble();
 
   // Softer-than-white global background. Pale lavender for patient, warm
-  // cream for caregiver — bone tone makes purple/mauve chrome pop more than
-  // the cool slate did, and matches the editorial-mock direction.
-  final scaffoldBg =
-      dense ? const Color(0xFFF8F4EC) : const Color(0xFFF6F0FB);
+  // cream for caregiver. Dark variants pick a deep slate-indigo instead of
+  // near-black so the brand purple sits *into* the canvas rather than
+  // glowing on top of it.
+  // Dark mode picks Catppuccin Mocha tokens (Base / Mantle) — popular
+  // pastel-on-deep palette that pairs naturally with our brand mauve.
+  // Light mode keeps the cream / pale-lavender canvas.
+  final Color scaffoldBg = isDark
+      ? (dense ? zekraDarkMantle : zekraDarkBase)
+      : (dense ? const Color(0xFFF8F4EC) : const Color(0xFFF6F0FB));
 
   return ThemeData(
     colorScheme: colorScheme,
@@ -141,8 +193,9 @@ ThemeData _buildTheme({required Color seed, required bool dense}) {
       // Soft lavender for patient, slate-tint for admin — friendlier than the
       // default M3 grey fill, and the borderless-when-resting look reads as
       // modern rather than form-heavy. Focus state pops in brand purple.
-      fillColor:
-          dense ? colorScheme.surfaceContainer : const Color(0xFFF1EBF9),
+      fillColor: isDark
+          ? colorScheme.surfaceContainerHigh
+          : (dense ? colorScheme.surfaceContainer : const Color(0xFFF1EBF9)),
       hoverColor: colorScheme.surfaceContainerHigh,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
@@ -222,3 +275,21 @@ const caregiverGradient = LinearGradient(
     Color(0xFFEFE6EC), // dusty blush
   ],
 );
+
+/// Dark-mode caregiver wash. Deep charcoal → muted aubergine so the
+/// chrome still feels editorial rather than pitch-black.
+const caregiverGradientDark = LinearGradient(
+  begin: Alignment.topLeft,
+  end: Alignment.bottomRight,
+  colors: [
+    zekraDarkMantle,
+    zekraDarkSurface0,
+  ],
+);
+
+/// Brightness-aware accessor — picks the right gradient at the call site so
+/// caregiver shells don't need a Theme.of branch each render.
+LinearGradient caregiverGradientFor(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? caregiverGradientDark
+        : caregiverGradient;

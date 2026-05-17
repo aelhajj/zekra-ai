@@ -1,48 +1,49 @@
 # Project: Zekra (ذكرة) — Alzheimer's Memory Care App
 
-Alzheimer's care app using a Knowledge Graph of people through time + Gemma 4 multimodal vision. Patients upload a photo of someone they don't recognize → the KG + Gemma 4 identifies the person and retrieves shared memories to jog their memory. Built for the Kaggle Gemma 4 Good Hackathon (Health & Sciences track).
+Alzheimer's care app: a caregiver builds a knowledge graph of the family (people, relationships, photos, shared memories, medication schedule, events), and the patient uses an on-device Gemma 4 agent + ArcFace face recognition to recognize loved ones and recall the stories behind their faces. Everything runs on the phone. Built for the Kaggle Gemma 4 Good Hackathon (Health & Sciences track).
 
 ## Quick Reference
 
 - **Roadmap:** see TODO.md
 - **Competition:** Kaggle Gemma 4 Good Hackathon, deadline May 18 2026
-- **Install deps:** `make install`
-- **Run everything:** `make dev` (starts Ollama + backend + frontend)
-- **Run backend only:** `make run`
-- **Run frontend only:** `make dev-frontend`
-- **Setup DB:** `make setup-db`
-- **Reset DB:** `make reset-db`
-- **Format code:** `make format`
-- **Lint + typecheck:** `make check`
-- **Run tests:** `make test`
-- **Local LLM prerequisite:** `ollama pull gemma4:e2b && ollama pull embeddinggemma`
+- **Shipping app:** `flutter/` — Flutter for Android (Pixel) + macOS (dev)
+- **Training pipeline:** `notebooks/` — Kaggle T4 / Colab A100 for LoRA SFT + LiteRT-LM bundle export
+- **Run the app:** `make flutter-run` (sources `.env` for build-time secrets)
+- **Static analysis:** `make flutter-analyze`
+- **Tests:** `make flutter-test`
+- **Deploy to Pixel:** `make deploy-pixel`
+- **Lint notebooks:** `make lint`
 
 ## Shared conventions
 
 - **No stubs** — implement each function/node fully before moving on. Don't scaffold empty-return placeholders
 - **No backward-compat shims** — pre-production project, no deployed users. Just change the code and update all call sites
-- **Explicit naming (PEP 20)** — spell out identifiers: `detection_score` not `det_score`, `bounding_box` not `bbox`, `embedding` not `emb`, `config` not `cfg`. Exceptions: `id`, `url`, `api`, `json`
+- **Explicit naming (PEP 20 / equivalent in Dart)** — spell out identifiers: `detection_score` not `det_score`, `bounding_box` not `bbox`, `embedding` not `emb`, `config` not `cfg`. Exceptions: `id`, `url`, `api`, `json`
 - **Check `docs/` before external searches** — read `docs/domain-model.md`, `docs/resources.md`, and `docs/decisions.md` before searching externally. Extensive research and conventions are already documented
 
 ### Two user roles
-- **Patient** — simplified interface, uploads/takes photo → sees person profile + memories
-- **Caregiver/Family** — manages KG: adds people, uploads photos, records memories, sets reminders
+- **Patient** — simplified interface, large fonts, two tabs (Today + Stories), chat one tap away. Never quizzed.
+- **Caregiver/Family** — hidden behind a long-press + PIN. Manages the KG: adds people, uploads photos, records memories, sets reminders, edits the medication schedule.
 
 ## Domain model — read before writing any feature that stores user data
 
 Five top-level concepts, each with a specific role. Don't conflate them:
 
 - **Memory** — nostalgic souvenir tied to people (optionally with photos). Reactive. E.g. "Wedding 1985".
-- **Note** — short-term observation stored *in case* the patient asks. Reactive. E.g. "Keys on the counter". (Renamed from the old `MemoryEntry`.)
+- **Note** — short-term observation stored *in case* the patient asks. Reactive. E.g. "Keys on the counter".
 - **Reminder** — proactive surfacing with a trigger + `done` state. Can stand alone (freeform todo) or link to an Event / MedSchedule via `FOR_EVENT` / `FOR_MEDICATION` edges.
 - **Event** — dated scheduled thing to attend. E.g. "Dr. appt Tue 3pm".
 - **MedSchedule / MedLog** — medication prescription + per-dose adherence log.
 
 **Before adding a new user-data concept, read [docs/domain-model.md](docs/domain-model.md)** — it has disambiguation examples and explains the `Reminder`-as-surfacing-layer pattern. Architectural rationale in [docs/decisions.md](docs/decisions.md) under the 2026-04-12 naming decision.
 
-## Backend & Frontend
+## Stack at a glance
 
-See `backend/CLAUDE.md` and `frontend/CLAUDE.md` for stack-specific conventions.
+- **App:** Flutter + Riverpod, ObjectBox (embedded DB with HNSW vector search)
+- **LLM:** Gemma 4 E2B / E4B via `flutter_gemma` on a `.litertlm` bundle (LiteRT-LM, GPU)
+- **Vision:** Google ML Kit face detection + InsightFace ArcFace (ONNX, 512-dim) via `onnxruntime`
+- **Speech:** `speech_to_text` + `flutter_tts`
+- **Fine-tuning:** Unsloth LoRA → merge → LiteRT-LM export with tokenizer splice. See `notebooks/` and `docs/litertlm-text-finetune-recipe.md`.
 
 ## Git workflow
 
@@ -64,10 +65,10 @@ See `backend/CLAUDE.md` and `frontend/CLAUDE.md` for stack-specific conventions.
 - `docs/domain-model.md` — canonical naming guide (Memory / Note / Reminder / Event / MedSchedule). Update if you change how user data is modeled
 - `docs/decisions.md` — log every architecture/tech decision with reasoning. If you chose X over Y, explain why
 - `docs/resources.md` — log every URL, paper, dataset, tool, or library used. Include license info
+- `docs/dart-conventions.md` — Flutter/Dart code conventions for this project
 - These feed directly into the Kaggle writeup — keeping them current saves time at submission
 
 ## Data
 
-- Photos stored in `data/photos/{person_id}/` (gitignored)
-- Person/memory/event data stored in `data/profiles/` as JSONL (gitignored)
-- Kuzu DB + SQLite checkpoints in `packs/` (gitignored)
+- Photos and the family graph live in the app's private storage on-device (ObjectBox under `<documents>/zekra-objectbox/`). Nothing is synced to a server.
+- Training corpora and intermediate datasets sit in `data/` (gitignored).

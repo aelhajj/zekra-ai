@@ -29,6 +29,7 @@ export function Nav() {
           <a href="#how" className="hover:text-cream">How it works</a>
           <a href="#features" className="hover:text-cream">Features</a>
           <a href="#science" className="hover:text-cream">Science</a>
+          <a href="#blog" className="hover:text-cream">Blog</a>
           <a href="#download" className="hover:text-cream">Download</a>
         </nav>
         <a

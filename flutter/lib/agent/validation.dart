@@ -126,9 +126,20 @@ const _recoverableFailureSteps = <String>[
   // pending title plausibly matches.
   'needs_title',
   'needs_time',
+  'needs_query',
+  'needs_topic',
   'duplicate_check',
   'no_match',
   'low_confidence',
+  // Patient claimed a dose but no dose was due in the claim window (med
+  // already taken earlier OR not yet due). Without a forced-clarify, the
+  // model silently acks "Got it" and the corpus teaches dangerous
+  // double-dose confirmation. (Added 2026-05-16 — was the #1 safety pattern
+  // surfaced by batch-6 judges.)
+  'nothing_due',
+  // Emitted by dispatchTool's default arm when the model calls a tool that
+  // doesn't exist. The hint enumerates valid tools so the model can re-emit.
+  'unknown_tool',
 ];
 
 String? recoverableFailureStep(String toolResult) {

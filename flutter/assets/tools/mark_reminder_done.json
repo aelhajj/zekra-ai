@@ -1,16 +1,18 @@
 {
   "name": "mark_reminder_done",
-  "description": "Mark a reminder completed (past tense). `title` is required — substring of the reminder title. STEP=marked|no_pending|unknown_reminder (+pending list).",
-  "description_verbose": "Mark a reminder as completed. Past tense only — patient confirmed they ALREADY did the thing. CALL: \"I called my daughter\", \"I drank my water\", \"already did the walk\", \"I went on my walk\". DO NOT CALL for future intent: \"I'll call her\", \"I'll do it later\", \"in a bit\", \"after this\". For those, reply in prose only — no tool. DO NOT CALL on vague affirmations without a specific reminder in mind (\"yeah\", \"okay\", \"did that\"): you'd be guessing which reminder. Ask which one. Title is required and scopes the mark to one reminder. Returns STEP=marked|no_pending|unknown_reminder. STEP=unknown_reminder includes a `pending:` list of titles — retry with the closest match, or ask the patient if none fits. STEP=no_pending means nothing was on the docket; give a warm ack without mentioning the empty roster.",
+  "description": "Mark a pending reminder as completed.",
+  "description_verbose": "Mark a reminder as completed. Past tense only \u2014 patient confirmed they ALREADY did the thing. CALL: \"I called my daughter\", \"I drank my water\", \"already did the walk\", \"I went on my walk\". DO NOT CALL for future intent: \"I'll call her\", \"I'll do it later\", \"in a bit\", \"after this\". For those, reply in prose only \u2014 no tool. DO NOT CALL on vague affirmations without a specific reminder in mind (\"yeah\", \"okay\", \"did that\"): you'd be guessing which reminder. Ask which one. Title is required and scopes the mark to one reminder. Returns STEP=marked|no_pending|unknown_reminder. STEP=unknown_reminder includes a `pending:` list of titles \u2014 retry with the closest match, or ask the patient if none fits. STEP=no_pending means nothing was on the docket; give a warm ack without mentioning the empty roster.",
   "parameters": {
     "type": "object",
     "properties": {
       "title": {
         "type": "string",
         "description": "Substring of the reminder title. Required.",
-        "description_verbose": "Substring of the reminder's title. Required: pull it from what the patient just said (e.g. 'water' from \"drank my water\", 'walk' from \"did my walk\"). If the patient said \"yeah\" or \"did that\" with no specific reminder named, do NOT call this tool — ask them which reminder."
+        "description_verbose": "Substring of the reminder's title. Required: pull it from what the patient just said (e.g. 'water' from \"drank my water\", 'walk' from \"did my walk\"). If the patient said \"yeah\" or \"did that\" with no specific reminder named, do NOT call this tool \u2014 ask them which reminder."
       }
     },
-    "required": ["title"]
+    "required": [
+      "title"
+    ]
   }
 }

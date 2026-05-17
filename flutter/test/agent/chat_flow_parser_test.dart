@@ -67,33 +67,45 @@ trailing prose
       });
     });
 
-    test('handles dotAll multi-line args (newline inside string value)', () {
-      // The tool-call regex uses dotAll, but JSON itself doesn't tolerate raw
-      // newlines in strings — we expect this to surface as a parse failure
-      // and the call to be dropped (logged to debugPrint), not crash.
+    test('salvages multi-line string values across raw newlines', () {
+      // JSON forbids raw newlines inside string literals, so strict decode
+      // fails — but the salvage path walks the <|"|>-bounded segments and
+      // recovers both keys verbatim, newline preserved.
       final calls = parseGemma4ToolCalls(
         '<|tool_call>call:make_note{topic:<|"|>keys<|"|>,'
         'content:<|"|>on the\nkitchen counter<|"|>}<tool_call|>',
       );
-      // Whichever side ultimately handles it, the contract is "no exception".
-      // Today it drops the malformed call and returns empty.
-      expect(calls, isEmpty);
+      expect(calls, hasLength(1));
+      expect(calls.first.name, 'make_note');
+      expect(calls.first.args['topic'], 'keys');
+      expect(calls.first.args['content'], 'on the\nkitchen counter');
     });
 
-    test('drops a malformed call but keeps siblings', () {
+    test('salvages a malformed call to zero args, keeps siblings intact', () {
+      // The salvage walker can't find any <|"|>-bounded segments in
+      // `{not valid json at all}`, so it yields an empty-args call rather
+      // than dropping it. Siblings still parse normally.
       final calls = parseGemma4ToolCalls(
         '<|tool_call>call:lookup{topic:<|"|>keys<|"|>}<tool_call|>'
         '<|tool_call>call:bad{not valid json at all}<tool_call|>'
         '<|tool_call>call:check_meds{}<tool_call|>',
       );
-      expect(calls.map((c) => c.name).toList(), ['lookup', 'check_meds']);
+      expect(
+        calls.map((c) => c.name).toList(),
+        ['lookup', 'bad', 'check_meds'],
+      );
+      final bad = calls.firstWhere((c) => c.name == 'bad');
+      expect(bad.args, isEmpty);
     });
 
-    test('returns empty when only the open marker is present', () {
-      expect(
-        parseGemma4ToolCalls('<|tool_call>call:lookup{topic:'),
-        isEmpty,
-      );
+    test('lenient fallback recovers from truncated envelope', () {
+      // The strict regex requires <tool_call|> close; the lenient fallback
+      // accepts an unterminated body so a truncated mid-generation stream
+      // can still surface its tool name (empty args, salvage failed).
+      final calls = parseGemma4ToolCalls('<|tool_call>call:lookup{topic:');
+      expect(calls, hasLength(1));
+      expect(calls.first.name, 'lookup');
+      expect(calls.first.args, isEmpty);
     });
 
     test('returns empty when only the close marker is present', () {
@@ -245,6 +257,24 @@ trailing prose
       expect(
         gemma4ArgsToMapForTesting('trigger_at:<|"|>5pm<|"|>'),
         {'trigger_at': '5pm'},
+      );
+    });
+
+    test('preserves colons inside string values (regression: r3_07 grocery)', () {
+      expect(
+        gemma4ArgsToMapForTesting(
+          'note:<|"|>Grocery list: milk, bread, butter<|"|>',
+        ),
+        {'note': 'Grocery list: milk, bread, butter'},
+      );
+    });
+
+    test('preserves keyword-like substrings inside string values', () {
+      expect(
+        gemma4ArgsToMapForTesting(
+          'note:<|"|>Eva is looking for a task: written on a piece of paper<|"|>',
+        ),
+        {'note': 'Eva is looking for a task: written on a piece of paper'},
       );
     });
 

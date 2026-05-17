@@ -23,6 +23,7 @@ export function Footer() {
             <FooterLink href="#story">Story</FooterLink>
             <FooterLink href="#how">How it works</FooterLink>
             <FooterLink href="#features">Features</FooterLink>
+            <FooterLink href="#engineering">Under the hood</FooterLink>
             <FooterLink href="#download">Download</FooterLink>
           </FooterCol>
 

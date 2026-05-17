@@ -1,6 +1,6 @@
 {
   "name": "today_summary",
-  "description": "Today's agenda: events, reminders, due/upcoming meds.",
+  "description": "List today's events and reminders.",
   "description_verbose": "Get today's agenda: due reminders, scheduled events, and any overdue medication doses. Use when the patient asks what is happening today, what they need to do, or as the opening when they greet the assistant.",
   "parameters": {
     "type": "object",

@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 
 import '../../../agent/tools.dart';
+import '../../shared/theme.dart';
 import 'attachment_cards.dart';
 import 'capabilities_card.dart';
 import 'display_message.dart';
@@ -15,7 +18,6 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     if (message.role == 'capabilities') return const CapabilitiesCard();
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final isUser = message.role == 'user';
 
     final hasText = message.text.isNotEmpty;
@@ -23,6 +25,20 @@ class MessageBubble extends StatelessWidget {
     final semanticLabel = hasText
         ? '$speaker said: ${message.text}'
         : '$speaker shared a photo';
+
+    // Hand-picked bubble palette — both halves of the dialogue.
+    //   light → muted dusty lavender (user) + mid lavender (bot)
+    //   dark  → Catppuccin Mocha Mauve (user) + Surface0 (bot)
+    // Both keep 4.5:1+ on body text.
+    final isDark = theme.brightness == Brightness.dark;
+    final userBubbleFill =
+        isDark ? zekraDarkMauve : const Color(0xFFE6DCEE);
+    final userBubbleText =
+        isDark ? zekraDarkBase : const Color(0xFF3D1F4A);
+    final botBubbleFill =
+        isDark ? zekraDarkSurface0 : const Color(0xFFD2C2DC);
+    final botBubbleText =
+        isDark ? zekraDarkText : const Color(0xFF3A2F4A);
 
     final bubble = Semantics(
       label: semanticLabel,
@@ -32,15 +48,20 @@ class MessageBubble extends StatelessWidget {
           vertical: hasText ? 12 : 8,
         ),
         decoration: BoxDecoration(
-          color: isUser
-              ? colors.primaryContainer
-              : colors.surfaceContainerHighest,
+          color: isUser ? userBubbleFill : botBubbleFill,
           borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(16),
-            topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(isUser ? 16 : 4),
-            bottomRight: Radius.circular(isUser ? 4 : 16),
+            topLeft: const Radius.circular(18),
+            topRight: const Radius.circular(18),
+            bottomLeft: Radius.circular(isUser ? 18 : 6),
+            bottomRight: Radius.circular(isUser ? 6 : 18),
           ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -61,7 +82,7 @@ class MessageBubble extends StatelessWidget {
               Text(
                 message.text,
                 style: theme.textTheme.bodyLarge?.copyWith(
-                  color: isUser ? colors.onPrimaryContainer : colors.onSurface,
+                  color: isUser ? userBubbleText : botBubbleText,
                 ),
               ),
             ],
@@ -106,45 +127,124 @@ class MessageBubble extends StatelessWidget {
           ),
         ),
       ),
-    );
+    )
+        // First-paint slide + fade — modern messenger micro-interaction.
+        // Stays accessible: VoiceOver/TalkBack read the [Semantics] label
+        // immediately; the animation just softens visual arrival.
+        .animate()
+        .fadeIn(duration: const Duration(milliseconds: 220))
+        .slideY(
+          begin: 0.05,
+          end: 0,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
   }
 }
 
-class TypingIndicator extends StatelessWidget {
+/// Three-dot bouncing indicator shown while the model is responding.
+/// Replaces the "Thinking…" spinner — modern messenger pattern, no
+/// reading load on the patient. Screen-reader users still get a useful
+/// announcement via the [Semantics] wrapper.
+class TypingIndicator extends StatefulWidget {
   const TypingIndicator({super.key});
+
+  @override
+  State<TypingIndicator> createState() => _TypingIndicatorState();
+}
+
+class _TypingIndicatorState extends State<TypingIndicator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1200),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      label: 'Zekra is typing',
+      liveRegion: true,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? zekraDarkSurface0
+                  : const Color(0xFFD2C2DC),
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(4),
+                topRight: Radius.circular(18),
+                bottomLeft: Radius.circular(18),
+                bottomRight: Radius.circular(18),
+              ),
+            ),
+            child: AnimatedBuilder(
+              animation: _ctrl,
+              builder: (context, _) {
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    for (var i = 0; i < 3; i++) ...[
+                      if (i > 0) const SizedBox(width: 6),
+                      _Dot(progress: _ctrl.value, index: i, color: colors.primary),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: colors.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: colors.primary,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                'Thinking...',
-                style: TextStyle(color: colors.onSurfaceVariant),
-              ),
-            ],
-          ),
+class _Dot extends StatelessWidget {
+  final double progress;
+  final int index;
+  final Color color;
+  const _Dot({
+    required this.progress,
+    required this.index,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    // Each dot leads the previous one by 1/3 of the loop; sine of the phase
+    // gives a smooth up-down-up bounce with the dot fading toward the
+    // bottom of its arc.
+    final phase = (progress + index / 3.0) % 1.0;
+    final s = math.sin(phase * math.pi * 2);
+    final lift = -4.0 * s; // negative y = up
+    final alpha = 0.45 + 0.55 * ((s + 1) / 2);
+    return Transform.translate(
+      offset: Offset(0, lift),
+      child: Container(
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: alpha),
+          shape: BoxShape.circle,
         ),
       ),
     );

@@ -111,7 +111,6 @@ Future<String> dispatchTool(
         homeAddress: _homeAddressFromStore(store),
         nearbyEvents: _eventsNear(store, stamp),
         attachments: attachments,
-        requestMap: _bool(args, 'request_map'),
       );
     case 'whos_with_me':
       // Skip camera when only SELF is in the graph — avoids a useless
@@ -153,7 +152,15 @@ Future<String> dispatchTool(
           "things I can help with.' / 'I'm here to help you with whatever "
           "you need.' Let the card carry the detail.";
     default:
-      return "Unknown tool '$name'. Reply to the patient without it.";
+      // Recoverable failure: model emitted a tool name we don't know about.
+      // Returning a STEP= so the chat_flow recovery loop can detect it and
+      // force a stricter-nudge retry (validation.dart `_recoverableFailureSteps`).
+      return "STEP=unknown_tool\n"
+          "hint: '$name' is not a tool I can call. Either ask the patient a "
+          "clarifying question, or re-emit a tool call using one of: "
+          "get_help, where_am_i, today_summary, check_meds, log_dose_taken, "
+          "lookup, make_note, tell_me_about, create_reminder, "
+          "mark_reminder_done, whos_with_me, functionalities.";
   }
 }
 

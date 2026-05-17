@@ -18,6 +18,7 @@ import 'agent/tools.dart';
 // ignore: unused_import — re-exposed for scripts/macos_chat_harness.py
 import 'agent/validation.dart' show augmentIfRecoverableFailure, sanitizeToolResult;
 import 'auth/app_mode.dart';
+import 'auth/settings_repository.dart';
 // ignore: unused_import — re-exposed for scripts/macos_chat_harness.py
 import 'data/demo_seed.dart';
 import 'data/patient_profile_repository.dart';
@@ -52,6 +53,28 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 const gemmaModelFilename = 'model.litertlm';
 
+/// Debug builds only — set `--dart-define=ZEKRA_SEED_DEMO=true` to auto-load
+/// the Canadian sample family on first launch (no-op if any non-SELF Person
+/// already exists). Use for probing builds where the device starts empty.
+const bool zekraSeedDemo =
+    bool.fromEnvironment('ZEKRA_SEED_DEMO', defaultValue: false);
+
+/// Debug builds only — set `--dart-define=ZEKRA_SEED_POOL=<name>` to wipe the
+/// people graph + meds + reminders + events_today and re-seed from the named
+/// entry in `assets/seed_pool.json` on every launch. Used by the variant-
+/// rotation probe sweep to give each batch a different patient profile
+/// (Elias, Margaret, Aisha, Akira) without rebuilding by hand.
+const String zekraSeedPool =
+    String.fromEnvironment('ZEKRA_SEED_POOL', defaultValue: '');
+
+/// Debug builds only — set `--dart-define=ZEKRA_BOOT_TO_CHAT=1` to push the
+/// ChatTab on top of the patient home immediately after first frame, so
+/// adb-driven probing doesn't bounce through tile taps. Mic does NOT
+/// auto-engage in this mode — the harness types via `adb input text` and
+/// the mic would swallow it.
+const bool zekraBootToChat =
+    bool.fromEnvironment('ZEKRA_BOOT_TO_CHAT', defaultValue: false);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -59,7 +82,7 @@ Future<void> main() async {
 
   // ZEKRA_OBJECTBOX_DIR lets the harness pool run multiple Flutter instances
   // side-by-side with their own store dirs; otherwise they corrupt each
-  // other's lock files. ZEKRA_NO_GEMMA=1 skips Gemma load for HF harness mode.
+  // other's lock files. ZEKRA_NO_GEMMA=1 skips Gemma load for non-LLM probes.
   final dir = await getApplicationDocumentsDirectory();
   appDocumentsPath = dir.path;
   final objectboxDirOverride = Platform.environment['ZEKRA_OBJECTBOX_DIR'];
@@ -102,6 +125,26 @@ Future<void> main() async {
     _loadGemma(dir.path),
   ]).then((_) {});
   unawaited(modelsReadyFuture.then((_) => _warmUpGemma()));
+  if (zekraSeedDemo) {
+    unawaited(modelsReadyFuture.then((_) => _maybeSeedDemoFamily()));
+  }
+  // File-based seed lets the probe sweep rotate 100+ profiles without
+  // rebuilding the APK. Harness writes the profile name to /sdcard/...txt
+  // (which lives in shared storage and is readable from the app's sandbox
+  // via MediaStore as of Android 11 — but we use Environment.externalStorage
+  // path which still works for debug APKs).
+  final profileFromFile = _readSeedProfileFile();
+  final profileName = profileFromFile.isNotEmpty
+      ? profileFromFile
+      : zekraSeedPool;
+  if (profileName.isNotEmpty) {
+    // Seed BEFORE Gemma init so the home screen routes to the patient
+    // shell (not onboarding) the moment the first frame paints, and so a
+    // hung Gemma load doesn't leave the device on Step-1-of-6 onboarding.
+    // The seed only touches ObjectBox + the bundled assets/seed_pool.json
+    // — neither depends on the LLM.
+    await _seedFromPool(profileName);
+  }
 
   final coldTapPayload = await NotificationService.instance.consumeLaunchPayload();
 
@@ -123,17 +166,110 @@ Future<void> _loadArcFace() async {
   }
 }
 
+/// Reads the profile name written by the probe harness between rotations,
+/// so we don't rebuild the APK 100 times. Resolution order:
+///   1. `ZEKRA_SEED_POOL` runtime env var — pool-runner sets this per
+///      instance at `flutter run` spawn time, so each macOS pool member can
+///      seed a different profile despite sharing `$appDocumentsPath`.
+///   2. `<ZEKRA_OBJECTBOX_DIR>/../zekra-pool-profile.txt` — per-instance
+///      file inside the pool's isolated dir, written by the runner before
+///      each scenario for rotation without a respawn.
+///   3. `<app_docs>/zekra-pool-profile.txt` — single-instance / Android path.
+///   4. `/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt`
+///      — Android external-files fallback for adb-driven rotations.
+/// Returns '' if no source has a non-empty value.
+String _readSeedProfileFile() {
+  // Runtime env wins: this is how the macOS FlutterPool rotates profiles
+  // per instance (compile-time `String.fromEnvironment` is fixed at build).
+  final envProfile = Platform.environment['ZEKRA_SEED_POOL']?.trim() ?? '';
+  if (envProfile.isNotEmpty) {
+    debugPrint('Seed profile from env ZEKRA_SEED_POOL → $envProfile');
+    return envProfile;
+  }
+  final candidates = <String>[];
+  final objectboxDir = Platform.environment['ZEKRA_OBJECTBOX_DIR'];
+  if (objectboxDir != null && objectboxDir.isNotEmpty) {
+    // Sit next to the pool instance dir, not inside the objectbox dir itself
+    // (so wiping objectbox doesn't drop the seed file).
+    final parent = File(objectboxDir).parent.path;
+    candidates.add('$parent/zekra-pool-profile.txt');
+  }
+  candidates.add('$appDocumentsPath/zekra-pool-profile.txt');
+  candidates.add('/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt');
+  for (final path in candidates) {
+    try {
+      final f = File(path);
+      if (!f.existsSync()) continue;
+      final s = f.readAsStringSync().trim();
+      if (s.isNotEmpty) {
+        debugPrint('Seed profile from file: $path → $s');
+        return s;
+      }
+    } catch (_) {
+      continue;
+    }
+  }
+  return '';
+}
+
+Future<void> _seedFromPool(String name) async {
+  try {
+    final summary = await seedFromPoolAsset(store: zekraStore, name: name);
+    // AppMode treats `settings.pinHash.isEmpty` as first-launch and routes
+    // to onboarding even when the patient profile exists. For seeded probe
+    // builds we need to bypass that — set a placeholder PIN so the home
+    // screen lands on the patient shell on the very first frame.
+    final settings = SettingsRepository(zekraStore);
+    if (settings.get() == null || settings.get()!.pinHash.isEmpty) {
+      settings.setPin('0000');
+      debugPrint(
+        'ZEKRA_SEED_POOL=$name: set placeholder PIN 0000 so app skips onboarding',
+      );
+    }
+    debugPrint(
+      'ZEKRA_SEED_POOL=$name: seeded ${summary.people} people, '
+      '${summary.relationships} relationships, ${summary.memories} memories, '
+      '${summary.medSchedules} med schedules, ${summary.reminders} reminders, '
+      '${summary.events} events',
+    );
+  } catch (e) {
+    debugPrint('ZEKRA_SEED_POOL=$name: failed — $e');
+  }
+}
+
+Future<void> _maybeSeedDemoFamily() async {
+  try {
+    final summary = await seedDemoFamily(zekraStore, embedder: faceEmbedder);
+    debugPrint(
+      'ZEKRA_SEED_DEMO: seeded ${summary.people} people, '
+      '${summary.relationships} relationships, ${summary.memories} memories, '
+      '${summary.photos} photos, ${summary.faces} faces',
+    );
+  } on DemoSeedRefused catch (e) {
+    debugPrint('ZEKRA_SEED_DEMO: skipped — $e');
+  } catch (e) {
+    debugPrint('ZEKRA_SEED_DEMO: failed — $e');
+  }
+}
+
 Future<void> _loadGemma(String docsPath) async {
   if (Platform.environment['ZEKRA_NO_GEMMA'] == '1') {
-    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (HF harness mode)');
+    debugPrint('ZEKRA_NO_GEMMA=1 → skipping LLM init (non-LLM probe mode)');
     return;
   }
   try {
-    final gemmaPath = '$docsPath/$gemmaModelFilename';
+    // ZEKRA_MODEL_PATH overrides the default ~/Documents/model.litertlm —
+    // lets each pool instance load a different bundle for parallel export
+    // testing without symlink conflicts.
+    final overridePath = Platform.environment['ZEKRA_MODEL_PATH']?.trim();
+    final gemmaPath = (overridePath != null && overridePath.isNotEmpty)
+        ? overridePath
+        : '$docsPath/$gemmaModelFilename';
     if (!File(gemmaPath).existsSync()) {
       debugPrint('Gemma model not found at $gemmaPath');
       return;
     }
+    debugPrint('GemmaService: loading bundle $gemmaPath');
     await gemmaService.initialize(modelPath: gemmaPath);
   } catch (e) {
     debugPrint('Gemma init failed (ignored): $e');
@@ -172,10 +308,13 @@ class ZekraApp extends ConsumerWidget {
     final mode = ref.watch(appModeProvider);
     // Theme lives on MaterialApp so pushed routes + root-overlay dialogs
     // inherit the right palette across mode switches.
+    final isCaregiver = mode == AppMode.caregiver;
     return MaterialApp(
       title: 'Zekra',
       debugShowCheckedModeBanner: false,
-      theme: mode == AppMode.caregiver ? adminTheme() : patientTheme(),
+      theme: isCaregiver ? adminTheme() : patientTheme(),
+      darkTheme: isCaregiver ? adminThemeDark() : patientThemeDark(),
+      themeMode: ThemeMode.system,
       navigatorKey: navigatorKey,
       home: SplashScreen(coldTapPayload: coldTapPayload),
     );

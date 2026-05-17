@@ -11,7 +11,10 @@ import 'prompt_loader.dart';
 import 'tools.dart';
 import 'validation.dart';
 
-const maxHops = 3;
+// Bumped from 3→5 to give the model headroom for the 2-retry recovery loop:
+// hop 0 = original tool call, hops 1-2 = stricter-nudge retries on prose-only
+// false-success, hops 3-4 = the model's corrected re-call(s) of the tool.
+const maxHops = 5;
 
 /// Trim flutter_gemma's `_modelHistory` every N turns to keep the LiteRT
 /// executor's working set from drifting into mis-sampled token scripts.
@@ -248,24 +251,26 @@ class ChatAgent {
 
   /// Two-layer false-success guard: on recoverable-failure STEPs, the tool
   /// result is augmented (Layer 1); if the model's prose still lacks a `?`
-  /// it gets one stricter retry (Layer 2), bounded by [maxHops].
+  /// it gets up to two stricter retries (Layer 2), bounded by [maxHops].
+  static const _maxRecoveryRetries = 2;
+
   Future<ModelResponse> _resolveToolCalls(ModelResponse initial) async {
     var response = initial;
     String? pendingRecoveryTool;
-    bool retryConsumed = false;
+    int retriesUsed = 0;
 
     for (var hop = 0; hop < maxHops; hop++) {
       final calls = _extractCalls(response);
 
       if (calls.isEmpty) {
-        if (pendingRecoveryTool != null && !retryConsumed) {
+        if (pendingRecoveryTool != null && retriesUsed < _maxRecoveryRetries) {
           final text = response is TextResponse ? response.token : '';
           if (!_looksLikeClarification(text)) {
-            retryConsumed = true;
+            retriesUsed += 1;
             debugPrint(
               'chat_flow: model stated prose without clarification after '
-              'recoverable failure on $pendingRecoveryTool — forcing one '
-              'retry with stricter nudge',
+              'recoverable failure on $pendingRecoveryTool — forcing retry '
+              '$retriesUsed/$_maxRecoveryRetries with stricter nudge',
             );
             final nudge = sanitizeToolResult(_strictRecoveryNudge);
             response = await gemma.sendToolResponse(
@@ -324,14 +329,43 @@ class ChatAgent {
     return response;
   }
 
-  bool _looksLikeClarification(String text) => text.contains('?');
+  /// Stronger than `text.contains('?')` — a reply like "I set the reminder,
+  /// ok?" contains a `?` but is still false-success. Real clarification asks
+  /// for missing info (a question fragment matters more than a polite tag).
+  bool _looksLikeClarification(String text) {
+    if (!text.contains('?')) return false;
+    final lower = text.toLowerCase();
+    // False-success signatures override the question mark
+    const falseSuccessMarkers = [
+      'set the reminder', 'set a reminder',
+      'logged', 'noted', 'recorded', 'marked', 'saved',
+      'i\'ve added', 'i have added', 'i\'ve set', 'i have set',
+      'i\'ve put', 'i have put', 'i\'ve noted', 'i have noted',
+      'done.', 'all set',
+    ];
+    for (final m in falseSuccessMarkers) {
+      if (lower.contains(m)) return false;
+    }
+    // Real clarification words near the question mark
+    const clarifyWords = [
+      'what time', 'which one', 'do you mean', 'what was',
+      'who is', 'who are', 'when', 'how much', 'how many',
+      'could you', 'can you tell', 'did you mean', 'were you',
+    ];
+    for (final w in clarifyWords) {
+      if (lower.contains(w)) return true;
+    }
+    // Lone "?" at the end with no false-success marker — accept conservatively
+    return true;
+  }
 
   static String get _strictRecoveryNudge =>
       PromptLoader.instance.prompt('strict_recovery_nudge');
 
-  /// flutter_gemma 0.14.0 only matches Gemma 3-style `<tool_code>` blocks,
-  /// so Gemma 4's native `<|tool_call>...<tool_call|>` envelope arrives as
-  /// plain text. We parse it here and synthesize structured calls.
+  /// Model emits `<|tool_call>...<tool_call|>` envelope strings as plain
+  /// text (SFT-trained format). Parse them out ourselves; the SDK's
+  /// FunctionCallResponse branch is kept for portability with canonical
+  /// models if we ever ship one.
   List<FunctionCallResponse> _extractCalls(ModelResponse response) {
     if (response is FunctionCallResponse) return [response];
     if (response is ParallelFunctionCallResponse) return response.calls;
@@ -436,16 +470,40 @@ const _schemaNoiseKeys = {
 
 Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   if (raw.trim().isEmpty) return const {};
-  var jsonish = raw.replaceAll(_gemma4StringQuote, '"');
-  jsonish = jsonish.replaceAllMapped(
-    RegExp(r'(?<![\w"])([a-zA-Z_]\w*)\s*:'),
-    (m) => '"${m.group(1)}":',
-  );
-  // featherless-ai strips `<|"|>` before it reaches us, leaving bare values
-  // like `"title":call my daughter`. Wrap unquoted non-scalar values.
+  // Walk segments split by `<|"|>` so key-quoting only runs OUTSIDE string
+  // literals. Naively swapping `<|"|>` for `"` first lets the key-quoting
+  // regex match inner colons (e.g. `Grocery list: milk` → quotes `list:` as
+  // a key and breaks the JSON). Verified on-device 2026-05-15.
+  final segments = raw.split(_gemma4StringQuote);
+  final buffer = StringBuffer();
+  for (var i = 0; i < segments.length; i++) {
+    if (i.isOdd) {
+      final escaped =
+          segments[i].replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+      buffer
+        ..write('"')
+        ..write(escaped)
+        ..write('"');
+    } else {
+      buffer.write(
+        segments[i].replaceAllMapped(
+          RegExp(r'(?<![\w"])([a-zA-Z_]\w*)\s*:'),
+          (m) => '"${m.group(1)}":',
+        ),
+      );
+    }
+  }
+  var jsonish = buffer.toString();
+  // Defensive: wrap unquoted non-scalar values that slip through without the
+  // `<|"|>` envelope (rare on-device wire glitches). The negative-lookahead
+  // consumes whitespace then rejects already-quoted / array / object /
+  // keyword starts — `\s*["\[{]` inside the lookahead closes the loophole
+  // where the engine backtracked `\s*` to zero and then re-quoted an
+  // already-quoted value (regression introduced when the segment-walk
+  // rewrite landed).
   jsonish = jsonish.replaceAllMapped(
     RegExp(
-      r'":\s*(?!["\[{]|true\b|false\b|null\b)([^,}\]]+?)(?=\s*(?:[,}\]]|$))',
+      r'":\s*(?!\s*(?:["\[{]|true\b|false\b|null\b|-?\d))([^,}\]]+?)(?=\s*(?:[,}\]]|$))',
     ),
     (m) {
       final value = m.group(1)!.trim();

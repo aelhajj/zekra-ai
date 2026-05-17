@@ -11,9 +11,10 @@ import '../../auth/settings_repository.dart';
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
-import '../../services/speech_service.dart';
+import '../../main.dart' show zekraBootToChat;
 import '../patient/chat_tab.dart';
 import '../patient/help_screen.dart';
+import '../patient/stories_tab.dart';
 import '../patient/today_tab.dart';
 import '../shared/theme.dart';
 import 'pin_pad.dart';
@@ -24,11 +25,35 @@ const _hiddenLongPressDuration = Duration(seconds: 2);
 // the orientation home. No back-navigation, no settings menu, no gear icon.
 // The greeting header doubles as the hidden caregiver-entry zone (2s press).
 
-class PatientShell extends ConsumerWidget {
+class PatientShell extends ConsumerStatefulWidget {
   const PatientShell({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PatientShell> createState() => _PatientShellState();
+}
+
+class _PatientShellState extends ConsumerState<PatientShell> {
+  int _tab = 0;
+  bool _autoPushedChat = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // ZEKRA_BOOT_TO_CHAT mode: push ChatTab once after first frame so
+    // adb-driven probing lands directly in chat with the input field ready.
+    // Mic stays OFF (the harness types via `adb input text`).
+    if (zekraBootToChat) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_autoPushedChat) {
+          _autoPushedChat = true;
+          _openChat(context);
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final profile = ref.watch(patientProfileProvider);
     // True iff the People graph has at least one non-SELF entry. Drives
     // whether the "Who's with me?" camera tile is enabled — tapping it with
@@ -54,105 +79,169 @@ class PatientShell extends ConsumerWidget {
       canPop: false,
       child: Scaffold(
         body: SafeArea(
+          bottom: false,
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16),
+            padding: const EdgeInsets.only(top: 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // Header (greeting + hidden long-press to caregiver) stays
+                // visible across both tabs so the patient never loses the
+                // "today is X" orientation cue.
                 _PatientHeader(profile: profile),
                 gapMedium,
-                _TalkTile(
-                  onTranscript: (text) =>
-                      _openChat(context, initialMessage: text),
-                ).animate().fadeIn(duration: 350.ms).slideY(
-                      begin: 0.08,
-                      end: 0,
-                      duration: 350.ms,
-                      curve: Curves.easeOutCubic,
-                    ),
-                _ActionTile(
-                  icon: PhosphorIconsDuotone.camera,
-                  label: "Who's with me?",
-                  description: hasFamily
-                      ? 'Snap a photo and I’ll tell you'
-                      : 'Ask your caregiver to add family first',
-                  tint: const Color(0xFFB8CFEA), // soft sky blue
-                  enabled: hasFamily,
-                  // Route through chat so the model dispatches the
-                  // `whos_with_me` tool itself and replies in the
-                  // conversation — same path as the chat tab's camera
-                  // button. Drops the side-screen IdentifyTab UX in favour
-                  // of one organic flow.
-                  onTap: () => _openChat(context, initialMessage: "Who's with me?"),
-                ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
-                      begin: 0.08,
-                      end: 0,
-                      delay: 100.ms,
-                      duration: 350.ms,
-                      curve: Curves.easeOutCubic,
-                    ),
-                _ActionTile(
-                  icon: PhosphorIconsDuotone.chatCircleDots,
-                  label: 'Chat',
-                  description: 'Ask Zekra anything',
-                  tint: const Color(0xFFD0BFF0), // soft lavender
-                  onTap: () => _openChat(context),
-                ).animate().fadeIn(delay: 180.ms, duration: 350.ms).slideY(
-                      begin: 0.08,
-                      end: 0,
-                      delay: 180.ms,
-                      duration: 350.ms,
-                      curve: Curves.easeOutCubic,
-                    ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                  child: OutlinedButton.icon(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const HelpScreen(),
+                Expanded(
+                  child: IndexedStack(
+                    index: _tab,
+                    children: [
+                      _TodayBody(
+                        hasFamily: hasFamily,
+                        onTalk: (text) {
+                          // Empty transcript means "tap to talk" — push chat
+                          // and let it start listening there. Non-empty would
+                          // be an inline transcript handoff (unused now that
+                          // the tile no longer captures speech itself).
+                          if (text == null || text.isEmpty) {
+                            _openChat(context, startListening: true);
+                          } else {
+                            _openChat(context, initialMessage: text);
+                          }
+                        },
+                        onIdentify: () =>
+                            _openChat(context, initialMessage: "Who's with me?"),
+                        onHelp: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const HelpScreen(),
+                          ),
+                        ),
                       ),
-                    ),
-                    icon: Icon(PhosphorIconsDuotone.shieldCheck,
-                        size: 22, color: const Color(0xFF8A6E9C)),
-                    label: const Text(
-                      'I need help',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF8A6E9C),
-                      ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      side: const BorderSide(
-                          color: Color(0xFFC7B2D8), width: 1.5),
-                    ),
+                      const StoriesTab(),
+                    ],
                   ),
-                ).animate().fadeIn(delay: 260.ms, duration: 350.ms),
-                const SizedBox(height: 8),
-                const Expanded(child: _TodaySection()),
+                ),
               ],
             ),
+          ),
+        ),
+        // Two fat tabs with persistent labels + icons (AbilityNet dementia
+        // navigation guidance). Selected tab carries a fill icon so the
+        // patient can see "you are here" without re-reading labels.
+        bottomNavigationBar: NavigationBar(
+          height: 78,
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(PhosphorIconsRegular.sun, size: 26),
+              selectedIcon: Icon(PhosphorIconsFill.sun, size: 26),
+              label: 'Today',
+            ),
+            NavigationDestination(
+              icon: Icon(PhosphorIconsRegular.heart, size: 26),
+              selectedIcon: Icon(PhosphorIconsFill.heart, size: 26),
+              label: 'Stories',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openChat(
+    BuildContext context, {
+    String? initialMessage,
+    bool startListening = false,
+  }) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Chat')),
+          body: ChatTab(
+            initialMessage: initialMessage,
+            startListening: startListening,
           ),
         ),
       ),
     );
   }
+}
 
-  void _openChat(BuildContext context, {String? initialMessage}) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('Chat')),
-          body: ChatTab(initialMessage: initialMessage),
-        ),
-      ),
+class _TodayBody extends StatelessWidget {
+  final bool hasFamily;
+  final void Function(String?) onTalk;
+  final VoidCallback onIdentify;
+  final VoidCallback onHelp;
+
+  const _TodayBody({
+    required this.hasFamily,
+    required this.onTalk,
+    required this.onIdentify,
+    required this.onHelp,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Single talk entry — taps OR a held-mic both end in the same
+        // ChatTab. No separate "Chat" tile: it was a duplicate path to
+        // the same agent, and an extra tile dilutes the single-task
+        // focus principle (AbilityNet, PMC concept analysis).
+        _TalkTile(onTranscript: onTalk)
+            .animate()
+            .fadeIn(duration: 350.ms)
+            .slideY(
+              begin: 0.08,
+              end: 0,
+              duration: 350.ms,
+              curve: Curves.easeOutCubic,
+            ),
+        // Hide the tile entirely when the caregiver hasn't added
+        // anyone yet — a disabled tile is still a visual element on a
+        // screen meant to minimise cognitive load.
+        if (hasFamily)
+          _ActionTile(
+            icon: PhosphorIconsDuotone.camera,
+            label: "Who's with me?",
+            description: 'Snap a photo and I’ll tell you',
+            tint: const Color(0xFFB8CFEA),
+            onTap: onIdentify,
+          ).animate().fadeIn(delay: 100.ms, duration: 350.ms).slideY(
+                begin: 0.08,
+                end: 0,
+                delay: 100.ms,
+                duration: 350.ms,
+                curve: Curves.easeOutCubic,
+              ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: OutlinedButton.icon(
+            onPressed: onHelp,
+            icon: Icon(PhosphorIconsDuotone.shieldCheck,
+                size: 22, color: const Color(0xFF8A6E9C)),
+            label: const Text(
+              'I need help',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF8A6E9C),
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              side: const BorderSide(color: Color(0xFFC7B2D8), width: 1.5),
+            ),
+          ),
+        ).animate().fadeIn(delay: 180.ms, duration: 350.ms),
+        const SizedBox(height: 8),
+        const Expanded(child: _TodaySection()),
+      ],
     );
   }
-
 }
 
 class _PatientHeader extends ConsumerWidget {
@@ -160,12 +249,25 @@ class _PatientHeader extends ConsumerWidget {
 
   const _PatientHeader({required this.profile});
 
+  // Time-of-day aware greeting. Patients with dementia rely on consistent
+  // cues to anchor orientation; "Good morning" reads as a check that
+  // matches whatever light is outside their window, "Hello" never does.
   String _greeting(PatientProfileEntity? profile) {
     final name = profile?.preferredName.isNotEmpty == true
         ? profile!.preferredName
         : profile?.name ?? '';
-    if (name.isEmpty) return 'Hello';
-    return 'Hello, $name';
+    final hour = DateTime.now().hour;
+    final lead = hour < 5
+        ? 'Hello'
+        : hour < 12
+            ? 'Good morning'
+            : hour < 17
+                ? 'Good afternoon'
+                : hour < 22
+                    ? 'Good evening'
+                    : 'Hello';
+    if (name.isEmpty) return lead;
+    return '$lead, $name';
   }
 
   @override
@@ -202,10 +304,15 @@ class _PatientHeader extends ConsumerWidget {
                 ],
               ),
             ),
-            SvgPicture.asset(
-              'assets/icons/small_logo.svg',
-              width: 72,
-              height: 72,
+            Opacity(
+              // Logo's hard-coded lavender glows against the dark scaffold —
+              // dim it a touch so it sits with the rest of the header.
+              opacity: theme.brightness == Brightness.dark ? 0.7 : 1.0,
+              child: SvgPicture.asset(
+                'assets/icons/small_logo.svg',
+                width: 72,
+                height: 72,
+              ),
             ),
           ],
         ),
@@ -233,7 +340,6 @@ class _ActionTile extends StatelessWidget {
   final String description;
   final VoidCallback onTap;
   final Color tint;
-  final bool enabled;
 
   const _ActionTile({
     required this.icon,
@@ -241,29 +347,24 @@ class _ActionTile extends StatelessWidget {
     required this.description,
     required this.onTap,
     required this.tint,
-    this.enabled = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final iconBg = enabled ? tint : colors.surfaceContainerHighest;
-    final iconFg = !enabled
-        ? colors.onSurfaceVariant
-        : ThemeData.estimateBrightnessForColor(tint) == Brightness.dark
+    final iconFg =
+        ThemeData.estimateBrightnessForColor(tint) == Brightness.dark
             ? Colors.white
             : colors.onSurface;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
       child: Material(
-        color: enabled
-            ? colors.surfaceContainerHigh
-            : colors.surfaceContainerLow,
+        color: colors.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(18),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: enabled ? onTap : null,
+          onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Row(
@@ -272,7 +373,7 @@ class _ActionTile extends StatelessWidget {
                   width: 52,
                   height: 52,
                   decoration: BoxDecoration(
-                    color: iconBg,
+                    color: tint,
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Icon(icon, size: 28, color: iconFg),
@@ -282,10 +383,7 @@ class _ActionTile extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(label,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            color: enabled ? null : colors.onSurfaceVariant,
-                          )),
+                      Text(label, style: theme.textTheme.titleLarge),
                       const SizedBox(height: 2),
                       Text(description,
                           style: theme.textTheme.bodyMedium?.copyWith(
@@ -303,117 +401,27 @@ class _ActionTile extends StatelessWidget {
   }
 }
 
-/// Press-and-hold dictation tile. Primary CTA on the patient home for the
-/// "I can't type any more, just want to ask" case. Press → mic opens, partial
-/// transcript shown live. Release → final transcript routes into [ChatTab]
-/// via its existing `initialMessage` auto-send path, so the patient never
-/// touches a Send button.
-///
-/// Owns its own [SpeechService] — cheap to construct, lazy-inits on the
-/// first press so the mic permission prompt fires only when actually needed.
-class _TalkTile extends StatefulWidget {
+/// Primary home CTA. Tap → push [ChatTab] with `startListening: true` so the
+/// mic engages inside chat, not on the tile. Eliminates the previous
+/// home-tile speech capture path which raced with the platform recognizer and
+/// left the tile stuck in "Sending…". Now the tile is purely a navigation
+/// surface — speech lives in one place, the chat screen.
+class _TalkTile extends StatelessWidget {
+  /// Invoked with empty string — the parent uses that signal to push chat
+  /// with `startListening: true`. (Non-empty values are reserved for direct
+  /// text handoffs from other entry points.)
   final void Function(String transcript) onTranscript;
   const _TalkTile({required this.onTranscript});
-
-  @override
-  State<_TalkTile> createState() => _TalkTileState();
-}
-
-enum _TalkState { idle, listening }
-
-class _TalkTileState extends State<_TalkTile> {
-  final _speech = SpeechService();
-  String _partial = '';
-  _TalkState _state = _TalkState.idle;
-
-  @override
-  void dispose() {
-    _speech.cancel();
-    super.dispose();
-  }
-
-  /// Tap-to-toggle, mirroring the chat tab's mic. First tap arms the
-  /// recognizer (3s silence auto-stops, same dementia-friendly window we
-  /// tuned for chat); second tap mid-listen cancels without sending.
-  ///
-  /// The previous press-and-hold pattern raced badly with the speech
-  /// service — a tap too short to register as a "hold" started and stopped
-  /// before the platform recognizer engaged, leaving the tile stuck in
-  /// "Sending…" or firing an empty transcript.
-  Future<void> _onTap() async {
-    // ANY tap that isn't on an idle tile cancels the in-flight session and
-    // resets to idle. Without this the tile got "stuck" in `processing` if
-    // the chat handoff happened but the user navigated back without the
-    // session being torn down — `processing` is a transient state, not a
-    // long-lived one, so a tap is the right way out.
-    if (_state != _TalkState.idle) {
-      setState(() => _state = _TalkState.idle);
-      await _speech.cancel();
-      return;
-    }
-    HapticFeedback.mediumImpact();
-    setState(() {
-      _state = _TalkState.listening;
-      _partial = '';
-    });
-    await _speech.start(
-      pauseFor: const Duration(seconds: 3),
-      listenFor: const Duration(seconds: 60),
-      onPartial: (partial) {
-        if (mounted) setState(() => _partial = partial);
-      },
-      onFinal: (text) {
-        if (!mounted) return;
-        final trimmed = text.trim();
-        if (trimmed.isEmpty) {
-          setState(() => _state = _TalkState.idle);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text("Didn't catch that — try again"),
-              duration: Duration(seconds: 3),
-            ),
-          );
-          return;
-        }
-        // Hand off to chat and immediately drop back to idle. The chat
-        // route is pushed on top, so the user doesn't see the tile until
-        // they come back — and when they do, it's ready for the next tap
-        // instead of stuck in "Sending…".
-        widget.onTranscript(trimmed);
-        setState(() => _state = _TalkState.idle);
-      },
-      onError: (message) {
-        if (!mounted) return;
-        setState(() => _state = _TalkState.idle);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(message),
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      },
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final active = _state == _TalkState.listening;
-    final onTileColor = active ? colors.onError : colors.onPrimary;
-
-    final label = switch (_state) {
-      _TalkState.idle => 'Tap to talk',
-      _TalkState.listening => 'Listening… tap to cancel',
-    };
+    const label = 'Tap to talk';
 
     // Warm, friendly. Subtle two-stop gradient for depth without being flashy
     // — top-left a touch deeper than bottom-right, lit-from-below feel.
-    // Listening state shifts to coral so the active state is unambiguous but
-    // still inviting, not alarming.
-    final gradientColors = active
-        ? const [Color(0xFFD9694E), Color(0xFFE38B72)]
-        : const [Color(0xFF6E4D8A), Color(0xFF8B6BA8)];
+    const gradientColors = [Color(0xFF6E4D8A), Color(0xFF8B6BA8)];
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -433,7 +441,10 @@ class _TalkTileState extends State<_TalkTile> {
             borderRadius: BorderRadius.circular(24),
           ),
           child: InkWell(
-            onTap: _onTap,
+            onTap: () {
+              HapticFeedback.mediumImpact();
+              onTranscript('');
+            },
             child: Semantics(
               button: true,
               label: 'Tap to talk to Zekra',
@@ -449,31 +460,17 @@ class _TalkTileState extends State<_TalkTile> {
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
-                        active ? Icons.mic : Icons.mic_none,
+                        Icons.mic_none,
                         size: 32,
-                        color: onTileColor,
+                        color: colors.onPrimary,
                       ),
                     ),
                     const SizedBox(width: 18),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            label,
-                            style: theme.textTheme.headlineMedium
-                                ?.copyWith(color: onTileColor),
-                          ),
-                          if (active && _partial.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              _partial,
-                              style: theme.textTheme.bodyLarge
-                                  ?.copyWith(color: onTileColor),
-                            ),
-                          ],
-                        ],
+                      child: Text(
+                        label,
+                        style: theme.textTheme.headlineMedium
+                            ?.copyWith(color: colors.onPrimary),
                       ),
                     ),
                   ],

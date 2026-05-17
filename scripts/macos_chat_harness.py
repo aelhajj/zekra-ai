@@ -253,12 +253,46 @@ class TurnLog:
     notes: list[str]
 
 
+# Fine-tuned Gemma occasionally emits the wrong arg key (e.g. `name:` on a
+# `tell_me_about` call instead of `query:`). The dispatcher then silently
+# treats the field as missing and returns a recoverable-failure STEP. We
+# rewrite the obvious cases at the harness level so the dispatcher gets the
+# call the model meant to make, which prevents wasted recovery loops and
+# false STEP=none corpus rows. Keep the mapping conservative — only
+# 1:1 renames, never invent values.
+_TOOL_KEY_RENAMES: dict[str, dict[str, str]] = {
+    "tell_me_about": {"name": "query", "topic": "query", "person": "query"},
+    "make_note": {"title": "topic", "make_note": "content"},
+    "lookup": {"name": "topic", "query": "topic"},
+    "create_reminder": {"time": "trigger_at", "when": "trigger_at"},
+    "log_dose_taken": {"med": "medication", "drug": "medication"},
+}
+
+
+def normalize_tool_args(tool_name: str, args: dict) -> dict:
+    """Apply small, safe key renames so common fine-tune mis-keys still hit
+    the right dispatcher branch instead of producing useless STEP=none /
+    STEP=needs_query rows."""
+    renames = _TOOL_KEY_RENAMES.get(tool_name)
+    if not renames:
+        return args
+    out = dict(args)
+    for old_key, new_key in renames.items():
+        if old_key in out and new_key not in out:
+            out[new_key] = out.pop(old_key)
+        elif old_key in out and new_key in out:
+            # Both present — drop the wrong one; the dispatcher uses new_key
+            out.pop(old_key)
+    return out
+
+
 def run_turn(
     vm: Vm,
     user_text: str,
     turn_id: str,
     overrides: dict | None = None,
     tool_overrides: dict[str, str] | None = None,
+    force_fire: list[dict] | None = None,
 ) -> TurnLog:
     """One full agent turn: send user text, intercept any tool calls, dispatch,
     feed back, loop up to MAX_HOPS, return final prose.
@@ -270,30 +304,116 @@ def run_turn(
     `tool_overrides` short-circuits the dispatch for specific tool names —
     the literal string is sent back via `sendToolResponse` instead of
     invoking dispatchTool. Use for camera/face flows the harness can't
-    drive end-to-end."""
+    drive end-to-end.
+
+    `force_fire` is a list of {tool, args, result} dicts that get INJECTED
+    into the conversation as if the model had emitted them, before letting
+    the model continue. Each entry produces a synthetic assistant tool_call
+    envelope + a synthetic tool result delivered via sendToolResponse. The
+    model then generates the prose continuation. Use when the base model
+    under-fires a tool we know SHOULD fire (e.g. where_am_i on 'where am I')."""
     print(f"\n[turn {turn_id}] user: {user_text}", flush=True)
     overrides = overrides or {}
     tool_overrides = tool_overrides or {}
+    force_fire = force_fire or []
 
-    # Step 0: send user text
-    raw = run_future_capture(
-        vm,
-        f"{turn_id}_s0",
-        f"gemmaService.send({dart_string_literal(user_text)})",
-    )
-    parsed = parse_response(raw)
     log = TurnLog(
         user_text=user_text,
-        initial_response_type=parsed["type"],
-        initial_response_body=parsed["body"],
+        initial_response_type="TextResponse",
+        initial_response_body="",
         hops=[],
         final_text="",
         notes=[],
     )
 
-    response_body = parsed["body"]
-    response_type = parsed["type"]
-    print(f"[turn {turn_id}] s0 type={response_type} body={response_body[:300]!r}", flush=True)
+    if force_fire:
+        # When at least one tool is force-fired, route the first call through
+        # sendPrecalledTool which atomically injects user → synth tool_call →
+        # tool_response into the KV cache before generating. The old path
+        # (send() → sendToolResponse) left an orphan tool_response in cache
+        # without a preceding model-emitted call, and base E2B would respond
+        # "I don't have X" even when the tool returned clean data.
+        first_ff = force_fire[0]
+        tool_name = first_ff["tool"]
+        ff_args = first_ff.get("args") or {}
+        ff_result = first_ff.get("result", "")
+        args_serialised = ",".join(
+            f'{k}:<|"|>{v}<|"|>' for k, v in ff_args.items()
+        )
+        synth_call_envelope = (
+            f"<|tool_call>call:{tool_name}{{{args_serialised}}}<tool_call|>"
+        )
+        print(
+            f"[turn {turn_id}] FORCE-FIRE (precalled) {tool_name}({ff_args}) "
+            f"→ result={ff_result[:120]!r}",
+            flush=True,
+        )
+        ff_call = (
+            f"gemmaService.sendPrecalledTool("
+            f"userText: {dart_string_literal(user_text)}, "
+            f"toolName: {dart_string_literal(tool_name)}, "
+            f"toolArgs: {dart_map_literal(ff_args)}, "
+            f"toolResult: {dart_string_literal(ff_result)})"
+        )
+        ff_reply_raw = run_future_capture(vm, f"{turn_id}_force_{tool_name}", ff_call)
+        ff_reply_parsed = parse_response(ff_reply_raw)
+        response_body = ff_reply_parsed["body"]
+        response_type = ff_reply_parsed["type"]
+        log.initial_response_type = "FunctionCallResponse"
+        log.initial_response_body = synth_call_envelope
+        log.hops.append({
+            "hop": 0,
+            "tool": tool_name,
+            "args": ff_args,
+            "tool_result": ff_result,
+            "reply_body": response_body,
+            "forced": True,
+        })
+        print(
+            f"[turn {turn_id}] force-fire continuation type={response_type} "
+            f"body={response_body[:300]!r}",
+            flush=True,
+        )
+        # Multi-force chaining (rare): subsequent forced tools still use the
+        # old sendToolResponse path. The first call established the
+        # user→call→response shape, so additional orphan-response injections
+        # are now contextually adjacent to a model-emitted hop.
+        for ff in force_fire[1:]:
+            tool_name = ff["tool"]
+            ff_args = ff.get("args") or {}
+            ff_result = ff.get("result", "")
+            ff_reply_raw = run_future_capture(
+                vm,
+                f"{turn_id}_force_{tool_name}",
+                f"gemmaService.sendToolResponse({dart_string_literal(tool_name)}, "
+                f"{dart_map_literal({'result': ff_result})})",
+            )
+            ff_reply_parsed = parse_response(ff_reply_raw)
+            response_body = ff_reply_parsed["body"]
+            response_type = ff_reply_parsed["type"]
+            log.hops.append({
+                "hop": len(log.hops),
+                "tool": tool_name,
+                "args": ff_args,
+                "tool_result": ff_result,
+                "reply_body": response_body,
+                "forced": True,
+            })
+    else:
+        raw = run_future_capture(
+            vm,
+            f"{turn_id}_s0",
+            f"gemmaService.send({dart_string_literal(user_text)})",
+        )
+        parsed = parse_response(raw)
+        log.initial_response_type = parsed["type"]
+        log.initial_response_body = parsed["body"]
+        response_body = parsed["body"]
+        response_type = parsed["type"]
+        print(
+            f"[turn {turn_id}] s0 type={response_type} body={response_body[:300]!r}",
+            flush=True,
+        )
 
     for hop in range(MAX_HOPS):
         calls = extract_tool_calls(response_body)
@@ -303,7 +423,13 @@ def run_turn(
 
         for call in calls:
             tool_name = call["name"]
-            args = call["args"]
+            args = normalize_tool_args(call["name"], call["args"])
+            if args != call["args"]:
+                print(
+                    f"[turn {turn_id}] hop{hop} normalized {tool_name} args: "
+                    f"{call['args']} → {args}",
+                    flush=True,
+                )
             print(f"[turn {turn_id}] hop{hop} tool={tool_name} args={args}", flush=True)
 
             # Dispatch tool
@@ -524,19 +650,27 @@ def ensure_demo_seeded(vm: Vm) -> None:
     print(f"[harness] {body}", flush=True)
 
 
-def reset_session(vm: Vm) -> None:
+def reset_session(vm: Vm, now_iso: str | None = None) -> None:
     """Force a fresh KV cache. Re-runs startSession with the current patient
     profile + the canonical Zekra system prompt + tool catalog. Single-
     expression form — closures with statement bodies don't survive the
     evaluate compiler.
+
+    `now_iso` overrides `DateTime.now()` so generator agents can request a
+    random date/time per scenario (varied corpus timestamps). Pass an
+    ISO-8601 string; if None, the wall clock is used.
     """
     out = file_path_for("session_reset")
     if out.exists():
         out.unlink()
+    now_expr = (
+        f"DateTime.parse({dart_string_literal(now_iso)})" if now_iso else
+        "DateTime.now()"
+    )
     expr = (
         "gemmaService.reset().then((_) => gemmaService.startSession("
         "systemInstruction: buildSystemPrompt("
-        "now: DateTime.now(),"
+        f"now: {now_expr},"
         "patientName: (PatientProfileRepository(ZekraStore(objectboxStore)).get()?.preferredName.isNotEmpty == true)"
         " ? PatientProfileRepository(ZekraStore(objectboxStore)).get()!.preferredName"
         " : (PatientProfileRepository(ZekraStore(objectboxStore)).get()?.name ?? ''),"

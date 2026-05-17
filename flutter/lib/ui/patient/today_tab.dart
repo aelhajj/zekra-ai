@@ -113,14 +113,13 @@ String _formatClock(DateTime t) {
   return '$hour12:$minute $ampm';
 }
 
-String _formatRelative(Duration d) {
+// Categorical urgency over numeric relative times — dementia patients cannot
+// reliably compute "in 6h 16m". "Soon" / nothing reads as reassurance, not
+// arithmetic.
+String? _urgencyPrefix(Duration d) {
   final m = d.inMinutes;
-  if (m < 1) return 'now';
-  if (m < 60) return 'in $m min';
-  final h = d.inHours;
-  final remM = m - h * 60;
-  if (remM == 0) return h == 1 ? 'in 1 hour' : 'in $h hours';
-  return 'in ${h}h ${remM}m';
+  if (m < 60) return 'Soon';
+  return null;
 }
 
 class TodayTab extends ConsumerStatefulWidget {
@@ -424,8 +423,8 @@ class _MedDoseRow extends StatelessWidget {
       case MedDoseState.upcoming:
         icon = Icons.schedule;
         iconColor = colors.outline;
-        final relative = _formatRelative(dose.scheduledFor.difference(DateTime.now()));
-        message = 'At $clock ($relative)';
+        final urgency = _urgencyPrefix(dose.scheduledFor.difference(DateTime.now()));
+        message = urgency == null ? 'At $clock' : '$urgency — $clock';
         faded = true;
         showButton = false;
         break;
@@ -820,27 +819,33 @@ class _LocationCard extends StatelessWidget {
     const cardColor = Color(0xFFEDE4F8);
     const textColor = Color(0xFF43135A);
     const accentColor = Color(0xFF6B4E8C);
-    return Card(
-      color: cardColor,
-      elevation: 0,
-      child: InkWell(
-        onTap: () => _openDirectionsHome(homeAddress),
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              const Icon(Icons.place, size: 32, color: accentColor),
-              const SizedBox(width: 16),
-              Expanded(
-                child: FutureBuilder<String>(
-                  future: locationFuture,
-                  builder: (context, locationSnapshot) => FutureBuilder<double?>(
-                    future: distanceFuture,
-                    builder: (context, distanceSnapshot) {
-                      final (leadIn, label) =
-                          _labelFor(locationSnapshot, distanceSnapshot.data);
-                      return Column(
+    return FutureBuilder<String>(
+      future: locationFuture,
+      builder: (context, locationSnapshot) => FutureBuilder<double?>(
+        future: distanceFuture,
+        builder: (context, distanceSnapshot) {
+          final (leadIn, label) =
+              _labelFor(locationSnapshot, distanceSnapshot.data);
+          // Sentinel from _labelFor — unknown location AND unknown distance.
+          // Hide the card entirely; showing "Somewhere new" implies the
+          // patient is lost (Kitwood: intimidation).
+          if (leadIn.isEmpty && label.isEmpty) {
+            return const SizedBox.shrink();
+          }
+          return Card(
+            color: cardColor,
+            elevation: 0,
+            child: InkWell(
+              onTap: () => _openDirectionsHome(homeAddress),
+              borderRadius: BorderRadius.circular(16),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    const Icon(Icons.place, size: 32, color: accentColor),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
@@ -858,15 +863,15 @@ class _LocationCard extends StatelessWidget {
                             ),
                           ),
                         ],
-                      );
-                    },
-                  ),
+                      ),
+                    ),
+                    const Icon(Icons.directions, size: 28, color: accentColor),
+                  ],
                 ),
               ),
-              const Icon(Icons.directions, size: 28, color: accentColor),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -891,19 +896,24 @@ class _LocationCard extends StatelessWidget {
       return ('You are at', value);
     }
     // Unknown place: phrase it softly with distance context if we have it.
+    // For the no-distance branch we DON'T fall back to "Somewhere new" —
+    // that reads as "you are lost" to a disoriented patient (Kitwood's
+    // malignant social psychology: intimidation). Caller filters the card
+    // out entirely instead — see [_LocationCard.build].
     if (distanceKm != null) {
       if (distanceKm < 0.5) {
-        return ('Right now', 'Somewhere near home');
+        return ('Right now', 'Near home');
       }
       if (distanceKm < 3) {
-        return ('Right now', 'Somewhere close to home');
+        return ('Right now', 'Close to home');
       }
       if (distanceKm < 15) {
         return ('Right now', 'A short way from home');
       }
-      return ('Right now', 'A bit far from home');
+      return ('Right now', 'A bit far from home — heading back');
     }
-    return ('Right now', 'Somewhere new');
+    // No location AND no distance. Sentinel; the card hides itself.
+    return ('', '');
   }
 }
 

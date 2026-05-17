@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:uuid/uuid.dart';
 
 import '../models/entities.dart';
@@ -308,8 +309,9 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   const uuid = Uuid();
 
   // ─── Wipe transient graph ────────────────────────────────────────────────
-  // Keep med schedules (Donepezil canonical) + photos/faces. Remove
-  // everything that's pool-specific so re-seeding doesn't accumulate.
+  // Pool entries now carry their own med_schedules / reminders / events_today,
+  // so we wipe meds too. Photos/faces are KEPT so the ArcFace embedder rows
+  // stay valid across pool swaps.
   store.personBox.query(PersonEntity_.isSelf.equals(false)).build().remove();
   store.memoryBox.removeAll();
   store.eventBox.removeAll();
@@ -317,6 +319,7 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   store.reminderBox.removeAll();
   store.noteBox.removeAll();
   store.medLogBox.removeAll();
+  store.medScheduleBox.removeAll();
 
   // ─── Patient profile ─────────────────────────────────────────────────────
   final repo = PatientProfileRepository(store);
@@ -359,22 +362,34 @@ Future<DemoSeedSummary> seedFromPoolEntry({
 
   // ─── People + relationship edges ────────────────────────────────────────
   final peopleByName = <String, PersonEntity>{};
+  // Two-pass: first write all direct kin so children/parents/spouses/
+  // siblings exist as bridges; then resolve extended kin (grandchild,
+  // niece, in-laws, etc.) by linking through those bridges.
+  final extendedKin = <(PersonEntity, String)>[]; // (person, bridge tag)
+  final firstChildOfSelf = <PersonEntity>[];
+  final firstParentOfSelf = <PersonEntity>[];
+  final firstSiblingOfSelf = <PersonEntity>[];
+  PersonEntity? spouseOfSelf;
   var relationshipCount = 0;
+
   for (final pp in entry.people) {
     final descParts = <String>[
       if (pp.context.isNotEmpty) pp.context,
       if (pp.deceased) '(deceased)',
     ];
 
+    final normalized = _normalizePoolRelation(pp.relation);
+
     final person = PersonEntity(
       uid: uuid.v4(),
       name: pp.name,
       description: descParts.isEmpty ? null : descParts.join(' '),
+      gender: normalized?.gender,
     );
     store.putPerson(person);
     peopleByName[pp.name] = person;
 
-    final role = _normalizePoolRelation(pp.relation);
+    final role = normalized?.role;
     if (role != null) {
       final (fromUid, toUid, type) = RelationRole.canonicalize(
         selfUid: self.uid,
@@ -383,9 +398,69 @@ Future<DemoSeedSummary> seedFromPoolEntry({
       );
       store.writeRelationship(fromUid, toUid, type);
       relationshipCount++;
+      // Remember bridges for the second pass.
+      switch (role) {
+        case RelationRole.child:
+          firstChildOfSelf.add(person);
+        case RelationRole.parent:
+          firstParentOfSelf.add(person);
+        case RelationRole.sibling:
+          firstSiblingOfSelf.add(person);
+        case RelationRole.spouse:
+          spouseOfSelf ??= person;
+      }
+    } else if (normalized?.bridge != null) {
+      extendedKin.add((person, normalized!.bridge!));
     }
-    // Else: grandchild / child-in-law / community — bare PersonEntity, no
-    // kinship edge. Reachable by name lookup, not by `tell_me_about("my X")`.
+    // Else: pet / unmapped — bare PersonEntity.
+  }
+
+  // ─── Second pass: link extended kin through a bridge person ─────────────
+  void link(String fromUid, String toUid, String role) {
+    final (a, b, type) =
+        RelationRole.canonicalize(selfUid: fromUid, relativeUid: toUid, role: role);
+    store.writeRelationship(a, b, type);
+    relationshipCount++;
+  }
+
+  for (final (person, bridge) in extendedKin) {
+    switch (bridge) {
+      case 'grandchild':
+        // Attach under the first child of SELF.
+        if (firstChildOfSelf.isNotEmpty) {
+          link(firstChildOfSelf.first.uid, person.uid, RelationRole.child);
+        }
+      case 'child-in-law':
+        // Spouse of the first child of SELF.
+        if (firstChildOfSelf.isNotEmpty) {
+          link(firstChildOfSelf.first.uid, person.uid, RelationRole.spouse);
+        }
+      case 'grandparent':
+        // Parent of a parent of SELF.
+        if (firstParentOfSelf.isNotEmpty) {
+          link(firstParentOfSelf.first.uid, person.uid, RelationRole.parent);
+        }
+      case 'aunt-uncle':
+        // Sibling of a parent of SELF.
+        if (firstParentOfSelf.isNotEmpty) {
+          link(firstParentOfSelf.first.uid, person.uid, RelationRole.sibling);
+        }
+      case 'niece-nephew':
+        // Child of a sibling of SELF.
+        if (firstSiblingOfSelf.isNotEmpty) {
+          link(firstSiblingOfSelf.first.uid, person.uid, RelationRole.child);
+        }
+      case 'parent-in-law':
+        // Parent of SELF's spouse.
+        if (spouseOfSelf != null) {
+          link(spouseOfSelf.uid, person.uid, RelationRole.parent);
+        }
+      case 'sibling-in-law':
+        // Sibling of SELF's spouse.
+        if (spouseOfSelf != null) {
+          link(spouseOfSelf.uid, person.uid, RelationRole.sibling);
+        }
+    }
   }
 
   // ─── Memories ────────────────────────────────────────────────────────────
@@ -417,15 +492,87 @@ Future<DemoSeedSummary> seedFromPoolEntry({
     store.putPerson(person);
   });
 
+  // ─── Med schedules ───────────────────────────────────────────────────────
+  for (final mm in entry.medSchedules) {
+    store.putMedSchedule(MedScheduleEntity(
+      uid: uuid.v4(),
+      medication: mm.medication,
+      dosage: mm.dosage,
+      timesJson: jsonEncode(mm.times),
+      notes: mm.notes,
+    ));
+  }
+
+  // ─── Reminders (trigger_in_hours interpreted as offset from now) ─────────
+  final now = DateTime.now();
+  for (final rr in entry.reminders) {
+    final triggerAt = rr.triggerInHours == null
+        ? ''
+        : now.add(Duration(minutes: (rr.triggerInHours! * 60).round()))
+            .toIso8601String();
+    final reminder = ReminderEntity(
+      uid: uuid.v4(),
+      title: rr.title,
+      content: rr.content,
+      triggerAt: triggerAt,
+    );
+    if (rr.withPerson != null) {
+      final person = peopleByName[rr.withPerson];
+      if (person != null) reminder.person.target = person;
+    }
+    store.putReminder(reminder);
+  }
+
+  // ─── Events today (hours_from_now interpreted as offset from now) ────────
+  for (final ee in entry.eventsToday) {
+    final eventDate = ee.hoursFromNow == null
+        ? now.toIso8601String()
+        : now.add(Duration(minutes: (ee.hoursFromNow! * 60).round()))
+            .toIso8601String();
+    final event = EventEntity(
+      uid: uuid.v4(),
+      title: ee.title,
+      description: ee.description,
+      eventDate: eventDate,
+      eventType: ee.type,
+    );
+    if (ee.withPerson != null) {
+      final person = peopleByName[ee.withPerson];
+      if (person != null) event.person.target = person;
+    }
+    store.putEvent(event);
+  }
+
   return DemoSeedSummary(
     people: peopleByName.length,
     relationships: relationshipCount,
     memories: memoryEntities.length,
-    events: 0,
-    reminders: 0,
-    medSchedules: 0,
+    events: entry.eventsToday.length,
+    reminders: entry.reminders.length,
+    medSchedules: entry.medSchedules.length,
     photos: 0,
     faces: 0,
+  );
+}
+
+/// Convenience: read `assets/seed_pool.json` and seed the entry with the
+/// given `name`. Throws [DemoSeedRefused] if the entry isn't present.
+Future<DemoSeedSummary> seedFromPoolAsset({
+  required ZekraStore store,
+  required String name,
+}) async {
+  final raw = await rootBundle.loadString('assets/seed_pool.json');
+  final pool = jsonDecode(raw) as Map<String, dynamic>;
+  final entry = pool[name];
+  if (entry == null) {
+    throw DemoSeedRefused(
+      'Pool entry "$name" not found in assets/seed_pool.json. '
+      'Available: ${pool.keys.join(", ")}.',
+    );
+  }
+  return seedFromPoolEntry(
+    store: store,
+    poolEntry: entry as Map<String, dynamic>,
   );
 }
 
@@ -440,6 +587,9 @@ class PoolEntry {
   final String caregiverLabel;
   final List<PoolPerson> people;
   final List<PoolMemory> memories;
+  final List<PoolMedSchedule> medSchedules;
+  final List<PoolReminder> reminders;
+  final List<PoolEvent> eventsToday;
 
   const PoolEntry({
     required this.name,
@@ -449,6 +599,9 @@ class PoolEntry {
     required this.caregiverLabel,
     required this.people,
     required this.memories,
+    required this.medSchedules,
+    required this.reminders,
+    required this.eventsToday,
   });
 
   factory PoolEntry.fromJson(Map<String, dynamic> json) {
@@ -466,6 +619,90 @@ class PoolEntry {
           .cast<Map<String, dynamic>>()
           .map(PoolMemory.fromJson)
           .toList(),
+      medSchedules: ((json['med_schedules'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolMedSchedule.fromJson)
+          .toList(),
+      reminders: ((json['reminders'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolReminder.fromJson)
+          .toList(),
+      eventsToday: ((json['events_today'] as List?) ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map(PoolEvent.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class PoolMedSchedule {
+  final String medication;
+  final String dosage;
+  final List<String> times;
+  final String notes;
+
+  const PoolMedSchedule({
+    required this.medication,
+    required this.dosage,
+    required this.times,
+    required this.notes,
+  });
+
+  factory PoolMedSchedule.fromJson(Map<String, dynamic> json) {
+    return PoolMedSchedule(
+      medication: json['medication'] as String,
+      dosage: _str(json, 'dosage'),
+      times: ((json['times'] as List?) ?? const []).cast<String>(),
+      notes: _str(json, 'notes'),
+    );
+  }
+}
+
+class PoolReminder {
+  final String title;
+  final String content;
+  final num? triggerInHours;
+  final String? withPerson;
+
+  const PoolReminder({
+    required this.title,
+    required this.content,
+    required this.triggerInHours,
+    required this.withPerson,
+  });
+
+  factory PoolReminder.fromJson(Map<String, dynamic> json) {
+    return PoolReminder(
+      title: json['title'] as String,
+      content: _str(json, 'content'),
+      triggerInHours: json['trigger_in_hours'] as num?,
+      withPerson: json['with'] as String?,
+    );
+  }
+}
+
+class PoolEvent {
+  final String title;
+  final String description;
+  final num? hoursFromNow;
+  final String type;
+  final String? withPerson;
+
+  const PoolEvent({
+    required this.title,
+    required this.description,
+    required this.hoursFromNow,
+    required this.type,
+    required this.withPerson,
+  });
+
+  factory PoolEvent.fromJson(Map<String, dynamic> json) {
+    return PoolEvent(
+      title: json['title'] as String,
+      description: _str(json, 'description'),
+      hoursFromNow: json['hours_from_now'] as num?,
+      type: _str(json, 'type'),
+      withPerson: json['with'] as String?,
     );
   }
 }
@@ -523,20 +760,106 @@ String _str(Map<String, dynamic> json, String key) =>
 /// [RelationRole] constants. Relations not in this map (grandchild,
 /// child-in-law, community, etc.) return null — caller writes the
 /// [PersonEntity] without a kinship edge.
-String? _normalizePoolRelation(String? relation) {
+/// Normalized seed-pool relation. Either:
+///   • role is non-null → write a direct edge SELF↔Person of that role; OR
+///   • role is null + bridge is non-null → second pass links via an
+///     intermediate kin (e.g. grandchild links through a child of SELF).
+/// gender, when set, populates PersonEntity.gender so
+/// `describeRelationToSelf` can resolve `parent → mother`.
+class _NormalizedRelation {
+  final String? role;
+  final String? bridge; // 'grandchild', 'child-in-law', 'grandparent',
+                        // 'aunt-uncle', 'niece-nephew', 'parent-in-law',
+                        // 'sibling-in-law'
+  final String? gender; // 'female' | 'male' | null
+  const _NormalizedRelation({this.role, this.bridge, this.gender});
+}
+
+const _female = 'female';
+const _male = 'male';
+
+_NormalizedRelation? _normalizePoolRelation(String? relation) {
   if (relation == null) return null;
   return switch (relation) {
-    'spouse' => RelationRole.spouse,
-    'child' => RelationRole.child,
-    'parent' => RelationRole.parent,
-    'sibling' => RelationRole.sibling,
-    'best_friend' || 'lifelong_friend' || 'friend' => RelationRole.friend,
-    'neighbor' => RelationRole.neighbor,
+    // ─── Direct kin (write SELF↔Person edge) ─────────────────────────────
+    'spouse' || 'partner' || 'ex-spouse' || 'ex-partner' =>
+      const _NormalizedRelation(role: RelationRole.spouse),
+    'wife' =>
+      const _NormalizedRelation(role: RelationRole.spouse, gender: _female),
+    'husband' =>
+      const _NormalizedRelation(role: RelationRole.spouse, gender: _male),
+
+    'child' || 'stepchild' =>
+      const _NormalizedRelation(role: RelationRole.child),
+    'daughter' || 'goddaughter' =>
+      const _NormalizedRelation(role: RelationRole.child, gender: _female),
+    'son' =>
+      const _NormalizedRelation(role: RelationRole.child, gender: _male),
+
+    'parent' || 'godparent' =>
+      const _NormalizedRelation(role: RelationRole.parent),
+    'mother' =>
+      const _NormalizedRelation(role: RelationRole.parent, gender: _female),
+    'father' =>
+      const _NormalizedRelation(role: RelationRole.parent, gender: _male),
+
+    'sibling' || 'foster_sibling' || 'chosen_family' =>
+      const _NormalizedRelation(role: RelationRole.sibling),
+    'sister' =>
+      const _NormalizedRelation(role: RelationRole.sibling, gender: _female),
+    'brother' =>
+      const _NormalizedRelation(role: RelationRole.sibling, gender: _male),
+
+    // ─── Non-kin (write SELF→Person edge of the given role) ──────────────
+    'best_friend' || 'lifelong_friend' || 'friend' || 'community' ||
+    'church' || 'spiritual_teacher' || 'regular' || 'colleague' ||
+    'boss' || 'client' || 'patient' =>
+      const _NormalizedRelation(role: RelationRole.friend),
+    'neighbor' => const _NormalizedRelation(role: RelationRole.neighbor),
     'doctor' || 'specialist' || 'cardiologist' || 'neurologist' =>
-      RelationRole.doctor,
+      const _NormalizedRelation(role: RelationRole.doctor),
     'caregiver' || 'home_aide' || 'helper' || 'nurse' || 'aide' =>
-      RelationRole.caregiver,
-    // No canonical edge — keep the PersonEntity, skip the relationship row.
+      const _NormalizedRelation(role: RelationRole.caregiver),
+
+    // ─── Extended kin (second pass: link via a bridge person) ────────────
+    'grandchild' || 'godchild' || 'grandchild-in-law' =>
+      const _NormalizedRelation(bridge: 'grandchild'),
+    'granddaughter' || 'grand-daughter-in-law' =>
+      const _NormalizedRelation(bridge: 'grandchild', gender: _female),
+    'grandson' || 'godson-in-law' =>
+      const _NormalizedRelation(bridge: 'grandchild', gender: _male),
+
+    'great-grandchild' =>
+      const _NormalizedRelation(bridge: 'grandchild'),
+
+    'child-in-law' => const _NormalizedRelation(bridge: 'child-in-law'),
+    'daughter-in-law' =>
+      const _NormalizedRelation(bridge: 'child-in-law', gender: _female),
+    'son-in-law' =>
+      const _NormalizedRelation(bridge: 'child-in-law', gender: _male),
+
+    'grandparent' => const _NormalizedRelation(bridge: 'grandparent'),
+
+    'aunt' =>
+      const _NormalizedRelation(bridge: 'aunt-uncle', gender: _female),
+    'uncle' =>
+      const _NormalizedRelation(bridge: 'aunt-uncle', gender: _male),
+
+    'niece' || 'great-niece' =>
+      const _NormalizedRelation(bridge: 'niece-nephew', gender: _female),
+    'nephew' || 'great-nephew' || 'nephew-in-law' =>
+      const _NormalizedRelation(bridge: 'niece-nephew', gender: _male),
+    'great-niece-nephew' || 'niece-in-law' =>
+      const _NormalizedRelation(bridge: 'niece-nephew'),
+
+    'parent-in-law' => const _NormalizedRelation(bridge: 'parent-in-law'),
+    'in-law' => const _NormalizedRelation(bridge: 'sibling-in-law'),
+    'sibling-in-law' =>
+      const _NormalizedRelation(bridge: 'sibling-in-law'),
+    'extended_family' || 'family' =>
+      const _NormalizedRelation(bridge: 'sibling-in-law'),
+
+    // Pets intentionally excluded — kept as bare PersonEntity.
     _ => null,
   };
 }

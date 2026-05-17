@@ -17,7 +17,13 @@ String tellMeAbout(
   ToolAttachmentSink? attachments,
 }) {
   if (query.isEmpty) {
-    return 'I need a name or topic to look up. Tell me who or what you mean.';
+    // Recoverable failure — chat_flow.dart picks up `needs_query` from
+    // _recoverableFailureSteps and forces a clarifying-question retry.
+    return 'STEP=needs_query\n'
+        "hint: The patient didn't name anyone or anything to look up. Ask "
+        "warmly — 'Who or what would you like to remember about?' / "
+        "'Tell me a name and I'll see what I have.' Don't pretend you "
+        "searched. Don't pick a name yourself.";
   }
 
   final byName = store.findPeopleByName(query);
@@ -33,10 +39,11 @@ String tellMeAbout(
     }
     return 'STEP=none\n'
         "hint: Nothing in the family graph or memories matches that query. "
-        "Be honest — 'I'm sorry, I don't have anything about <name>' / "
-        "'I don't have a memory of that.' Don't invent a relationship or a "
-        "story. If it sounds like a real person, suggest the caregiver "
-        "could add them so you remember next time.";
+        "Use the actual query word in your reply (e.g. 'I don't have "
+        "anything about Patricia' — replace Patricia with whatever the "
+        "query was; don't print the literal word 'name'). Be honest, don't "
+        "invent a relationship or a story. If it sounds like a real person, "
+        "suggest the caregiver could add them so you remember next time.";
   }
 
   // Title first (high precision), then description fallback.
@@ -82,9 +89,10 @@ String _renderPeopleStep(
       }
     }
     lines.add(
-      "hint: One person matched. Reply with their name and relationship "
-      "in plain language — '<Name> is your <relation>.' If memories are "
-      "saved, you can mention one warmly. Keep it short.",
+      "hint: One person matched. Reply with their actual name and "
+      "relationship from above in plain language (e.g. 'Sarah is your "
+      "daughter.'). Don't print the literal words 'Name' or 'relation'. "
+      "If memories are saved, you can mention one warmly. Keep it short.",
     );
     return lines.join('\n');
   }

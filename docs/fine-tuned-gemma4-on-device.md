@@ -322,6 +322,42 @@ adb shell "run-as com.your.app cp /data/local/tmp/model.litertlm app_flutter/mod
 
 ---
 
+### 9. Tokenizer section must be `SP_Tokenizer` spliced from base — never `add_hf_tokenizer`
+
+Discovered 2026-05-15 after six fine-tune bundles (E2B wi8 + wi4 variants) all shipped a broken tokenizer section that produced token-distribution salad on-device — identical pathology across every quantization recipe, the giveaway that the bug is upstream of quantization.
+
+The merge notebook's `build_custom_bundle` was calling `builder.add_hf_tokenizer(tokenizer.json)` against the HF `tokenizer.json` saved by Unsloth's `save_pretrained_merged`. That writes an `HF_Tokenizer_Zlib` section (zlib-wrapped HF fast tokenizer). Base Gemma 4 ships an `SP_Tokenizer` section (SentencePiece, 4.7 MB on E2B). The two encode the same vocabulary but produce subtly different ID sequences for the same input — whitespace handling, special-token boundaries, and merge rules diverge. The LoRA-merged `prefill_decode` was trained against the base SP vocabulary, so feeding it HF-flavored IDs at runtime yields wrong vocab IDs → garbage logits.
+
+Two sibling scripts already documented this and dodged it:
+
+- `scripts/rebuild_care_bundle.py:195` — *"SP tokenizer from base — write directly into builder._sections since add_hf_tokenizer would zlib-wrap it as HF, which is wrong."*
+- `scripts/splice_lora_into_base.py:260` — *"convenience methods … re-frame and re-compress … parser panics (verified 2026-05-12 with HF_Tokenizer_Zlib)."*
+
+The merge notebook diverged from the proven pattern when it was first written.
+
+**Fix (cell 26, 2026-05-15):** add `"SP_Tokenizer": "sp_tokenizer.bin"` to `_WANTED`; resolve it in `extract_base_sections` by `dtype_name` (no `model_type` kv on tokenizer sections); splice raw bytes into `builder._sections` with `data_type=schema.AnySectionDataType.SP_Tokenizer`. Same pattern already used for `LlmMetadataProto`. Drop the `add_hf_tokenizer` call.
+
+**Salvage path for already-exported bundles:** `scripts/splice_lora_into_base.py --from-base SP_Tokenizer tf_lite_embedder tf_lite_per_layer_embedder` produces a corrected bundle by swapping those three sections from base — no Colab re-export needed. ~1 minute per bundle.
+
+**Validation gate:** `python notebooks/inspect_litertlm.py <bundle> | head -8` must show `[1] SP_Tokenizer (4.7 MB)` before considering a bundle ready. If it says `HF_Tokenizer_Zlib`, the bundle is broken.
+
+### 10. Base uses a custom mixed INT2 / INT4 / INT8 recipe — not matchable via canned recipes
+
+Reverse-engineered the official base bundle's `tf_lite_prefill_decode` byte-level on 2026-05-15. Composition:
+
+| dtype | weight bytes | role |
+|---|---|---|
+| INT2 | 383.8 MB | `decode_softmax` (the materialized LM head, [262144, 1536]) |
+| INT4 | 351.5 MB | transformer matmul weights |
+| INT8 | 41.3 MB | small weights (norms, biases) |
+| FP32 | 1.1 MB | residual constants |
+
+No canned `ai_edge_quantizer.recipe` function produces this mix — all the public recipes are uniform single-bit-width (wi8 / wi4 / static_wi8_ai8 / etc.). The recipe DSL itself supports per-pattern bit-widths, but Google's exact mix likely required calibration data we don't have.
+
+Also: **our litert-torch export keeps Gemma 4's tied embeddings** (the LM head is computed at runtime via the embedder section, which we already splice from base verbatim). Base's converter unfolds tied embeddings into a separate materialized `decode_softmax` to enable independent INT2 quantization. That trick doesn't apply to our trace as-is.
+
+Full byte-level breakdown, side-by-side comparison of base vs our `wi4`/`wi8` exports, and the actionable plan are in [`docs/litertlm-bundle-quantization-2026-05-15.md`](litertlm-bundle-quantization-2026-05-15.md).
+
 ## Paths we considered but didn't need
 
 The recipe above is what works. For completeness — and to spare anyone hitting the same dead-ends:

@@ -21,7 +21,7 @@ dependencies:
   # On-device LLM — direct flutter_gemma (genkit dropped: unused, was
   # pinning us to flutter_gemma 0.13.x which lacks Gemma 4 native tool
   # calling via the LiteRT-LM Conversation API).
-  flutter_gemma: ^0.15.0
+  flutter_gemma: ^0.15.1  # macOS Metal needs the post_install snippet in macos/Podfile that wraps the three Apple companion dylibs into .framework bundles (upstream README "macOS Setup").
 
   # Vision — face detection + ArcFace embedding
   onnxruntime: any
@@ -134,6 +134,13 @@ flutter:
     # ArcFace, and written as PhotoEntity + FaceDetectionEntity rows. Folders
     # may be empty — seeding tolerates zero photos for a given person, the
     # graph just won't recognise that face until real ingest happens.
+    # Pool of enriched patient profiles for boot-time seeding via
+    # `--dart-define=ZEKRA_SEED_POOL=<name>`. Authored entries match a subset
+    # of `data/finetune/synthetic/enriched_pool.py` plus per-profile meds /
+    # reminders / events so probing tools (check_meds, today_summary,
+    # mark_reminder_done) have real graph rows to land on.
+    - assets/seed_pool.json
+
     - assets/seed_family/omar/
     - assets/seed_family/sarah/
     - assets/seed_family/mike/

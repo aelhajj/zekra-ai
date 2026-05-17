@@ -125,9 +125,10 @@ String createReminder(
   return 'STEP=created\n'
       'title: $title\n'
       'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
-      "hint: Reminder set. Acknowledge briefly — 'That's set for <time>.' / "
-      "'I'll remind you about <title> at <time>.' Use natural language for "
-      "the time (3 PM not 15:00).";
+      "hint: Reminder set. Acknowledge briefly using the actual title and "
+      "time from the args above (e.g. 'That's set for 3 PM.' / 'I'll remind "
+      "you to call Sarah at 5 PM.'). Don't print the literal words 'title' "
+      "or 'time'. Use natural time format (3 PM, not 15:00).";
 }
 
 /// Title fuzzy: token-Jaccard ≥ 0.5 or substring containment. Tolerant of

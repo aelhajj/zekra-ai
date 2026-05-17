@@ -625,24 +625,65 @@ class _UploadAreaState extends State<_UploadArea> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final peopleCount = widget.store.listPeople().length;
+    final isEmpty = _selectedFiles.isEmpty;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          gapSmall,
-          Text('Add photos', style: theme.textTheme.headlineLarge),
-          gapSmall,
-          Text(
-            peopleCount > 0
-                ? "$peopleCount ${peopleCount == 1 ? 'person' : 'people'} in the family so far"
-                : 'Add a few photos of family and close friends — Zekra learns their faces.',
-            style: theme.textTheme.bodyLarge
-                ?.copyWith(color: colors.onSurfaceVariant),
-          ),
-
-          gapMedium,
+          if (isEmpty) ...[
+            gapSmall,
+            // Hero: illustrative stack of photo cards with a face-detect dot.
+            // Communicates "we look at faces in your photos" without any
+            // copy needing to spell it out.
+            _UploadHero(),
+            gapLarge,
+            Text(
+              'Add photos of the people in Nora\'s life',
+              style: theme.textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Faces are sorted automatically — you just label each group with a name.',
+              style: theme.textTheme.bodyLarge
+                  ?.copyWith(color: colors.onSurfaceVariant, height: 1.35),
+              textAlign: TextAlign.center,
+            ),
+            if (peopleCount > 0) ...[
+              const SizedBox(height: 12),
+              Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: colors.secondaryContainer,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    '$peopleCount ${peopleCount == 1 ? 'person' : 'people'} in the family so far',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: colors.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            gapLarge,
+          ] else ...[
+            gapSmall,
+            Text('Add photos', style: theme.textTheme.headlineLarge),
+            gapSmall,
+            Text(
+              "$peopleCount ${peopleCount == 1 ? 'person' : 'people'} in the family so far",
+              style: theme.textTheme.bodyLarge
+                  ?.copyWith(color: colors.onSurfaceVariant),
+            ),
+            gapMedium,
+          ],
 
           // Primary CTA — opens the system multi-picker. Secondary camera
           // affordance is a small inline pill so the bulk-pick path stays
@@ -651,9 +692,7 @@ class _UploadAreaState extends State<_UploadArea> {
             onPressed: _pickPhotos,
             icon: const Icon(Icons.photo_library_rounded, size: 22),
             label: Text(
-              _selectedFiles.isEmpty
-                  ? 'Choose from photos'
-                  : 'Add more photos',
+              isEmpty ? 'Choose from photos' : 'Add more photos',
             ),
             style: FilledButton.styleFrom(
               minimumSize: const Size.fromHeight(56),
@@ -675,14 +714,33 @@ class _UploadAreaState extends State<_UploadArea> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  '${_selectedFiles.length} ${_selectedFiles.length == 1 ? 'photo' : 'photos'} selected',
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.collections_outlined,
+                          size: 16, color: colors.onPrimaryContainer),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${_selectedFiles.length} ${_selectedFiles.length == 1 ? 'photo' : 'photos'} ready',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: colors.onPrimaryContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                TextButton(
+                TextButton.icon(
                   onPressed: () => setState(() => _selectedFiles.clear()),
-                  child: const Text('Clear'),
+                  icon: const Icon(Icons.close, size: 18),
+                  label: const Text('Clear'),
                 ),
               ],
             ),
@@ -695,49 +753,68 @@ class _UploadAreaState extends State<_UploadArea> {
               itemCount: _selectedFiles.length,
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 3,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
               ),
               itemBuilder: (context, index) {
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: Image.file(
-                        File(_selectedFiles[index].path),
-                        fit: BoxFit.cover,
+                return DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.10),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
                       ),
-                    ),
-                    Positioned(
-                      top: 4,
-                      right: 4,
-                      child: Material(
-                        color: Colors.black.withValues(alpha: 0.55),
-                        shape: const CircleBorder(),
-                        child: InkWell(
-                          customBorder: const CircleBorder(),
-                          onTap: () => _removePhoto(index),
-                          child: const Padding(
-                            padding: EdgeInsets.all(4),
-                            child: Icon(Icons.close,
-                                size: 16, color: Colors.white),
+                    ],
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Image.file(
+                          File(_selectedFiles[index].path),
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        top: 4,
+                        right: 4,
+                        child: Material(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () => _removePhoto(index),
+                            child: const Padding(
+                              padding: EdgeInsets.all(4),
+                              child: Icon(Icons.close,
+                                  size: 16, color: Colors.white),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 );
               },
             ),
 
             // Optional batch label — tucked under the photos so it doesn't
-            // grab attention before there's anything to label.
+            // grab attention before there's anything to label. Outlined
+            // input + label-icon affordance makes it discoverable as a
+            // useful-but-skippable touch.
             gapMedium,
             TextField(
               controller: _batchLabelController,
-              decoration: const InputDecoration(
-                hintText: 'Label this batch (optional, e.g. Family reunion 2024)',
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.label_outline, size: 20),
+                labelText: 'Label this batch (optional)',
+                hintText: 'e.g. Family reunion 2024',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
               ),
             ),
 
@@ -1303,10 +1380,10 @@ class _ClusterCardState extends State<_ClusterCard> {
 
             gapSmall,
 
-            // Thumbnails — every face in the cluster, ordered by closeness
-            // to the centroid (representativeThumbnails first), then the
-            // remaining members. Lets the caregiver see all photos that
-            // fell into the cluster before agreeing on a label.
+            // Thumbnails — hero representative + secondary strip. Promotes
+            // the centroid-nearest face to a bigger card so the caregiver
+            // can recognize who they're labeling at a glance, with the rest
+            // of the cluster shown as a strip alongside for context.
             Builder(builder: (_) {
               final ordered = <String>[
                 ...cluster.representativeThumbnails,
@@ -1317,33 +1394,83 @@ class _ClusterCardState extends State<_ClusterCard> {
                     widget.faceThumbnails[fid]!,
               ];
               if (ordered.isEmpty) return const SizedBox.shrink();
+              final hero = ordered.first;
+              final rest = ordered.skip(1).toList();
               return Padding(
-                padding: const EdgeInsets.only(top: 4, bottom: 8),
-                child: SizedBox(
-                  height: 88,
-                  child: ListView.builder(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: ordered.length,
-                    itemBuilder: (context, index) {
-                      final path = ordered[index];
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: File(path).existsSync()
-                              ? Image.file(File(path),
-                                  width: 88, height: 88, fit: BoxFit.cover)
+                padding: const EdgeInsets.only(top: 4, bottom: 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Stack(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: File(hero).existsSync()
+                              ? Image.file(File(hero),
+                                  width: 132, height: 132, fit: BoxFit.cover)
                               : Container(
-                                  width: 88,
-                                  height: 88,
+                                  width: 132,
+                                  height: 132,
                                   color: colors.surfaceContainerHighest,
                                   child: Icon(Icons.face,
+                                      size: 48,
                                       color: colors.outlineVariant),
                                 ),
                         ),
-                      );
-                    },
-                  ),
+                        Positioned(
+                          left: 8,
+                          bottom: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${cluster.faceIds.length} ${cluster.faceIds.length == 1 ? "face" : "faces"}',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 10),
+                    if (rest.isNotEmpty)
+                      Expanded(
+                        child: SizedBox(
+                          height: 132,
+                          child: ListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: rest.length,
+                            itemBuilder: (context, index) {
+                              final path = rest[index];
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: File(path).existsSync()
+                                      ? Image.file(File(path),
+                                          width: 62,
+                                          height: 132,
+                                          fit: BoxFit.cover)
+                                      : Container(
+                                          width: 62,
+                                          height: 132,
+                                          color: colors.surfaceContainerHighest,
+                                          child: Icon(Icons.face,
+                                              color: colors.outlineVariant),
+                                        ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               );
             }),
@@ -1926,11 +2053,16 @@ class _PersonCard extends StatelessWidget {
     );
   }
 
+  // Centred AlertDialog over modal bottom sheet — reach is better on tall
+  // phones and the actions stay above the system 3-button nav. Matches every
+  // other caregiver-side action dialog (memories, reminders, meds, events).
   void _showActions(BuildContext context) {
-    showModalBottomSheet(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
+      builder: (ctx) => AlertDialog(
+        title: Text(person.name),
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
@@ -1940,15 +2072,19 @@ class _PersonCard extends StatelessWidget {
                 Navigator.pop(ctx);
                 final result = await Navigator.of(context).push<bool>(
                   MaterialPageRoute(
-                    builder: (_) => PersonFormPage(store: store, existing: person),
+                    builder: (_) =>
+                        PersonFormPage(store: store, existing: person),
                   ),
                 );
                 if (result == true) onChanged();
               },
             ),
             ListTile(
-              leading: Icon(Icons.delete, size: 28, color: Theme.of(context).colorScheme.error),
-              title: Text('Delete', style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              leading: Icon(Icons.delete,
+                  size: 28, color: Theme.of(context).colorScheme.error),
+              title: Text('Delete',
+                  style: TextStyle(
+                      color: Theme.of(context).colorScheme.error)),
               onTap: () {
                 Navigator.pop(ctx);
                 _confirmDelete(context);
@@ -2454,6 +2590,105 @@ class _PerPersonPhotoTile extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ─── Upload hero illustration ───────────────────────────────────────────────
+
+/// Three softly-tinted, overlapping photo cards with a face-detect ring on
+/// the front-most one. Pure CSS-style decoration — no images, no allocations
+/// per frame — so it's safe to mount on every empty-state rebuild.
+class _UploadHero extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: 168,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          _heroCard(
+            offset: const Offset(-58, 8),
+            rotation: -0.12,
+            background: colors.tertiaryContainer,
+            icon: Icons.image_outlined,
+            iconColor: colors.onTertiaryContainer,
+          ),
+          _heroCard(
+            offset: const Offset(58, 8),
+            rotation: 0.12,
+            background: colors.secondaryContainer,
+            icon: Icons.image_outlined,
+            iconColor: colors.onSecondaryContainer,
+          ),
+          _heroCard(
+            offset: Offset.zero,
+            rotation: 0,
+            background: colors.primaryContainer,
+            icon: Icons.face_retouching_natural,
+            iconColor: colors.onPrimaryContainer,
+            highlightColor: colors.primary,
+            scale: 1.08,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _heroCard({
+    required Offset offset,
+    required double rotation,
+    required Color background,
+    required IconData icon,
+    required Color iconColor,
+    Color? highlightColor,
+    double scale = 1.0,
+  }) {
+    final size = 124.0 * scale;
+    return Transform.translate(
+      offset: offset,
+      child: Transform.rotate(
+        angle: rotation,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.08),
+                blurRadius: 16,
+                offset: const Offset(0, 8),
+              ),
+            ],
+            border: highlightColor != null
+                ? Border.all(color: highlightColor, width: 2)
+                : null,
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(icon, size: 44, color: iconColor),
+              if (highlightColor != null)
+                Positioned(
+                  right: 14,
+                  top: 14,
+                  child: Container(
+                    width: 14,
+                    height: 14,
+                    decoration: BoxDecoration(
+                      color: highlightColor,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: background, width: 2),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

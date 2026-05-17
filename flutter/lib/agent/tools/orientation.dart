@@ -8,32 +8,24 @@ const int _maxMemoriesSurfaced = 10;
 /// `currentLocation` is `LocationService.inferLocation()`'s output — a saved
 /// `PlaceEntity.label` on a Wi-Fi/GPS hit, otherwise `'unknown'`/null.
 /// [nearbyEvents] are events within ±1h (pre-filtered in dispatchTool).
+///
+/// The map-home attachment is always added so the patient always has a
+/// way home one tap away — disorientation is the hero failure mode this
+/// tool defends against. STEP=at_known_place vs get_home only signals
+/// whether the location was recognised.
 String whereAmIStep(
   String? currentLocation, {
   double? distanceFromHomeKm,
   required String homeAddress,
   List<EventEntity>? nearbyEvents,
   ToolAttachmentSink? attachments,
-  /// True only when the patient asks for navigation home, not just
-  /// orientation ("take me home" / "how do I get home"). Forces a map
-  /// attachment regardless of whether the current place is known.
-  bool requestMap = false,
 }) {
   final hasPlace = currentLocation != null &&
       currentLocation.isNotEmpty &&
       currentLocation != 'unknown';
 
-  final String step;
-  if (requestMap && homeAddress.trim().isNotEmpty) {
-    step = 'get_home';
-    attachments?.add(MapHomeAttachment(
-      homeAddress: homeAddress,
-      distanceKm: distanceFromHomeKm,
-    ));
-  } else if (hasPlace) {
-    step = 'at_known_place';
-  } else {
-    step = 'get_home';
+  final step = hasPlace ? 'at_known_place' : 'get_home';
+  if (homeAddress.trim().isNotEmpty) {
     attachments?.add(MapHomeAttachment(
       homeAddress: homeAddress,
       distanceKm: distanceFromHomeKm,
@@ -59,10 +51,10 @@ String whereAmIStep(
   }
   if (step == 'at_known_place') {
     lines.add(
-      "hint: Tell the patient where they are in plain language. If there's "
-      "a scheduled `event`, name it warmly ('You're at the clinic for your "
-      "Dr. Khoury appointment.'). Do NOT offer a map unless they explicitly "
-      "ask to go home — that's a separate two-step escalation.",
+      "hint: A map-home button is now on the screen. Tell the patient where "
+      "they are in plain language. If there's a scheduled `event`, name it "
+      "warmly ('You're at the clinic for your Dr. Khoury appointment.'). "
+      "Then offer the map naturally — 'There's a map home if you'd like it.'",
     );
   } else {
     lines.add(
@@ -86,17 +78,20 @@ String whosWithMeStep(IdentificationOutcome outcome) {
           "trying again — do NOT say 'I don't see anyone'; the camera never "
           "opened.";
     case IdentifyStatus.error:
-      return 'STEP=error\n'
+      return 'STEP=unavailable\n'
+          'reason: error\n'
           'hint: Photo identification failed on our side. Apologise briefly '
           'and ask the patient to try again. Do NOT phrase this as "I don\'t '
           'know that person" — that\'s a different state.';
     case IdentifyStatus.cancelled:
-      return 'STEP=cancelled\n'
+      return 'STEP=unavailable\n'
+          'reason: cancelled\n'
           "hint: The patient closed the camera before a photo was taken. "
           "Acknowledge briefly and warmly — 'Alright, no problem' / 'OK, let "
           "me know if you want to try again.' Do NOT pretend you saw anyone.";
     case IdentifyStatus.noFace:
-      return 'STEP=no_face\n'
+      return 'STEP=unavailable\n'
+          'reason: no_face\n'
           "hint: A photo was taken but no face was detected in it. Tell the "
           "patient gently that you couldn't quite see a face and offer to "
           "try again. Do NOT say 'I don't see anyone with you' — that "
@@ -119,8 +114,9 @@ String whosWithMeStep(IdentificationOutcome outcome) {
         return 'STEP=self\n'
             'name: ${candidate.personName}\n'
             "hint: The camera caught the patient's own face (mirror or "
-            "selfie). Reply warmly — \"That's you, <name>.\" / 'That's you "
-            "in the mirror.' Don't treat it as a third-party identification.";
+            "selfie). Reply warmly using the actual name above (e.g. "
+            "\"That's you, Eleanor.\" / 'That's you in the mirror.'). "
+            "Don't print the literal word 'name'.";
       }
       final tier =
           candidate.score >= confidenceHigh ? 'identified' : 'low_confidence';
@@ -148,9 +144,11 @@ String whosWithMeStep(IdentificationOutcome outcome) {
         );
       } else {
         lines.add(
-          "hint: A low-confidence match. Hedge gently — 'That might be "
-          "<name>, your <relationship>.' or 'I think that's <name>, but "
-          "I'm not entirely sure.' Invite confirmation. Don't assert.",
+          "hint: A low-confidence match. Hedge gently using the actual "
+          "name + relationship from above (e.g. 'That might be Sarah, your "
+          "daughter.' / 'I think that's Sarah, but I'm not entirely sure.'). "
+          "Don't print the literal words 'name' or 'relationship'. Invite "
+          "confirmation.",
         );
       }
       return lines.join('\n');

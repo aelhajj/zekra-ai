@@ -73,24 +73,22 @@ class GemmaService implements LlmService {
     await _closeChat();
 
     _chat = await _model!.createChat(
-      temperature: 0.2,
+      // Restored 2026-05-15: the canonical SDK contract (tools=schemas +
+      // supportsFunctionCalls=true) was re-tested with isThinking both true
+      // and false against base Gemma 4 E2B and consistently regressed graph
+      // reads (time disclaimer, no persona, no meds visible). The minja
+      // declarations crowd the system prompt's Now/Patient channels. Until
+      // SFT is trained on canonical-shaped data, run with tools-empty and
+      // rich textual descriptions in system.md. Custom parser stays on.
+      // Full evidence: docs/tool-calling-decision-2026-05-15.md.
+      temperature: 0.5,
       topK: 40,
       systemInstruction: systemInstruction,
-      // tools INTENTIONALLY EMPTY for on-device. Verified 2026-05-15: passing
-      // OpenAI-format JSON schemas via flutter_gemma 0.15 + ModelType.gemma4
-      // renders them through minja into Gemma 4's native function-calling
-      // template, which conflicts with the model's SFT-trained `<|tool_call>`
-      // wire format. Tool firing breaks. The wire format example in the
-      // system prompt + the SFT weights carry routing; chat_flow.dart's
-      // parser handles emission. HF backend keeps the JSON schemas
-      // (featherless needs OpenAI format) — that's a separate path.
       modelType: ModelType.gemma4,
       isThinking: false,
       tools: const [],
       supportsFunctionCalls: false,
       toolChoice: ToolChoice.auto,
-      // Default 2000 wastes context for our 30-100-token replies; 1024 frees
-      // ~1000 tokens for history before internal trim fires.
       tokenBuffer: 1024,
     );
     debugPrint('GemmaService: session started (${tools.length} tools)');
@@ -134,11 +132,22 @@ class GemmaService implements LlmService {
     required Map<String, dynamic> toolArgs,
     required String toolResult,
   }) async {
-    // On-device would need to addQueryChunk three turns into the KV cache,
-    // double-counting tokens vs the HF inline-history path. Fall back to a
-    // regular send — slower but correct, the model still picks the right tool.
+    // Inject user → synthetic assistant tool_call → tool_response, then ask
+    // the model for prose only. Without the synthetic tool_call message the
+    // model sees an orphan tool_response in cache and acts like the data is
+    // unrelated to the prior user turn (verified on base E2B 2026-05-16:
+    // "I don't have X" after a clean force-fired where_am_i).
     final chat = _requireChat();
+    final argsParts = toolArgs.entries
+        .map((e) => '${e.key}:<|"|>${e.value}<|"|>')
+        .join(',');
+    final synthEnvelope =
+        '<|tool_call>call:$toolName{$argsParts}<tool_call|>';
     await chat.addQueryChunk(Message.text(text: userText, isUser: true));
+    await chat.addQueryChunk(Message.toolCall(text: synthEnvelope));
+    await chat.addQueryChunk(
+      Message.toolResponse(toolName: toolName, response: {'result': toolResult}),
+    );
     return _drainAsync(chat.generateChatResponseAsync());
   }
 

@@ -12,6 +12,36 @@ mixin MedsMixin on _ZekraStoreBoxes, RemindersMixin {
   List<MedScheduleEntity> listActiveSchedules() =>
       medScheduleBox.query(MedScheduleEntity_.active.equals(true)).build().find();
 
+  /// Collapses identical (medication, dosage, times) active schedules so a
+  /// caregiver-side dupe doesn't pump 8x the same OS notification or 8x the
+  /// same line in the patient render. Patient UI + agent tools + the
+  /// reminder materializer all key off this list, so they stay aligned on
+  /// which dupe wins. Keys off `times`, not `timesJson`, to avoid a
+  /// stale-serialization drift. Returns the deduped survivors followed by
+  /// the dropped duplicates so callers that need to clean up after a dupe
+  /// (e.g. cancelling its already-scheduled OS notifications) can do so
+  /// without re-running the dedup logic.
+  ({List<MedScheduleEntity> kept, List<MedScheduleEntity> dropped})
+      partitionActiveSchedulesByDedup() {
+    final seen = <String, MedScheduleEntity>{};
+    final dropped = <MedScheduleEntity>[];
+    for (final s in listActiveSchedules()) {
+      final timesKey = (List<String>.from(s.times)..sort()).join(',');
+      final key =
+          '${s.medication.toLowerCase()}|${s.dosage.toLowerCase()}|$timesKey';
+      final existing = seen[key];
+      if (existing == null) {
+        seen[key] = s;
+      } else {
+        dropped.add(s);
+      }
+    }
+    return (kept: seen.values.toList(), dropped: dropped);
+  }
+
+  List<MedScheduleEntity> dedupedActiveSchedules() =>
+      partitionActiveSchedulesByDedup().kept;
+
   /// Active + inactive. Caregiver UI needs both to reactivate paused
   /// regimens; patient `today_tab` + materializer only need active.
   List<MedScheduleEntity> listAllSchedules() => medScheduleBox.getAll();

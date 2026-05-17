@@ -47,14 +47,19 @@ class MedScheduleMaterializer {
     DateTime? now,
   }) async {
     final base = now ?? DateTime.now();
-    final end = base.add(horizon);
     final created = <String>[];
     var planned = 0;
     ReminderScheduleException? stopReason;
 
+    // Half-open horizon anchored to midnight: `[startOfToday, startOfToday +
+    // horizon)`. A 14-day horizon yields 14 calendar iterations regardless of
+    // base's wall-clock time. `!isAfter(end)` would loop the 15th day; using
+    // base.add(horizon) when base is mid-day would also loop the 15th by
+    // straddling midnight.
     var date = DateTime(base.year, base.month, base.day);
+    final end = date.add(horizon);
     outer:
-    while (!date.isAfter(end)) {
+    while (date.isBefore(end)) {
       for (final timeStr in schedule.times) {
         final parts = timeStr.split(':');
         if (parts.length != 2) continue;

@@ -1,6 +1,8 @@
-# Zekra (ذكرة) — A Digital Life Story Book for Alzheimer's, Running Entirely On-Device
+# Zekra — A Digital Life Story Book for Alzheimer's, Running Entirely On-Device
 
 *Gemma 4 + a family knowledge graph + on-device face recognition on a Pixel 9 Pro. No cloud. Photos never leave the phone.*
+
+*Submitted to the **Impact Track — Health & Sciences**, and eligible for the **Special Technology Tracks for LiteRT and Unsloth**.*
 
 ---
 
@@ -26,7 +28,7 @@ The patient lifts the phone. They point the camera at someone in front of them. 
 
 No "do you remember." No quiz. Just sharing.
 
-The app has two modes. **Patient mode** is the one that's always visible — large fonts, warm colours, three simple tabs: today, who's here, chat. There are no settings, no menus, nothing to break. **Caregiver mode** is hidden behind a long press on the patient header and a short PIN. The mode-switch is the most-tested piece of UX in the app: hidden enough that a confused patient can't stumble into it, recoverable enough that a tired caregiver can. Idle for a few minutes and the phone slides back to patient mode on its own. The patient never sees anything they shouldn't.
+The app has two modes. **Patient mode** is the one that's always visible — large fonts, warm colours, only two tabs (Today and Stories), with chat one tap away. We deliberately collapsed the navigation down: AbilityNet's *Designing for Dementia* warns that extra tiles dilute single-task focus and every destination is a recall burden, so a third "Chat" tab was removed in favour of one fat talk button on Today. There are no settings, no menus, nothing to break. **Caregiver mode** is hidden behind a long press on the patient header and a short PIN. The mode-switch is the most-tested piece of UX in the app: hidden enough that a confused patient can't stumble into it, recoverable enough that a tired caregiver can. Idle for a few minutes and the phone slides back to patient mode on its own. The patient never sees anything they shouldn't.
 
 ## How it works
 
@@ -38,11 +40,11 @@ The relationship in that sentence — *"your grandson"*, *"your daughter-in-law"
 
 ## How Gemma 4 is used
 
-Gemma 4 E4B runs on-device through LiteRT, GPU-accelerated on the Pixel 9 Pro's Tensor G4 chip. The bundle is around 3.4 GB on disk, well within budget for a consumer phone.
+Gemma 4 E2B runs on-device through LiteRT, GPU-accelerated on the Pixel 9 Pro's Tensor G4 chip. The bundle is around 2.84 GB on disk. The smaller variant wasn't a default — we tried E4B first and lost both ways: at any precision high enough to preserve the model's persona and instruction-following, the bundle ran out of memory loading the GPU delegate; at the smaller quantization recipes that fit, the model degraded to the point that an int8 E2B was better on every metric we cared about. Mobile inference today rewards the variant that survives quantization, not the one with more parameters, and shipping a model the user can actually trust mattered more than shipping the bigger number.
 
-The model isn't doing the face matching — embeddings handle that better and cheaper. What Gemma 4 does uniquely well is **native function calling**: it decides whether to identify the person in front of the patient, recall a memory, log a medication dose, set a reminder, or just answer the question. Seven tools are exposed; the model picks one and the app executes it deterministically. We chose this *router* pattern over a single end-to-end agent loop because small models are reliable when decisions are decomposed, not when you ask them to reason and act in one shot — a finding NVIDIA's recent SLM-agent paper made formal.
+The model isn't doing the face matching — embeddings handle that better and cheaper. What Gemma 4 does uniquely well is **structured tool use**: it decides whether to identify the person in front of the patient, recall a memory, log a medication dose, set a reminder, summarize the day, fetch where they are or who's with them, or just answer the question. Twelve tools are exposed across identification, recall, scheduling, medication, orientation, note-taking, and help; the model picks one and the app executes it deterministically. We chose this *router* pattern over a single end-to-end agent loop because small models are reliable when decisions are decomposed, not when you ask them to reason and act in one shot — a finding NVIDIA's recent SLM-agent paper made formal.
 
-A practical note: Gemma 4 emits its own native tool-call format, but the Flutter library we use doesn't parse it yet, so we intercept the stream and parse it ourselves. It's a small bridge but it unlocks the whole agent.
+A practical note: Gemma 4 emits its own native tool-call wire format, but the Flutter library we use doesn't parse it yet, so we intercept the stream and parse it ourselves. It's a small bridge but it unlocks the whole agent.
 
 One lesson learned the slow way: when Gemma 4's chat output started "drifting" after several turns, the fix was to trim the KV cache, not enlarge the context window. The cache, not the window, was the constraint.
 
@@ -67,4 +69,4 @@ Accessibility follows AbilityNet's [Designing for Dementia](https://abilitynet.o
 
 ## Dedication
 
-*Zekra (ذكرة) means **memento** in Arabic. For our grandmother — and, one day, perhaps for ourselves.*
+*Zekra means **memento** in Arabic. For our grandmother — and, one day, perhaps for ourselves.*

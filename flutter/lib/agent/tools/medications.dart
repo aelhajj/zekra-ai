@@ -4,7 +4,7 @@ import '../../services/notification_service.dart';
 import '../tool_state.dart';
 
 String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
-  final schedules = dedupedActiveSchedules(store);
+  final schedules = store.dedupedActiveSchedules();
   if (schedules.isEmpty) {
     return 'STEP=no_meds\n'
         "hint: There are no medication schedules set up yet. Tell the "
@@ -42,12 +42,13 @@ String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
 
   return "STEP=meds\n"
       "today:\n${lines.join('\n')}\n"
-      "hint: For each line, decode the status: TAKEN → 'you've already "
-      "taken it'; PENDING → 'your next dose is at <time>'; OVERDUE NOT "
-      "YET TAKEN → gently remind ('your <med> was due at <time>, want to "
-      "take it now?'); OVERDUE ALREADY MENTIONED → very brief, no nag "
-      "('your <med> is still due if you'd like'). Use natural time format "
-      "(8 AM, not 08:00).";
+      "hint: For each line, decode the status into natural English using "
+      "the ACTUAL med name and time from the line above (don't print the "
+      "literal words 'med' or 'time'). TAKEN → 'you've already taken your "
+      "donepezil this morning'. PENDING → 'your donepezil's next dose is "
+      "at 8 PM'. OVERDUE NOT YET TAKEN → gentle reminder. OVERDUE ALREADY "
+      "MENTIONED → very brief, no nag. Use natural time (8 AM, not 08:00). "
+      "Don't use the words PENDING / TAKEN / OVERDUE in your reply.";
 }
 
 String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
@@ -93,7 +94,7 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
         'Due today:\n${reminders.map((r) => '  - ${formatReminder(r)}').join('\n')}');
   }
 
-  final schedules = dedupedActiveSchedules(store);
+  final schedules = store.dedupedActiveSchedules();
   final freshOverdue = <String>[];
   final mentionedOverdue = <String>[];
   final upcomingToday = <String>[];
@@ -173,15 +174,32 @@ Future<String> logDoseTaken(
   DateTime now, {
   NotificationScheduler? scheduler,
 }) async {
-  final allActive = dedupedActiveSchedules(store);
+  final allActive = store.dedupedActiveSchedules();
   final List<MedScheduleEntity> targets;
   if (medicationFilter.isEmpty) {
     targets = allActive;
   } else {
-    final needle = medicationFilter.toLowerCase();
-    targets = allActive
-        .where((s) => s.medication.toLowerCase().contains(needle))
-        .toList();
+    // Tolerant matching: model may pass the patient's full phrasing
+    // ("the tamsulosin one", "my donepezil pill"). Strip filler words +
+    // check for any token overlap with active medication names.
+    const filler = {
+      'the', 'my', 'a', 'an', 'one', 'pill', 'pills', 'dose', 'tablet',
+      'tablets', 'meds', 'medication', 'medicine', 'mg', 'morning',
+      'evening', 'night', 'noon', 'this', 'that', 'just', 'i', 'took',
+    };
+    Set<String> _tokens(String s) => s
+        .toLowerCase()
+        .split(RegExp(r"[^a-z0-9]+"))
+        .where((w) => w.isNotEmpty && !filler.contains(w))
+        .toSet();
+    final needleTokens = _tokens(medicationFilter);
+    targets = allActive.where((s) {
+      final medTokens = _tokens(s.medication);
+      if (needleTokens.isEmpty) return false;
+      // Match if any non-filler token from the needle appears in the
+      // medication name (catches "the tamsulosin one" → matches "tamsulosin").
+      return needleTokens.any((t) => medTokens.contains(t));
+    }).toList();
     if (targets.isEmpty) {
       final active =
           allActive.map((s) => '- ${s.medication} ${s.dosage}').join('\n');
@@ -222,31 +240,19 @@ Future<String> logDoseTaken(
   if (logged.isEmpty) {
     return 'STEP=nothing_due\n'
         "hint: The medication exists but no dose was due in the claim "
-        "window. Reply warmly and informatively — 'You've already taken "
-        "your <med> today' if a recent log exists, or 'Your next <med> "
-        "isn't due yet' if it's still upcoming. Don't say 'logged' / "
-        "'noted'.";
+        "window. If the patient JUST said they took it (and tool already "
+        "showed it as taken earlier), gently double-check: 'Just to make "
+        "sure — you took it a second time, or you remembered taking it "
+        "earlier?' Don't silently confirm a second dose. If it's upcoming, "
+        "say the actual next dose time using the medication name from the "
+        "claim. Don't print the literal words 'med', 'noted', or 'logged'.";
   }
   return 'STEP=logged\n'
       'medications: ${logged.join('; ')}\n'
-      "hint: Dose recorded. Acknowledge briefly and warmly — 'Got it, "
-      "I marked your <med>.' / 'Logged your <med> dose.' / 'Glad you "
-      "took it.' Don't over-explain or recite the schedule.";
-}
-
-/// Collapses identical (medication, dosage, times) active schedules so a
-/// caregiver-side dupe doesn't pump 8x the same line and overflow the KV
-/// cache. Patient render does the same dedup; they must stay aligned.
-/// Keys off `s.times`, not `timesJson`, to avoid a stale-serialization drift.
-List<MedScheduleEntity> dedupedActiveSchedules(ZekraStore store) {
-  final seen = <String, MedScheduleEntity>{};
-  for (final s in store.listActiveSchedules()) {
-    final timesKey = (List<String>.from(s.times)..sort()).join(',');
-    final key =
-        '${s.medication.toLowerCase()}|${s.dosage.toLowerCase()}|$timesKey';
-    seen.putIfAbsent(key, () => s);
-  }
-  return seen.values.toList();
+      "hint: Dose recorded. Acknowledge briefly using the actual medication "
+      "name (e.g. 'Got it, glad you took your donepezil' / 'OK, your "
+      "donepezil is in.'). Don't print the literal word 'med' / 'logged' / "
+      "'noted'.";
 }
 
 List<String> pastDueTimes(List<String> times, DateTime now) {

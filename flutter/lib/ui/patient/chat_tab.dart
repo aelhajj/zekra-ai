@@ -23,8 +23,13 @@ const _whosWithMePrompt = "Who's with me?";
 
 class ChatTab extends StatefulWidget {
   final String? initialMessage;
+  final bool startListening;
 
-  const ChatTab({super.key, this.initialMessage});
+  const ChatTab({
+    super.key,
+    this.initialMessage,
+    this.startListening = false,
+  });
 
   @override
   State<ChatTab> createState() => _ChatTabState();
@@ -78,15 +83,18 @@ class _ChatTabState extends State<ChatTab> {
         _controller.text = widget.initialMessage!;
         _send();
       });
+    } else if (widget.startListening) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onMicTap();
+      });
     }
   }
 
-  // Reset when the agent carries prior turns from a previous mount —
-  // otherwise the model answers from KV-cached context the patient never saw.
+  // Always start fresh on chat mount. Smaller, focused conversations beat one
+  // long-running session — KV cache stays trimmed, persona/tool routing stays
+  // crisp, and the patient gets a clean slate every time they tap to talk.
   Future<void> _ensureSession() async {
-    if (!gemmaService.hasSession || _agent.hasHistory) {
-      await _startFreshSession();
-    }
+    await _startFreshSession();
   }
 
   Future<void> _startFreshSession() async {
