@@ -76,7 +76,8 @@ class _ChatTabState extends State<ChatTab> {
       ..caregiverPhone = _profileRepo.get()?.caregiverPhone ?? ''
       ..caregiverName = _profileRepo.get()?.caregiverName ?? ''
       ..identifyFromCamera = _identifyFromCamera
-      ..recreateSession = _recreateSession;
+      ..recreateSession = _recreateSession
+      ..showCapabilities = _showCapabilities;
 
     if (widget.initialMessage != null && widget.initialMessage!.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -105,13 +106,6 @@ class _ChatTabState extends State<ChatTab> {
       caregiverPhone: caregiverPhone,
       caregiverName: caregiverName,
     );
-    _agent.showCapabilities = () {
-      if (!mounted) return;
-      setState(
-        () =>
-            _messages.add(const DisplayMessage(role: 'capabilities', text: '')),
-      );
-    };
     final patientName = profile?.preferredName.isNotEmpty == true
         ? profile!.preferredName
         : (profile?.name ?? '');
@@ -127,6 +121,14 @@ class _ChatTabState extends State<ChatTab> {
   }
 
   Future<void> _recreateSession() => _startFreshSession();
+
+  void _showCapabilities() {
+    if (!mounted) return;
+    setState(
+      () =>
+          _messages.add(const DisplayMessage(role: 'capabilities', text: '')),
+    );
+  }
 
   Future<void> _send() {
     final text = _controller.text.trim();
@@ -148,12 +150,12 @@ class _ChatTabState extends State<ChatTab> {
       await _ensureSession();
       // Refresh location grounding before each turn — Wi-Fi SSID can flip
       // mid-conversation.
-      final results = await Future.wait([
+      final (location, distanceKm) = await (
         _locationService.inferLocation(),
         _locationService.distanceFromHomeKm(),
-      ]);
-      _agent.currentLocation = results[0] as String;
-      _agent.distanceFromHomeKm = results[1] as double?;
+      ).wait;
+      _agent.currentLocation = location;
+      _agent.distanceFromHomeKm = distanceKm;
       final reply = await _agent.send(text);
       final attachments = _agent.lastAttachments;
       if (!mounted) return;
@@ -339,6 +341,11 @@ class _ChatTabState extends State<ChatTab> {
     // `mounted` is false and skip the disposed controllers.
     _speech.cancel();
     _tts.stop();
+    // Null the shared-agent callbacks we wired in initState so a later
+    // ChatTab incarnation doesn't fire `setState` on a disposed state.
+    _agent.identifyFromCamera = null;
+    _agent.recreateSession = null;
+    _agent.showCapabilities = null;
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();

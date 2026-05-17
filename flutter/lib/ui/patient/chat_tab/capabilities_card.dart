@@ -8,7 +8,7 @@ class CapabilitiesCard extends StatelessWidget {
     (Icons.medical_services, 'Check or log your medication'),
     (Icons.alarm, 'Mark a reminder done'),
     (Icons.calendar_today, "What's on today"),
-    (Icons.edit_note, 'Remember something for you'),
+    (Icons.edit_note, 'Keep a note for you'),
     (Icons.info_outline, 'Tell you about someone you know'),
     (Icons.home, 'Help you find your way home'),
     (Icons.phone_in_talk, 'Contact your caregiver'),

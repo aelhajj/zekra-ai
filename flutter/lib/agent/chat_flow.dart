@@ -11,16 +11,13 @@ import 'prompt_loader.dart';
 import 'tools.dart';
 import 'validation.dart';
 
-// Bumped from 3→5 to give the model headroom for the 2-retry recovery loop:
-// hop 0 = original tool call, hops 1-2 = stricter-nudge retries on prose-only
-// false-success, hops 3-4 = the model's corrected re-call(s) of the tool.
-const maxHops = 5;
+const _maxHops = 5;
 
 /// Trim flutter_gemma's `_modelHistory` every N turns to keep the LiteRT
 /// executor's working set from drifting into mis-sampled token scripts.
-const compactEveryTurns = 6;
+const _compactEveryTurns = 6;
 
-const slimHistoryCap = 60;
+const _slimHistoryCap = 60;
 
 const _toolDispatchTimeoutDefault = Duration(seconds: 5);
 const _toolDispatchTimeoutCamera = Duration(seconds: 90);
@@ -144,9 +141,9 @@ class ChatAgent {
       _slimHistory.add(Message.text(text: userText, isUser: true));
       _slimHistory.add(Message(text: text, isUser: false));
       _turnCount++;
-      completer.complete(_runCompactIfDue());
+      completer.complete(_runCompactIfDueGuarded());
       return text;
-    } catch (e) {
+    } catch (_) {
       completer.complete();
       rethrow;
     }
@@ -159,13 +156,18 @@ class ChatAgent {
     try {
       await previous;
       final text = await _sendWithRecovery(userText);
-      completer.complete(_runCompactIfDue());
+      completer.complete(_runCompactIfDueGuarded());
       return text;
-    } catch (e) {
+    } catch (_) {
       completer.complete();
       rethrow;
     }
   }
+
+  Future<void> _runCompactIfDueGuarded() => _runCompactIfDue().timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => debugPrint('Zekra: compact timed out, skipping'),
+      );
 
   Future<String> _sendWithRecovery(String userText) async {
     try {
@@ -233,14 +235,14 @@ class ChatAgent {
     if (assistantText.isEmpty) return;
     _slimHistory.add(Message.text(text: userText, isUser: true));
     _slimHistory.add(Message(text: assistantText, isUser: false));
-    if (_slimHistory.length > slimHistoryCap) {
-      _slimHistory.removeRange(0, _slimHistory.length - slimHistoryCap);
+    if (_slimHistory.length > _slimHistoryCap) {
+      _slimHistory.removeRange(0, _slimHistory.length - _slimHistoryCap);
     }
     _turnCount++;
   }
 
   Future<void> _runCompactIfDue() async {
-    if (_turnCount == 0 || _turnCount % compactEveryTurns != 0) return;
+    if (_turnCount == 0 || _turnCount % _compactEveryTurns != 0) return;
     final replay = List<Message>.from(_slimHistory);
     try {
       await gemma.compactHistory(replay);
@@ -251,7 +253,7 @@ class ChatAgent {
 
   /// Two-layer false-success guard: on recoverable-failure STEPs, the tool
   /// result is augmented (Layer 1); if the model's prose still lacks a `?`
-  /// it gets up to two stricter retries (Layer 2), bounded by [maxHops].
+  /// it gets up to two stricter retries (Layer 2), bounded by [_maxHops].
   static const _maxRecoveryRetries = 2;
 
   Future<ModelResponse> _resolveToolCalls(ModelResponse initial) async {
@@ -259,7 +261,7 @@ class ChatAgent {
     String? pendingRecoveryTool;
     int retriesUsed = 0;
 
-    for (var hop = 0; hop < maxHops; hop++) {
+    for (var hop = 0; hop < _maxHops; hop++) {
       final calls = _extractCalls(response);
 
       if (calls.isEmpty) {
@@ -363,9 +365,7 @@ class ChatAgent {
       PromptLoader.instance.prompt('strict_recovery_nudge');
 
   /// Model emits `<|tool_call>...<tool_call|>` envelope strings as plain
-  /// text (SFT-trained format). Parse them out ourselves; the SDK's
-  /// FunctionCallResponse branch is kept for portability with canonical
-  /// models if we ever ship one.
+  /// text (SFT-trained format); we parse them out ourselves.
   List<FunctionCallResponse> _extractCalls(ModelResponse response) {
     if (response is FunctionCallResponse) return [response];
     if (response is ParallelFunctionCallResponse) return response.calls;
@@ -379,8 +379,14 @@ class ChatAgent {
 
   String _textOf(ModelResponse response) {
     if (response is TextResponse) {
-      var stripped = response.token.replaceAll(_gemma4ToolCallPattern, '');
-      stripped = stripped.replaceAll(_gemma4LenientToolCallPattern, '');
+      final raw = response.token;
+      var stripped = raw.replaceAll(_gemma4ToolCallPattern, '');
+      // Apply lenient strip only when strict didn't match AND the open marker
+      // is still present (truncated envelope). Otherwise lenient can eat
+      // legitimate prose containing unrelated text.
+      if (stripped == raw && raw.contains('<|tool_call>')) {
+        stripped = stripped.replaceAll(_gemma4LenientToolCallPattern, '');
+      }
       stripped = stripped.replaceAll(_gemma4ThoughtChannelPattern, '');
       return stripped.trim();
     }
@@ -495,12 +501,8 @@ Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   }
   var jsonish = buffer.toString();
   // Defensive: wrap unquoted non-scalar values that slip through without the
-  // `<|"|>` envelope (rare on-device wire glitches). The negative-lookahead
-  // consumes whitespace then rejects already-quoted / array / object /
-  // keyword starts — `\s*["\[{]` inside the lookahead closes the loophole
-  // where the engine backtracked `\s*` to zero and then re-quoted an
-  // already-quoted value (regression introduced when the segment-walk
-  // rewrite landed).
+  // `<|"|>` envelope; lookahead rejects already-quoted / array / object /
+  // keyword starts to avoid double-quoting.
   jsonish = jsonish.replaceAllMapped(
     RegExp(
       r'":\s*(?!\s*(?:["\[{]|true\b|false\b|null\b|-?\d))([^,}\]]+?)(?=\s*(?:[,}\]]|$))',

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 
@@ -12,7 +13,8 @@ class BiometricService {
       final supported = await _auth.isDeviceSupported();
       if (!supported) return false;
       return await _auth.canCheckBiometrics;
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      debugPrint('Zekra: biometric isAvailable failed: $e');
       return false;
     }
   }
@@ -26,7 +28,8 @@ class BiometricService {
           stickyAuth: true,
         ),
       );
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      debugPrint('Zekra: biometric authenticate failed: $e');
       return false;
     }
   }

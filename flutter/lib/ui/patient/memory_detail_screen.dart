@@ -11,11 +11,6 @@ import '../shared/theme.dart';
 import 'person_detail_screen.dart';
 
 /// Patient-facing read-only view of a memory resolved by `tell_me_about`.
-///
-/// Pushed from the chat tab when the patient taps a [MemoryAttachment]
-/// card, and also reachable transitively from [PersonDetailScreen] (a
-/// memory list tile drills in here). Re-queries the store via [memoryUid]
-/// so the people list stays current as the caregiver edits the graph.
 class MemoryDetailScreen extends StatefulWidget {
   final MemoryAttachment attachment;
 
@@ -28,6 +23,14 @@ class MemoryDetailScreen extends StatefulWidget {
 class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
   final _tts = TtsService();
   bool _speaking = false;
+  List<PersonEntity> _people = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    final memory = zekraStore.getMemoryByUid(widget.attachment.memoryUid);
+    _people = memory?.people.toList() ?? const <PersonEntity>[];
+  }
 
   @override
   void dispose() {
@@ -53,7 +56,7 @@ class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
     } else if (dateClause != null) {
       sentences.add(dateClause);
     } else if (withClause != null) {
-      sentences.add('A moment ${withClause.replaceFirst("with ", "with ")}');
+      sentences.add('A moment $withClause');
     }
     sentences.add(a.memoryTitle.trim());
     if (a.memoryDescription.trim().isNotEmpty) {
@@ -69,14 +72,15 @@ class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
     return 'with ${names.take(names.length - 1).join(', ')}, and ${names.last}';
   }
 
-  /// "Twelve years ago" / "Last summer" / "On May 5th, 1985" — a warmer
-  /// opener than the bare ISO month-name date.
+  /// Warmer opener than the bare ISO date.
   String? _dateOpener(String? iso) {
     if (iso == null || iso.isEmpty) return null;
     final d = DateTime.tryParse(iso);
     if (d == null) return null;
     final now = DateTime.now();
-    final years = now.year - d.year - (now.isBefore(DateTime(now.year, d.month, d.day)) ? 1 : 0);
+    // 365.25 days/year avoids the Feb-29 birthday off-by-one that pure
+    // calendar arithmetic hits.
+    final years = (now.difference(d).inDays / 365.25).floor();
     if (years <= 0) return 'Earlier this year';
     if (years == 1) return 'A year ago';
     return '$years years ago';
@@ -105,8 +109,7 @@ class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final memory = zekraStore.getMemoryByUid(widget.attachment.memoryUid);
-    final people = memory?.people.toList() ?? const <PersonEntity>[];
+    final people = _people;
 
     return Scaffold(
       appBar: AppBar(
@@ -140,6 +143,13 @@ class _MemoryDetailScreenState extends State<MemoryDetailScreen> {
                     height: 280,
                     width: double.infinity,
                     fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      height: 280,
+                      color: colors.surfaceContainerHigh,
+                      alignment: Alignment.center,
+                      child: Icon(Icons.broken_image,
+                          size: 56, color: colors.onSurfaceVariant),
+                    ),
                   ),
                 ),
               ),
@@ -210,21 +220,28 @@ class _PersonChip extends StatelessWidget {
     final thumb =
         attachment.photoPaths.isEmpty ? null : attachment.photoPaths.first;
 
+    Widget initialFallback() => Container(
+          width: 36,
+          height: 36,
+          color: colors.primaryContainer,
+          alignment: Alignment.center,
+          child: Text(
+            person.name.isEmpty ? '?' : person.name[0],
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: colors.onPrimaryContainer,
+            ),
+          ),
+        );
     final avatar = ClipOval(
       child: thumb != null
-          ? Image.file(File(thumb), width: 36, height: 36, fit: BoxFit.cover)
-          : Container(
+          ? Image.file(
+              File(thumb),
               width: 36,
               height: 36,
-              color: colors.primaryContainer,
-              alignment: Alignment.center,
-              child: Text(
-                person.name.isEmpty ? '?' : person.name[0],
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: colors.onPrimaryContainer,
-                ),
-              ),
-            ),
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => initialFallback(),
+            )
+          : initialFallback(),
     );
 
     return InkWell(

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../data/zekra_store.dart';
@@ -51,7 +52,7 @@ Future<PhotoPickResult?> pickPhotoSource(
   );
 }
 
-class _PhotoSourceSheet extends StatelessWidget {
+class _PhotoSourceSheet extends StatefulWidget {
   final ZekraStore store;
   final Set<String> featuredPersonUids;
 
@@ -61,9 +62,21 @@ class _PhotoSourceSheet extends StatelessWidget {
   });
 
   @override
+  State<_PhotoSourceSheet> createState() => _PhotoSourceSheetState();
+}
+
+class _PhotoSourceSheetState extends State<_PhotoSourceSheet> {
+  late final int _inAppCount;
+
+  @override
+  void initState() {
+    super.initState();
+    _inAppCount = widget.store.listPhotos().length;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final inAppCount = store.listPhotos().length;
 
     return SafeArea(
       child: Column(
@@ -82,8 +95,22 @@ class _PhotoSourceSheet extends StatelessWidget {
             title: const Text('From phone gallery'),
             subtitle: const Text('Pick a new photo from your camera roll'),
             onTap: () async {
-              final picked = await ImagePicker()
-                  .pickImage(source: ImageSource.gallery);
+              final XFile? picked;
+              try {
+                picked = await ImagePicker()
+                    .pickImage(source: ImageSource.gallery);
+              } on PlatformException catch (e) {
+                debugPrint('photo_source_picker: pickImage failed: $e');
+                if (!context.mounted) return;
+                Navigator.of(context).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Could not open the gallery — check '
+                        "Zekra's photo permission and try again."),
+                  ),
+                );
+                return;
+              }
               if (picked == null) {
                 if (context.mounted) Navigator.of(context).pop();
                 return;
@@ -99,17 +126,17 @@ class _PhotoSourceSheet extends StatelessWidget {
             leading: const Icon(Icons.collections_outlined),
             title: const Text('From Zekra photos'),
             subtitle: Text(
-              inAppCount == 0
+              _inAppCount == 0
                   ? 'No photos uploaded yet'
-                  : '$inAppCount already in your library',
+                  : '$_inAppCount already in your library',
             ),
-            enabled: inAppCount > 0,
+            enabled: _inAppCount > 0,
             onTap: () async {
               final chosen = await Navigator.of(context).push<PhotoEntity>(
                 MaterialPageRoute(
                   builder: (_) => _ZekraPhotoGridPage(
-                    store: store,
-                    featuredPersonUids: featuredPersonUids,
+                    store: widget.store,
+                    featuredPersonUids: widget.featuredPersonUids,
                   ),
                 ),
               );

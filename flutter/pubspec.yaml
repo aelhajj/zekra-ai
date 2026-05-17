@@ -92,6 +92,8 @@ dependencies:
   # [adminTheme] in ui/shared/theme.dart.
   flex_color_scheme: ^8.0.0
 
+  collection: ^1.18.0
+
   # Declarative micro-animations (`.animate().fade().slideY(...)`) for
   # gentle entry transitions on the patient home tiles, chat bubbles, and
   # caregiver dashboard cards. Polish-per-line is high for what's nominally

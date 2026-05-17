@@ -12,7 +12,7 @@ const _stopwords = {
   'a', 'an', 'and', 'at', 'in', 'me', 'my', 'of', 'on', 'the', 'to',
 };
 
-/// Filters out medication reminders — those go through `log_dose_taken`.
+/// Filters out medication reminders, those go through `log_dose_taken`.
 Future<String> markReminderDone(
   ZekraStore store,
   String titleFilter,
@@ -24,7 +24,7 @@ Future<String> markReminderDone(
       .listReminders(pendingOnly: true)
       .where((r) => r.category != 'medication')
       .toList();
-  // Empty title is no-match — never wipe the roster on a vague "yeah, did
+  // Empty title is no-match, never wipe the roster on a vague "yeah, did
   // that"; falls through so the model asks which reminder.
   final targets = needle.isEmpty
       ? <ReminderEntity>[]
@@ -32,7 +32,7 @@ Future<String> markReminderDone(
   if (targets.isEmpty) {
     if (pending.isEmpty) {
       return 'STEP=narration_only\n'
-          'hint: Nothing to mark — patient is just sharing. Reply with a '
+          'hint: Nothing to mark, patient is just sharing. Reply with a '
           "warm, short acknowledgment ('Glad to hear it.' / 'Nice.' / "
           "'Good for you.'). Do not ask which reminder.";
     }
@@ -41,7 +41,7 @@ Future<String> markReminderDone(
         'title: $titleFilter\n'
         'pending:\n$hint\n'
         'guidance: If the pending titles above are clearly unrelated to what '
-        'the patient just said, treat this as narration — acknowledge warmly '
+        'the patient just said, treat this as narration, acknowledge warmly '
         'without asking "which one". Only ask if a pending title plausibly '
         'matches.';
   }
@@ -53,7 +53,7 @@ Future<String> markReminderDone(
   }
   return 'STEP=marked\n'
       'reminders: ${marked.join('; ')}\n'
-      "hint: Reminder(s) closed. Acknowledge warmly and briefly — 'Got it, "
+      "hint: Reminder(s) closed. Acknowledge warmly and briefly, 'Got it, "
       "I marked it done.' / 'Glad you took care of that.' Don't recite the "
       "full title back unless it's needed for clarity.";
 }
@@ -82,7 +82,7 @@ String createReminder(
         "hint: '$triggerAtRaw' isn't a parseable time. Suggest 'at 5pm' or 'tomorrow morning'.";
   }
 
-  // Chrono resolves "at 5pm" against now's wall clock — at 8pm that gives
+  // Chrono resolves "at 5pm" against now's wall clock, at 8pm that gives
   // today-5pm, already past. Without this guard scheduleReminder throws
   // ReminderTriggerInPast, leaving a never-firing row in pending.
   if (!parsed.isAfter(now)) {
@@ -109,7 +109,7 @@ String createReminder(
           '$lines\n'
           "hint: A similar reminder is already on the list. DON'T create a "
           "duplicate. Ask the patient if they meant the existing one, or if "
-          "they really want a second copy — and only re-call this tool with "
+          "they really want a second copy, and only re-call this tool with "
           "`confirm: true` if they confirm.";
     }
   }
@@ -121,7 +121,7 @@ String createReminder(
     category: 'todo',
   ));
   // .toLocal() so the model never echoes a UTC ISO that looks shifted from
-  // what the patient said — Chrono mirrors the ref's tz.
+  // what the patient said, Chrono mirrors the ref's tz.
   return 'STEP=created\n'
       'title: $title\n'
       'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
@@ -169,8 +169,7 @@ List<ReminderEntity> _findDuplicateReminders(
   return matches;
 }
 
-/// Workaround for chrono_dart 0.1.5: `"noon today"` / `"midnight today"`
-/// drop the time and return the ref. Standalone `"noon"` works.
+/// Normalizes chrono_dart 0.1.5 quirks: `"noon today"`, `"midnight today"`.
 String _normalizeTriggerAt(String raw) {
   return raw
       .replaceAll(

@@ -6,12 +6,10 @@ import 'llm_service.dart';
 /// flutter_gemma expects one `InferenceChat` per conversation, reused across
 /// turns — the native KV cache owns history, we feed messages via
 /// `addQueryChunk`. Recreating the chat per turn triggers the
-/// `_createCompleter` caching bug in flutter_gemma_mobile_inference_model.dart
-/// where the second createSession returns the first session with its
-/// original systemInstruction.
+/// `_createCompleter` caching bug where createSession re-serves the prior
+/// session with its original systemInstruction.
 ///
-/// `maxTokens` must match the export's `cache_length` (4096 for our bundle).
-/// Asking for more silently corrupts decoding when the cache wraps.
+/// `maxTokens` must match the export's `cache_length`.
 class GemmaService implements LlmService {
   InferenceModel? _model;
   InferenceChat? _chat;
@@ -66,21 +64,16 @@ class GemmaService implements LlmService {
     required String systemInstruction,
     required List<Tool> tools,
   }) async {
-    if (_model == null) {
+    final model = _model;
+    if (model == null) {
       throw StateError('GemmaService not initialized. Call initialize() first.');
     }
 
     await _closeChat();
 
-    _chat = await _model!.createChat(
-      // Restored 2026-05-15: the canonical SDK contract (tools=schemas +
-      // supportsFunctionCalls=true) was re-tested with isThinking both true
-      // and false against base Gemma 4 E2B and consistently regressed graph
-      // reads (time disclaimer, no persona, no meds visible). The minja
-      // declarations crowd the system prompt's Now/Patient channels. Until
-      // SFT is trained on canonical-shaped data, run with tools-empty and
-      // rich textual descriptions in system.md. Custom parser stays on.
-      // Full evidence: docs/tool-calling-decision-2026-05-15.md.
+    // Tools intentionally empty; on-device Gemma 4 uses native
+    // `<|tool_call>` envelope, not OpenAI tool schemas.
+    _chat = await model.createChat(
       temperature: 0.5,
       topK: 40,
       systemInstruction: systemInstruction,
@@ -91,7 +84,7 @@ class GemmaService implements LlmService {
       toolChoice: ToolChoice.auto,
       tokenBuffer: 1024,
     );
-    debugPrint('GemmaService: session started (${tools.length} tools)');
+    debugPrint('GemmaService: session started (effectiveTools=0)');
   }
 
   /// Uses generateChatResponseAsync — the only flutter_gemma entry point
@@ -106,8 +99,7 @@ class GemmaService implements LlmService {
   }
 
   /// flutter_gemma's parser doesn't recognize Gemma 4's `<|tool_call>...`
-  /// envelope, so for our model the stream is always TextResponse — the
-  /// function-call branches are kept for portability with JSON-tool models.
+  /// envelope, so for our model the stream is always TextResponse.
   Future<ModelResponse> _drainAsync(Stream<ModelResponse> stream) async {
     final text = StringBuffer();
     final calls = <FunctionCallResponse>[];
@@ -175,7 +167,7 @@ class GemmaService implements LlmService {
 
   @override
   Future<void> reset() async {
-    await _closeChat();
+    await _closeChat(surfaceErrors: true);
   }
 
   @override
@@ -193,13 +185,14 @@ class GemmaService implements LlmService {
     return chat;
   }
 
-  Future<void> _closeChat() async {
+  Future<void> _closeChat({bool surfaceErrors = false}) async {
     final chat = _chat;
     if (chat == null) return;
     _chat = null;
     try {
       await chat.close();
     } catch (e) {
+      if (surfaceErrors) rethrow;
       debugPrint('GemmaService: close failed (ignored): $e');
     }
   }

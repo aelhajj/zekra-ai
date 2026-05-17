@@ -69,49 +69,51 @@ mixin MedsMixin on _ZekraStoreBoxes, RemindersMixin {
     NotificationScheduler? scheduler,
   }) async {
     log.medSchedule.target = schedule;
-    if (!log.skipped) {
-      final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
-      final recent = medLogBox
-          .query(
-            MedLogEntity_.medSchedule.equals(schedule.obxId) &
-                MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()),
-          )
-          .build()
-          .find();
-      if (recent.any((l) => !l.skipped)) {
-        return recent.firstWhere((l) => !l.skipped).obxId;
+    // Synchronous read+put inside a single write txn — the reminder-cancel
+    // await (notification plugin platform channel) has to happen outside.
+    final (obxId, remindersToClose) = store.runInTransaction(TxMode.write, () {
+      if (!log.skipped) {
+        final cutoff = DateTime.now().subtract(_medLogDedupeWindow);
+        final recent = medLogBox
+            .query(
+              MedLogEntity_.medSchedule.equals(schedule.obxId) &
+                  MedLogEntity_.takenAt.greaterOrEqual(cutoff.toIso8601String()),
+            )
+            .build()
+            .find();
+        final duplicate = recent.firstWhereOrNull((l) => !l.skipped);
+        if (duplicate != null) {
+          return (duplicate.obxId, const <ReminderEntity>[]);
+        }
       }
-    }
-    final obxId = medLogBox.put(log);
+      final newId = medLogBox.put(log);
+      final takenAt = DateTime.tryParse(log.takenAt);
+      final toClose = <ReminderEntity>[];
+      if (takenAt != null) {
+        final dayStart = DateTime(takenAt.year, takenAt.month, takenAt.day);
+        final dayEnd = dayStart.add(const Duration(days: 1));
+        for (final reminder in schedule.reminders) {
+          if (reminder.done) continue;
+          final triggerAt = reminder.triggerAt;
+          if (triggerAt == null) continue;
+          final dt = DateTime.tryParse(triggerAt);
+          if (dt == null) continue;
+          if (!dt.isBefore(dayStart) && dt.isBefore(dayEnd)) {
+            toClose.add(reminder);
+          }
+        }
+      }
+      return (newId, toClose);
+    });
     // Close same-day reminder for skipped logs too — patient shouldn't be
     // re-nudged for a dose the caregiver explicitly recorded as missed.
-    final takenAt = DateTime.tryParse(log.takenAt);
-    if (takenAt != null) {
-      await _closeMedRemindersFor(schedule, takenAt, scheduler: scheduler);
+    for (final reminder in remindersToClose) {
+      await markReminderDone(reminder.uid, scheduler: scheduler);
     }
     return obxId;
   }
 
-  Future<void> _closeMedRemindersFor(
-    MedScheduleEntity schedule,
-    DateTime when, {
-    NotificationScheduler? scheduler,
-  }) async {
-    final dayStart = DateTime(when.year, when.month, when.day);
-    final dayEnd = dayStart.add(const Duration(days: 1));
-    for (final reminder in schedule.reminders) {
-      if (reminder.done) continue;
-      final triggerAt = reminder.triggerAt;
-      if (triggerAt == null) continue;
-      final dt = DateTime.tryParse(triggerAt);
-      if (dt == null) continue;
-      if (!dt.isBefore(dayStart) && dt.isBefore(dayEnd)) {
-        await markReminderDone(reminder.uid, scheduler: scheduler);
-      }
-    }
-  }
-
-  List<MedLogEntity> logsForSchedule(String scheduleUid, {bool todayOnly = false}) {
+List<MedLogEntity> logsForSchedule(String scheduleUid, {bool todayOnly = false}) {
     final schedule = getMedScheduleByUid(scheduleUid);
     if (schedule == null) return [];
     final logs = schedule.logs.toList();

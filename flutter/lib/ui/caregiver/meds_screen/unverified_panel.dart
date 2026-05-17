@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../models/entities.dart';
+import '../_shared/time_format.dart';
 
 /// One scheduled dose today that hasn't been confirmed yet — built from
 /// `ZekraStore.unverifiedDosesToday` and surfaced as the top banner on the
@@ -65,7 +66,7 @@ class UnverifiedPanel extends StatelessWidget {
                     Expanded(
                       child: Text(
                         '${dose.schedule.medication} ${dose.schedule.dosage} · '
-                        '${_formatClock(dose.scheduledFor)}',
+                        '${formatClock12h(dose.scheduledFor)}',
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: colors.onErrorContainer,
                         ),
@@ -90,9 +91,3 @@ class UnverifiedPanel extends StatelessWidget {
   }
 }
 
-String _formatClock(DateTime t) {
-  final hour12 = t.hour == 0 ? 12 : (t.hour > 12 ? t.hour - 12 : t.hour);
-  final minute = t.minute.toString().padLeft(2, '0');
-  final ampm = t.hour < 12 ? 'AM' : 'PM';
-  return '$hour12:$minute $ampm';
-}

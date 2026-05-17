@@ -150,12 +150,15 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     _lastLocationFetch = DateTime.now();
   }
 
-  void _refresh() {
+  Future<void> _refresh() async {
     // 60s TTL keeps the location card stable across rapid pull-to-refresh
     // without a "Loading…" flash, and saves battery.
     final now = DateTime.now();
     if (_lastLocationFetch != null &&
         now.difference(_lastLocationFetch!) < _locationTtl) {
+      // Let the spinner animate even when we skip the actual refetch —
+      // an immediate return aborts the RefreshIndicator mid-pull.
+      await Future.delayed(const Duration(milliseconds: 250));
       return;
     }
     setState(() {
@@ -219,7 +222,10 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     final events = _filterTodayEvents(allEvents);
     final dedupedMeds = <String, MedScheduleEntity>{};
     for (final med in activeMeds) {
-      final key = '${med.medication.toLowerCase()}|${med.dosage.toLowerCase()}|${med.timesJson}';
+      // Sort times so ["08:00","20:00"] and ["20:00","08:00"] dedupe the same.
+      final sortedTimes = [...med.times]..sort();
+      final key =
+          '${med.medication.toLowerCase()}|${med.dosage.toLowerCase()}|${sortedTimes.join(",")}';
       dedupedMeds.putIfAbsent(key, () => med);
     }
     final medsToday = <(MedScheduleEntity, List<MedDose>)>[];
@@ -229,18 +235,13 @@ class _TodayTabState extends ConsumerState<TodayTab> {
       // Patient view hides missed doses — "never quiz, just tell". Caregiver
       // still sees them via the Unverified panel on the Meds screen.
       final doses = allDoses.where((d) => d.state != MedDoseState.missed).toList();
-      debugPrint(
-        'today_tab: ${med.medication} ${med.dosage} (uid=${med.uid}) → '
-        '${logs.length} log(s) today, '
-        'states=${allDoses.map((d) => "${d.scheduledFor.hour}:${d.scheduledFor.minute.toString().padLeft(2, "0")}=${d.state.name}").join(",")}',
-      );
       if (doses.isNotEmpty) medsToday.add((med, doses));
     }
     final isEmpty = reminders.isEmpty && medsToday.isEmpty && events.isEmpty;
 
     return SafeArea(
       child: RefreshIndicator(
-        onRefresh: () async => _refresh(),
+        onRefresh: _refresh,
         child: ListView(
           padding: edgeInsets,
           children: [

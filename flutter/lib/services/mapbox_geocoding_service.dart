@@ -30,10 +30,12 @@ class MapboxGeocodingService {
   final Uuid _uuid;
   String _sessionToken;
 
-  MapboxGeocodingService({http.Client? client, Uuid? uuid})
-      : _client = client ?? http.Client(),
-        _uuid = uuid ?? const Uuid(),
-        _sessionToken = (uuid ?? const Uuid()).v4();
+  factory MapboxGeocodingService({http.Client? client, Uuid? uuid}) {
+    final u = uuid ?? const Uuid();
+    return MapboxGeocodingService._(client ?? http.Client(), u, u.v4());
+  }
+
+  MapboxGeocodingService._(this._client, this._uuid, this._sessionToken);
 
   bool get isConfigured => _publicToken.isNotEmpty;
 
@@ -150,6 +152,13 @@ class MapboxGeocodingService {
       debugPrint('MapboxGeocodingService: reverse ${response.statusCode}');
       return null;
     }
+    if (response.bodyBytes.length >= 1024 * 1024) {
+      debugPrint(
+        'MapboxGeocodingService: reverse body ${response.bodyBytes.length}B '
+        'exceeds 1 MB cap; dropping',
+      );
+      return null;
+    }
     return parseReverseResponse(response.body);
   }
 
@@ -158,7 +167,13 @@ class MapboxGeocodingService {
   /// the caller can render a softer fallback instead of a raw street address.
   @visibleForTesting
   static String? parseReverseResponse(String body) {
-    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    final Map<String, dynamic> decoded;
+    try {
+      decoded = jsonDecode(body) as Map<String, dynamic>;
+    } on FormatException catch (e) {
+      debugPrint('MapboxGeocodingService: reverse JSON parse failed: $e');
+      return null;
+    }
     final features = decoded['features'] as List<dynamic>? ?? const [];
     for (final raw in features) {
       final feature = raw as Map<String, dynamic>;

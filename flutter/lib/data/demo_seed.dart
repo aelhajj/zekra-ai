@@ -11,20 +11,9 @@ import 'patient_profile_repository.dart';
 import 'seed_photos.dart';
 import 'zekra_store.dart';
 
-/// Loads a small example family into the local ObjectBox so a freshly
-/// installed device has demo-ready content (people graph, today's events,
-/// memories, a med schedule, a couple of reminders).
-///
-/// Reference photos are read from `assets/seed_family/{omar,sarah,mike,
-/// layla,dr_khoury}/` — anything bundled there gets embedded by ArcFace and
-/// linked to the corresponding [PersonEntity], so face recognition works
-/// against the seed family right after a fresh install. Folders may be
-/// empty; the seed tolerates zero photos for any given person.
-///
-/// Idempotent guard: refuses to run if any non-SELF Person already exists,
-/// so a caregiver who has already started building a real family graph can't
-/// clobber it with a stray button press. Caller should mirror this gate in
-/// the UI but the function double-checks defensively.
+/// Loads a small example family into ObjectBox for fresh installs. Reads
+/// reference photos from `assets/seed_family/<name>/`. Refuses to run if any
+/// non-SELF Person already exists.
 class DemoSeedSummary {
   final int people;
   final int relationships;
@@ -79,9 +68,6 @@ Future<DemoSeedSummary> seedDemoFamily(
   String iso(DateTime d) => d.toIso8601String();
 
   // ─── People ──────────────────────────────────────────────────────────────
-  // Canadian family across three generations — parents (so siblings hang off
-  // a shared parent in the family-tree view), siblings, spouse, daughter +
-  // son-in-law, family doctor.
   final helen = PersonEntity(
     uid: uuid.v4(),
     name: 'Helen',
@@ -145,15 +131,12 @@ Future<DemoSeedSummary> seedDemoFamily(
     store.putPerson(p);
   }
 
-  // ─── Relationships (atomic kinship + non-kin tags) ───────────────────────
-  // Parents → SELF and SELF's siblings (so the family-tree layout hangs all
-  // four of them off the shared parent unit and reads as one generation).
+  // ─── Relationships ───────────────────────────────────────────────────────
   for (final parent in [helen, edward]) {
     for (final child in [self, james, margaret, william]) {
       store.writeRelationship(parent.uid, child.uid, RelationType.parent);
     }
   }
-  // Spouse, daughter, son-in-law, doctor.
   store.writeRelationship(self.uid, robert.uid, RelationType.spouse);
   store.writeRelationship(self.uid, catherine.uid, RelationType.parent);
   store.writeRelationship(catherine.uid, david.uid, RelationType.spouse);
@@ -190,7 +173,6 @@ Future<DemoSeedSummary> seedDemoFamily(
   for (final m in [memWedding, memHoneymoon, memChristmas]) {
     store.putMemory(m);
   }
-  // Tag memories to people via the backlink-bearing side.
   robert.memories.addAll([memWedding, memHoneymoon, memChristmas]);
   catherine.memories.addAll([memWedding, memChristmas]);
   david.memories.add(memWedding);
@@ -269,33 +251,10 @@ Future<DemoSeedSummary> seedDemoFamily(
   );
 }
 
-/// Seed ObjectBox from an enriched pool entry — used by the SFT data-gen
-/// pipeline to swap the patient's family graph + memories per scenario batch
-/// without re-deploying. The Python harness calls this via DDS evaluate
-/// before running the scenarios for each pool entry, so the dispatcher
-/// returns graph data that's structurally consistent with the system prompt
-/// for that pool.
-///
-/// Wipes non-SELF people, memories, events, relationships, reminders, and
-/// notes; keeps med schedules + photos so the seeded Donepezil/face-embed
-/// fixtures stay intact across pool swaps. Updates the patient profile +
-/// SELF [PersonEntity] to match the pool entry's name / description /
-/// home address / caregiver phone, then writes the pool's people graph and
-/// memories.
-///
-/// [poolEntry] is the JSON-decoded shape from
-/// `data/finetune/synthetic/enriched_pool.py::ENRICHED[name]`. Required keys:
-/// `name`, `description`, `home_address`, `caregiver_phone`, `people`,
-/// `memories`. Each person dict has `name`, `relation`, optional `context`
-/// and `deceased`. Each memory dict has `with`, `title`, `description`, `date`.
-///
-/// Pool relations that map cleanly to [RelationType] (spouse, child, parent,
-/// sibling, doctor, friend, neighbor, caregiver) get a kinship edge written
-/// to SELF; relations without a clean mapping (grandchild, child-in-law,
-/// community, best_friend, specialist, nurse, home_aide) get the [PersonEntity]
-/// only — they remain reachable by name lookup but not by relation traversal.
-/// "best_friend" / "specialist" / "nurse" / "home_aide" are normalized to
-/// friend / doctor / caregiver / caregiver respectively before edge write.
+/// Wipes the people graph + transient data and re-seeds from a JSON pool
+/// entry. Used by the SFT data-gen pipeline to rotate the patient profile
+/// per scenario batch. Keeps photos/faces so ArcFace fixtures survive swaps.
+/// `poolEntry` schema: see `data/finetune/synthetic/enriched_pool.py`.
 Future<DemoSeedSummary> seedFromPoolEntry({
   required ZekraStore store,
   required Map<String, dynamic> poolEntry,
@@ -308,6 +267,20 @@ Future<DemoSeedSummary> seedFromPoolEntry({
 
   const uuid = Uuid();
 
+  return store.store.runInTransaction(TxMode.write, () {
+    return _seedFromPoolEntryInTransaction(
+      store: store,
+      entry: entry,
+      uuid: uuid,
+    );
+  });
+}
+
+DemoSeedSummary _seedFromPoolEntryInTransaction({
+  required ZekraStore store,
+  required PoolEntry entry,
+  required Uuid uuid,
+}) {
   // ─── Wipe transient graph ────────────────────────────────────────────────
   // Pool entries now carry their own med_schedules / reminders / events_today,
   // so we wipe meds too. Photos/faces are KEPT so the ArcFace embedder rows
@@ -324,27 +297,19 @@ Future<DemoSeedSummary> seedFromPoolEntry({
   // ─── Patient profile ─────────────────────────────────────────────────────
   final repo = PatientProfileRepository(store);
   final existingProfile = repo.get();
-  final profile = existingProfile == null
-      ? PatientProfileEntity(name: entry.name)
-      : (existingProfile
-        ..name = entry.name
-        ..preferredName = entry.name);
+  final profile = existingProfile ?? PatientProfileEntity(name: entry.name);
   profile
+    ..name = entry.name
+    ..preferredName = entry.name
     ..description = entry.description
     ..homeAddress = entry.homeAddress
     ..caregiverPhone = entry.caregiverPhone
     ..caregiverName = entry.caregiverLabel;
-  if (existingProfile == null) {
-    profile.preferredName = entry.name;
-  }
   repo.save(profile);
 
-  // ─── SELF PersonEntity (created or updated to match the pool name) ───────
-  // PatientProfileRepository.save auto-syncs SELF's name from the profile,
-  // so we just have to make sure SELF exists and the description matches.
-  // (PatientProfileEntity.description ends up on the PersonEntity too via
-  //  the auto-link path — we double-write the description here defensively
-  //  so prompts.dart's "About them" line reads the same value either way.)
+  // ─── SELF PersonEntity ───────────────────────────────────────────────────
+  // repo.save syncs name; we double-write description so prompts.dart reads
+  // it from either the profile or the SELF Person.
   var self = store.selfPerson();
   if (self == null) {
     self = PersonEntity(
@@ -408,6 +373,10 @@ Future<DemoSeedSummary> seedFromPoolEntry({
           firstSiblingOfSelf.add(person);
         case RelationRole.spouse:
           spouseOfSelf ??= person;
+        default:
+          // Non-kin roles (doctor / friend / neighbor / caregiver) have no
+          // bridge — the SELF→Person edge above is the full story.
+          break;
       }
     } else if (normalized?.bridge != null) {
       extendedKin.add((person, normalized!.bridge!));
@@ -756,16 +725,8 @@ class PoolMemory {
 String _str(Map<String, dynamic> json, String key) =>
     (json[key] as String?) ?? '';
 
-/// Normalize the pool's free-text relation strings into canonical
-/// [RelationRole] constants. Relations not in this map (grandchild,
-/// child-in-law, community, etc.) return null — caller writes the
-/// [PersonEntity] without a kinship edge.
-/// Normalized seed-pool relation. Either:
-///   • role is non-null → write a direct edge SELF↔Person of that role; OR
-///   • role is null + bridge is non-null → second pass links via an
-///     intermediate kin (e.g. grandchild links through a child of SELF).
-/// gender, when set, populates PersonEntity.gender so
-/// `describeRelationToSelf` can resolve `parent → mother`.
+/// Normalized seed-pool relation: either a direct `role` edge from SELF, or
+/// a `bridge` tag the second pass resolves via an intermediate kin.
 class _NormalizedRelation {
   final String? role;
   final String? bridge; // 'grandchild', 'child-in-law', 'grandparent',

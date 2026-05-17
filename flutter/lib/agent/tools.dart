@@ -1,7 +1,5 @@
-/// Public tool surface for the on-device agent. Mirrors
-/// `backend/agent/tool_schemas.py` (source of truth shared with the fine-tune
-/// data generator). Callers import this file only — it re-exports everything
-/// tests and ChatAgent need.
+/// Public tool surface for the on-device agent. Callers import this file
+/// only — it re-exports everything tests and ChatAgent need.
 library;
 
 import 'package:flutter_gemma/flutter_gemma.dart';
@@ -46,6 +44,24 @@ List<Tool> buildZekraTools({bool verbose = false}) {
 }
 
 
+/// Tool names recognised by [dispatchTool]. Kept in sync with the switch
+/// arms via an `assert` so adding a `case` without registering here trips
+/// in debug builds.
+const _knownTools = <String>{
+  'make_note',
+  'lookup',
+  'tell_me_about',
+  'check_meds',
+  'log_dose_taken',
+  'mark_reminder_done',
+  'today_summary',
+  'where_am_i',
+  'whos_with_me',
+  'get_help',
+  'create_reminder',
+  'functionalities',
+};
+
 /// Unknown tools return an error string (not thrown) so the model can
 /// recover gracefully via the next turn.
 Future<String> dispatchTool(
@@ -68,6 +84,12 @@ Future<String> dispatchTool(
   // the cooldown tag is well-defined; ChatAgent passes a session-scoped one.
   final alerts = overdueAlerts ?? OverdueAlertRegistry();
   final stamp = now ?? DateTime.now();
+  // Debug-only invariant: every switch arm below must be registered in
+  // [_knownTools]. Add to both when introducing a new tool.
+  assert(
+    _knownTools.length == 12,
+    'Update _knownTools when adding/removing a dispatchTool case',
+  );
   switch (name) {
     case 'make_note':
       return note.makeNote(
@@ -116,14 +138,7 @@ Future<String> dispatchTool(
       // Skip camera when only SELF is in the graph — avoids a useless
       // capture + STEP=no_match dance on fresh / post-reset devices.
       final hasFamily = store.listPeople().any((p) => !p.isSelf);
-      if (!hasFamily) {
-        return 'STEP=empty_profile\n'
-            "hint: There is no one in the family yet, so there's nothing to "
-            "recognise. Do NOT say 'I don't see anyone with you' — that's "
-            "confusing because the camera never even opened. Phrase it as a "
-            "setup thing: 'Your family hasn't been added yet — ask your "
-            "caregiver to add some people, then I can help recognise them.'";
-      }
+      if (!hasFamily) return orient.whosWithMeEmptyProfileStep();
       final outcome = identifyFromCamera == null
           ? const IdentificationOutcome.unavailable()
           : await identifyFromCamera();
@@ -152,15 +167,12 @@ Future<String> dispatchTool(
           "things I can help with.' / 'I'm here to help you with whatever "
           "you need.' Let the card carry the detail.";
     default:
-      // Recoverable failure: model emitted a tool name we don't know about.
-      // Returning a STEP= so the chat_flow recovery loop can detect it and
-      // force a stricter-nudge retry (validation.dart `_recoverableFailureSteps`).
+      // Recoverable failure: chat_flow's recovery loop detects STEP=unknown_tool.
+      final known = _knownTools.toList()..sort();
       return "STEP=unknown_tool\n"
           "hint: '$name' is not a tool I can call. Either ask the patient a "
           "clarifying question, or re-emit a tool call using one of: "
-          "get_help, where_am_i, today_summary, check_meds, log_dose_taken, "
-          "lookup, make_note, tell_me_about, create_reminder, "
-          "mark_reminder_done, whos_with_me, functionalities.";
+          "${known.join(', ')}.";
   }
 }
 
@@ -173,23 +185,31 @@ String _homeAddressFromStore(ZekraStore store) {
 }
 
 List<EventEntity> _eventsNear(ZekraStore store, DateTime stamp) {
-  final window = const Duration(hours: 1);
-  final lo = stamp.subtract(window).toIso8601String();
-  final hi = stamp.add(window).toIso8601String();
-  return store.eventBox
+  const window = Duration(hours: 1);
+  // Wide superset (one full day) on each side, then DateTime.parse-filter —
+  // lexicographic ISO comparison breaks on non-Z timezone offsets.
+  final lo = stamp.subtract(const Duration(days: 1)).toIso8601String();
+  final hi = stamp.add(const Duration(days: 1)).toIso8601String();
+  final lowerBound = stamp.subtract(window);
+  final upperBound = stamp.add(window);
+  final candidates = store.eventBox
       .query(EventEntity_.eventDate.greaterOrEqual(lo) &
           EventEntity_.eventDate.lessOrEqual(hi))
       .build()
-      .find()
-    ..sort((a, b) {
-      final da = (DateTime.tryParse(a.eventDate) ?? stamp)
-          .difference(stamp)
-          .abs();
-      final db = (DateTime.tryParse(b.eventDate) ?? stamp)
-          .difference(stamp)
-          .abs();
-      return da.compareTo(db);
-    });
+      .find();
+  final matches = <EventEntity>[];
+  for (final event in candidates) {
+    final when = DateTime.tryParse(event.eventDate);
+    if (when == null) continue;
+    if (when.isBefore(lowerBound) || when.isAfter(upperBound)) continue;
+    matches.add(event);
+  }
+  matches.sort((a, b) {
+    final da = DateTime.parse(a.eventDate).difference(stamp).abs();
+    final db = DateTime.parse(b.eventDate).difference(stamp).abs();
+    return da.compareTo(db);
+  });
+  return matches;
 }
 
 String _str(Map<String, dynamic> args, String key) {

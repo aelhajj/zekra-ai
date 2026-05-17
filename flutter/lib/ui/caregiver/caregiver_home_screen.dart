@@ -6,6 +6,7 @@ import '../../auth/app_mode.dart';
 import '../../data/zekra_providers.dart';
 import '../../models/entities.dart';
 import '../shared/gradient_avatar.dart';
+import '_shared/time_format.dart';
 
 /// Caregiver-mode landing screen — at-a-glance counts. Tapping a card hands
 /// off to the matching tab via [onJump].
@@ -147,7 +148,7 @@ class _TodayCard extends StatelessWidget {
       rows.add(_TodayRow(
         icon: PhosphorIconsDuotone.calendarDots,
         accent: colors.secondary,
-        time: _clockFrom(e.eventDate),
+        time: _clockFromIso(e.eventDate),
         title: e.title,
         subtitle: e.location ?? e.description,
       ));
@@ -158,7 +159,7 @@ class _TodayCard extends StatelessWidget {
       rows.add(_TodayRow(
         icon: PhosphorIconsDuotone.bellRinging,
         accent: colors.tertiary,
-        time: _clockFrom(r.triggerAt),
+        time: _clockFromIso(r.triggerAt),
         title: r.title,
         subtitle: r.content.isEmpty ? null : r.content,
       ));
@@ -207,14 +208,11 @@ class _TodayCard extends StatelessWidget {
     );
   }
 
-  static String _clockFrom(String? iso) {
+  static String _clockFromIso(String? iso) {
     if (iso == null || iso.length < 16) return '';
     final t = DateTime.tryParse(iso);
     if (t == null) return '';
-    final hour12 = t.hour == 0 ? 12 : (t.hour > 12 ? t.hour - 12 : t.hour);
-    final m = t.minute.toString().padLeft(2, '0');
-    final ampm = t.hour < 12 ? 'AM' : 'PM';
-    return '$hour12:$m $ampm';
+    return formatClock12h(t);
   }
 }
 

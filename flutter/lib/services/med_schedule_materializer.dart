@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/zekra_store.dart';
@@ -90,7 +91,14 @@ class MedScheduleMaterializer {
           // TZ conversion edge case — `dt.isBefore(base)` above checks local
           // wall time but the scheduler converts to tz.local. Drop the row
           // we just stored and move on.
-          store.deleteReminder(uid);
+          try {
+            store.deleteReminder(uid);
+          } catch (deleteErr) {
+            debugPrint(
+              'med_schedule_materializer: deleteReminder($uid) failed after '
+              'past-trigger reject: $deleteErr',
+            );
+          }
           planned -= 1;
         } on ReminderOsScheduleFailed catch (e) {
           // Android 500-alarm cap or revoked SCHEDULE_EXACT_ALARM. Stop the

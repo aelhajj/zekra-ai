@@ -8,16 +8,18 @@ import '../models/entities.dart';
 import '../vision/face_embedder.dart';
 import 'zekra_store.dart';
 
-/// Maps a seeded person's `uid` (assigned at runtime by [seedDemoFamily]) to
-/// the asset directory holding their reference photos. The folder names match
-/// the lowercase first names used in `demo_seed.dart`; if the seed renames a
-/// person, update this map.
+/// Maps a seeded person's lowercase name (from [seedDemoFamily]) to the asset
+/// folder under `assets/seed_family/`. Update on rename.
 const Map<String, String> _seedFolderForPersonName = {
-  'omar': 'omar',
-  'sarah': 'sarah',
-  'mike': 'mike',
-  'layla': 'layla',
-  'dr. khoury': 'dr_khoury',
+  'helen': 'helen',
+  'edward': 'edward',
+  'james': 'james',
+  'margaret': 'margaret',
+  'william': 'william',
+  'robert': 'robert',
+  'catherine': 'catherine',
+  'david': 'david',
+  'dr. mackenzie': 'dr_mackenzie',
 };
 
 /// Result of seeding photos for one person.

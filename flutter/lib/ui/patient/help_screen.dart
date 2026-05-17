@@ -199,8 +199,15 @@ class _CallButton extends StatelessWidget {
 
   Future<void> _call(BuildContext context) async {
     HapticFeedback.mediumImpact();
-    final uri = Uri.parse('tel:${phone.replaceAll(' ', '')}');
-    final launched = await launchUrl(uri);
+    final cleaned = phone.replaceAll(RegExp(r'[^\d+]'), '');
+    final uri = Uri.parse('tel:$cleaned');
+    bool launched;
+    try {
+      launched = await launchUrl(uri);
+    } on PlatformException catch (e) {
+      debugPrint('help_screen: launchUrl threw: $e');
+      launched = false;
+    }
     if (!launched && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not start a call to $phone')),

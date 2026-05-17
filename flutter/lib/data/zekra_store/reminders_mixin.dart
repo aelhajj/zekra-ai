@@ -2,13 +2,7 @@
 part of '../zekra_store.dart';
 
 mixin RemindersMixin on _ZekraStoreBoxes {
-  int putReminder(ReminderEntity reminder) {
-    final id = reminderBox.put(reminder);
-    debugPrint('zekra_store: putReminder uid=${reminder.uid} '
-        'title="${reminder.title}" triggerAt=${reminder.triggerAt} '
-        'category=${reminder.category} done=${reminder.done} → obxId=$id');
-    return id;
-  }
+  int putReminder(ReminderEntity reminder) => reminderBox.put(reminder);
 
   ReminderEntity? getReminderByUid(String uid) =>
       reminderBox.query(ReminderEntity_.uid.equals(uid)).build().findFirst();
@@ -26,15 +20,10 @@ mixin RemindersMixin on _ZekraStoreBoxes {
     NotificationScheduler? scheduler,
   }) async {
     final reminder = getReminderByUid(uid);
-    if (reminder == null) {
-      debugPrint('zekra_store: markReminderDone uid=$uid → NOT FOUND');
-      return;
-    }
+    if (reminder == null) return;
     reminder.done = true;
     reminder.updatedAt = DateTime.now().toIso8601String();
     reminderBox.put(reminder);
-    debugPrint('zekra_store: markReminderDone uid=$uid '
-        'title="${reminder.title}" → done=true');
     if (scheduler != null) await scheduler.cancelReminder(uid);
   }
 

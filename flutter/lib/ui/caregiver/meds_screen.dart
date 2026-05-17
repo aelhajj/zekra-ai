@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../data/zekra_providers.dart';
 import '../../data/zekra_store.dart';
@@ -24,6 +25,7 @@ class MedsScreen extends ConsumerStatefulWidget {
 class _MedsScreenState extends ConsumerState<MedsScreen> {
   late final ZekraStore _store;
   late final MedScheduleMaterializer _materializer;
+  final _uuid = const Uuid();
 
   @override
   void initState() {
@@ -72,7 +74,7 @@ class _MedsScreenState extends ConsumerState<MedsScreen> {
   Future<void> _resolveDose(UnverifiedDose dose, {required bool taken}) async {
     await _store.putMedLog(
       MedLogEntity(
-        uid: 'ml_${DateTime.now().millisecondsSinceEpoch}',
+        uid: 'ml_${_uuid.v4()}',
         takenAt: dose.scheduledFor.toIso8601String(),
         confirmedBy: taken ? 'caregiver' : 'caregiver_skipped',
         skipped: !taken,

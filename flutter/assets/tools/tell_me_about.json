@@ -1,14 +1,14 @@
 {
   "name": "tell_me_about",
   "description": "Recall a person from the patient's people graph.",
-  "description_verbose": "Look up someone or something the patient mentioned. Pass the patient's phrase verbatim \u2014 the dispatcher resolves it as a name ('Sarah'), a relation ('my daughter', 'my doctor'), a kinship term ('Mom'), or a memory keyword ('Christmas', 'wedding'). Returns STEP=person|memory|none plus single/multiple variants. Use for any 'who is X', 'tell me about X', 'when did I X' query. Photo-driven recognition uses a separate flow.",
+  "description_verbose": "Look up someone or something the patient mentioned. Pass the patient's phrase verbatim, the dispatcher resolves it as a name ('Sarah'), a relation ('my daughter''my doctor'), a kinship term ('Mom'), or a memory keyword ('Christmas''wedding'). Returns STEP=person|memory|none plus single/multiple variants. Use for any 'who is X''tell me about X''when did I X' query. Photo-driven recognition uses a separate flow.",
   "parameters": {
     "type": "object",
     "properties": {
       "query": {
         "type": "string",
         "description": "Name, relation, or topic word. Verbatim.",
-        "description_verbose": "The patient's phrase: a name, relation, or topic word. Examples: 'Sarah', 'my husband', 'my doctor', 'Mom', 'Christmas', 'wedding'."
+        "description_verbose": "The patient's phrase: a name, relation, or topic word. Examples: 'Sarah''my husband''my doctor''Mom''Christmas''wedding'."
       }
     },
     "required": [

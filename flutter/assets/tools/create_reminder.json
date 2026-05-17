@@ -12,8 +12,8 @@
       },
       "trigger_at": {
         "type": "string",
-        "description": "Trigger time, natural language verbatim. Don't convert to ISO 8601.",
-        "description_verbose": "When the reminder should fire, in the patient's natural language \u2014 e.g. '5pm', 'tomorrow morning', 'in 2 hours'. Pass the words through verbatim; the dispatcher parses them. Do not convert to ISO 8601."
+        "description": "Trigger time as the patient said it, e.g. '5pm''tomorrow morning''in 2 hours'.",
+        "description_verbose": "When the reminder should fire, exactly as the patient said it (e.g. '5pm''tomorrow morning''in 2 hours'). The dispatcher parses it. Don't convert to ISO 8601."
       },
       "confirm": {
         "type": "boolean",

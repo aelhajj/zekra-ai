@@ -678,7 +678,7 @@ void main() {
         uid: 'n_1',
         topic: 'glasses',
         content: 'on the kitchen counter',
-        category: DecayCategory.object.value,
+        category: NoteKind.object.value,
       ));
       final out = await dispatchTool(
         'lookup',

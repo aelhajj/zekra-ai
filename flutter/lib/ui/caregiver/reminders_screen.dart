@@ -46,16 +46,15 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
   }
 
   Future<void> _toggleDone(ReminderEntity reminder) async {
-    // Refetch by uid both ways so we never mutate the watched-stream object —
-    // the stream re-emits fresh ReminderEntities each tick, and writing back
-    // a stale closure-captured reference can lose updates that landed in
-    // between the rebuild and the tap.
+    // Refetch by uid so we never mutate the watched-stream object — the stream
+    // re-emits fresh ReminderEntities each tick.
     final live = _store.getReminderByUid(reminder.uid);
     if (live == null) return;
     if (live.done) {
+      // Schedule FIRST, then persist. If scheduling fails we keep the DB
+      // marked done so the notification and the store stay in lock-step.
       live.done = false;
       live.updatedAt = DateTime.now().toIso8601String();
-      _store.putReminder(live);
       try {
         await _scheduler.scheduleReminder(live);
       } on ReminderScheduleException catch (e) {
@@ -63,7 +62,9 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text("Couldn't reschedule: ${e.message}")),
         );
+        return;
       }
+      _store.putReminder(live);
     } else {
       await _store.markReminderDone(live.uid, scheduler: _scheduler);
     }

@@ -28,7 +28,14 @@ class SettingsRepository {
 
   SettingsRepository(this.store);
 
-  SettingsEntity? get() => store.settingsBox.getAll().firstOrNull;
+  SettingsEntity? get() {
+    final query = store.settingsBox.query().build();
+    try {
+      return query.findFirst();
+    } finally {
+      query.close();
+    }
+  }
 
   SettingsEntity getOrCreate() {
     final existing = get();
@@ -56,15 +63,13 @@ class SettingsRepository {
   }
 
   void setSpeakRepliesEnabled(bool enabled) {
-    // TODO: persist via SettingsEntity.speakRepliesEnabled once ObjectBox
-    // schema is regenerated; build_runner currently fails on macOS
-    // (libGemmaModelConstraintProvider.dylib headerpad). In-memory only.
-    _speakRepliesEnabledCache = enabled;
+    final settings = getOrCreate();
+    settings.speakRepliesEnabled = enabled;
+    store.settingsBox.put(settings);
   }
 
-  bool get speakRepliesEnabled => _speakRepliesEnabledCache;
-  // Default ON: TTS is opt-out, not opt-in (patients benefit more from audio).
-  bool _speakRepliesEnabledCache = true;
+  /// Default ON: TTS is opt-out, not opt-in (patients benefit more from audio).
+  bool get speakRepliesEnabled => get()?.speakRepliesEnabled ?? true;
 
   PinAttemptOutcome verifyPin(String pin, {DateTime? now}) {
     final settings = get();
@@ -73,33 +78,39 @@ class SettingsRepository {
     }
 
     final clock = now ?? DateTime.now();
+
+    // Early-exit BEFORE mutating so we don't persist a no-op put on a
+    // still-active lockout window.
     final lockoutUntilMs = settings.lockoutUntilMs;
     if (lockoutUntilMs != null) {
       final until = DateTime.fromMillisecondsSinceEpoch(lockoutUntilMs);
       if (clock.isBefore(until)) {
         return PinAttemptLockedOut(until);
       }
+      // Window expired — clear the lockout, fall through to verify.
       settings.lockoutUntilMs = null;
       settings.failedAttempts = 0;
     }
 
+    final PinAttemptOutcome outcome;
     final candidate = hashPin(pin, settings.pinSalt);
     if (candidate == settings.pinHash) {
       settings.failedAttempts = 0;
       settings.lockoutUntilMs = null;
-      store.settingsBox.put(settings);
-      return const PinAttemptSuccess();
-    }
-
-    settings.failedAttempts += 1;
-    if (settings.failedAttempts >= lockoutThreshold) {
-      final until = clock.add(const Duration(seconds: lockoutDurationSeconds));
-      settings.lockoutUntilMs = until.millisecondsSinceEpoch;
-      store.settingsBox.put(settings);
-      return PinAttemptLockedOut(until);
+      outcome = const PinAttemptSuccess();
+    } else {
+      settings.failedAttempts += 1;
+      if (settings.failedAttempts >= lockoutThreshold) {
+        final until =
+            clock.add(const Duration(seconds: lockoutDurationSeconds));
+        settings.lockoutUntilMs = until.millisecondsSinceEpoch;
+        outcome = PinAttemptLockedOut(until);
+      } else {
+        outcome = PinAttemptWrong(lockoutThreshold - settings.failedAttempts);
+      }
     }
 
     store.settingsBox.put(settings);
-    return PinAttemptWrong(lockoutThreshold - settings.failedAttempts);
+    return outcome;
   }
 }

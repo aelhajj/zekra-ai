@@ -152,7 +152,7 @@ class LocationService {
   Future<double?> distanceFromHomeKm() async {
     final home = store
         .listPlaces()
-        .where((p) => p.label.trim().toLowerCase() == 'home')
+        .where((p) => p.label.trim().toLowerCase().startsWith('home'))
         .firstOrNull;
     if (home == null) return null;
 

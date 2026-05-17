@@ -1,7 +1,7 @@
 {
   "name": "functionalities",
   "description": "Show what Zekra can do.",
-  "description_verbose": "Show Zekra's capability list to the patient as a UI panel. Call when patient asks 'what can you do', 'how can you help me', 'what are you for', or after the patient says 'yes' to the 'want to know what I can help with?' offer. Returns STEP=shown \u2014 do NOT try to repeat the capability list in your reply; the patient already sees it. Just give a brief friendly nudge.",
+  "description_verbose": "Show Zekra's capability list to the patient as a UI panel. Call when patient asks 'what can you do''how can you help me''what are you for', or after the patient says 'yes' to the 'want to know what I can help with?' offer. Returns STEP=shown, do NOT try to repeat the capability list in your reply; the patient already sees it. Just give a brief friendly nudge.",
   "parameters": {
     "type": "object",
     "properties": {}

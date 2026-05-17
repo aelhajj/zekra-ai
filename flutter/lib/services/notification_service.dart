@@ -68,7 +68,10 @@ class NotificationService implements NotificationScheduler {
 
   /// Falls back to inexact scheduling when the OS denies SCHEDULE_EXACT_ALARM
   /// — required because Android 12+ revokes the permission on idle apps.
-  late final AndroidScheduleMode _scheduleMode;
+  /// Default keeps re-init safe (no LateInitializationError on retry).
+  AndroidScheduleMode _scheduleMode = AndroidScheduleMode.exactAllowWhileIdle;
+
+  String? _pendingPayload;
 
   void Function(BuildContext context, String reminderUid)? onTap;
 
@@ -93,12 +96,13 @@ class NotificationService implements NotificationScheduler {
       onDidReceiveNotificationResponse: _handleResponse,
     );
 
+    // After the await above, drain any payload that arrived while the
+    // navigator wasn't ready.
+    _drainPendingPayload();
+
     final androidImpl = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
-    if (androidImpl == null) {
-      _scheduleMode = AndroidScheduleMode.exactAllowWhileIdle;
-      return;
-    }
+    if (androidImpl == null) return;
 
     // Android 8+ requires a registered channel before any notification fires.
     await androidImpl.createNotificationChannel(
@@ -171,8 +175,13 @@ class NotificationService implements NotificationScheduler {
   }
 
   @override
-  Future<void> cancelReminder(String uid) =>
-      _plugin.cancel(id: notificationIdForUid(uid));
+  Future<void> cancelReminder(String uid) async {
+    try {
+      await _plugin.cancel(id: notificationIdForUid(uid));
+    } catch (e) {
+      debugPrint('NotificationService: cancelReminder($uid) failed: $e');
+    }
+  }
 
   @override
   Future<void> cancelAll() => _plugin.cancelAll();
@@ -180,8 +189,26 @@ class NotificationService implements NotificationScheduler {
   void _handleResponse(NotificationResponse response) {
     final uid = response.payload;
     if (uid == null || uid.isEmpty) return;
+    _tryDeliver(uid);
+  }
+
+  void _tryDeliver(String uid) {
+    final ctx = _navigatorKey?.currentContext;
+    if (ctx == null) {
+      // Navigator not mounted yet (cold launch via notification). Hold the
+      // most recent payload — `initialize()` will drain after binding.
+      _pendingPayload = uid;
+      return;
+    }
+    onTap?.call(ctx, uid);
+  }
+
+  void _drainPendingPayload() {
+    final pending = _pendingPayload;
+    if (pending == null) return;
     final ctx = _navigatorKey?.currentContext;
     if (ctx == null) return;
-    onTap?.call(ctx, uid);
+    _pendingPayload = null;
+    onTap?.call(ctx, pending);
   }
 }

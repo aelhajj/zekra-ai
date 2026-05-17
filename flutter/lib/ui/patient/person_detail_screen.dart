@@ -1,43 +1,52 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../agent/tool_attachments.dart';
 import '../../data/zekra_store.dart';
-import '../../main.dart';
 import '../../models/entities.dart';
 import '../shared/patient_copy.dart';
 import '../shared/theme.dart';
 import 'memory_detail_screen.dart';
 
 /// Patient-facing read-only view of a person resolved by `tell_me_about`.
-///
-/// Pushed from the chat tab when the patient taps a [PersonAttachment]
-/// card. The store query happens here (not in the attachment) so the
-/// detail view always reflects current ObjectBox state — newly added
-/// photos or memories show up without a fresh `tell_me_about` round-trip.
-/// No edit/delete affordances on this screen; the caregiver-side
-/// [_PersonDetailPage] in `manage_tab.dart` owns mutations.
-class PersonDetailScreen extends StatelessWidget {
+/// Reads from ObjectBox on mount so the view reflects current photos +
+/// memories — not whatever was frozen into the attachment at dispatch.
+class PersonDetailScreen extends ConsumerStatefulWidget {
   final PersonAttachment attachment;
 
   const PersonDetailScreen({super.key, required this.attachment});
 
   @override
+  ConsumerState<PersonDetailScreen> createState() => _PersonDetailScreenState();
+}
+
+class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
+  late final List<String> _photoPaths;
+  late final List<MemoryEntity> _memories;
+
+  @override
+  void initState() {
+    super.initState();
+    final store = ref.read(zekraStoreProvider);
+    final person = store.getPersonByUid(widget.attachment.personUid);
+    _photoPaths = person == null
+        ? widget.attachment.photoPaths
+        : _resolvePersonPhotos(person);
+    _memories = person == null
+        ? const <MemoryEntity>[]
+        : store.memoriesForPerson(person.uid);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final store = zekraStore;
-    final person = store.getPersonByUid(attachment.personUid);
-
-    // Live ObjectBox reads so the screen reflects today's photo + memory
-    // state, not whatever was frozen into the attachment at dispatch time.
-    final photoPaths = person == null
-        ? attachment.photoPaths
-        : _resolvePersonPhotos(person);
-    final memories = person == null
-        ? const <MemoryEntity>[]
-        : store.memoriesForPerson(person.uid);
+    final store = ref.read(zekraStoreProvider);
+    final attachment = widget.attachment;
+    final photoPaths = _photoPaths;
+    final memories = _memories;
     final heroPath = photoPaths.isNotEmpty ? photoPaths.first : null;
 
     return Scaffold(

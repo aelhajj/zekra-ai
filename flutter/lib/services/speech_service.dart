@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
@@ -20,6 +22,9 @@ class SpeechService {
   // no-ops (isListening still false), then start resumes after release.
   int _generation = 0;
 
+  static const _maxRearms = 4;
+  int _rearmCount = 0;
+
   SpeechService({SpeechToText? speech}) : _speech = speech ?? SpeechToText();
 
   bool get isListening => _speech.isListening;
@@ -39,6 +44,7 @@ class SpeechService {
     Duration listenFor = const Duration(seconds: 30),
   }) async {
     final myGen = ++_generation;
+    _rearmCount = 0;
     final ready = await _ensureInitialized();
     if (myGen != _generation) return; // raced with stop()/cancel()
     if (!ready) {
@@ -170,8 +176,12 @@ class SpeechService {
     if (!e.permanent &&
         (e.errorMsg == 'error_no_match' ||
             e.errorMsg == 'error_speech_timeout')) {
-      if (DateTime.now().isBefore(session.deadline)) {
-        _listen();
+      if (DateTime.now().isBefore(session.deadline) &&
+          _rearmCount < _maxRearms) {
+        _rearmCount += 1;
+        unawaited(_listen().catchError(
+          (Object err) => debugPrint('Zekra: re-arm failed: $err'),
+        ));
         return;
       }
     }

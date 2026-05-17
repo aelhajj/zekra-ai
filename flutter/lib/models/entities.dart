@@ -356,11 +356,8 @@ class MedLogEntity {
   }) : takenAt = takenAt ?? DateTime.now().toIso8601String();
 }
 
-// ─── Settings (singleton — caregiver auth state) ─────────────────────────────
-//
-// One row per install. Holds only auth/runtime fields (PIN hash, lockout state,
-// biometric flag). Patient identity lives in PatientProfileEntity below —
-// different lifecycle, different access patterns.
+// ─── Settings (singleton — caregiver auth + runtime prefs) ───────────────────
+// Patient identity lives in PatientProfileEntity. See docs/domain-model.md.
 
 @Entity()
 class SettingsEntity {
@@ -396,12 +393,9 @@ class SettingsEntity {
   });
 }
 
-// ─── PatientProfile (singleton — patient identity) ───────────────────────────
-//
-// One row per install. Distinct from PersonEntity, which models people *in* the
-// patient's life (family, doctors, friends). PatientProfileEntity is the
-// patient themselves — referenced by patient-mode greeting, emergency-call
-// surface, and "Hand back to {name}" caregiver exit.
+// ─── PatientProfile (singleton — the patient themselves) ─────────────────────
+// Distinct from PersonEntity (people *in* the patient's life). See
+// docs/domain-model.md.
 
 @Entity()
 class PatientProfileEntity {
@@ -454,11 +448,7 @@ class PatientProfileEntity {
 }
 
 // ─── Place (caregiver-onboarded location) ────────────────────────────────────
-//
-// One row per labelled location the caregiver wants the agent to recognise
-// (Home, Doctor's office, daughter's house). Surfaced into the chat-time
-// `Location:` system-prompt block via Wi-Fi-first → GPS-fallback inference
-// in `LocationService`.
+// See docs/domain-model.md. Wi-Fi-first → GPS-fallback in LocationService.
 
 @Entity()
 class PlaceEntity {

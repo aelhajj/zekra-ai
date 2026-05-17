@@ -8,6 +8,25 @@ import 'package:http/http.dart' as http;
 
 import '../models/entities.dart';
 
+class GoogleCalendarException implements Exception {
+  final String message;
+  const GoogleCalendarException(this.message);
+  @override
+  String toString() => 'GoogleCalendarException: $message';
+}
+
+const _httpTimeout = Duration(seconds: 10);
+
+final _appointmentTitlePattern = RegExp(
+  r'\b(doctor|dr\.?|clinic|hospital|appointment|physio|dentist|therapy)\b',
+);
+final _visitTitlePattern = RegExp(
+  r'\b(visit|coming over|stopping by|come over)\b',
+);
+final _socialTitlePattern = RegExp(
+  r'\b(party|birthday|celebration|dinner|lunch|brunch|gathering|wedding)\b',
+);
+
 class GoogleCalendarService {
   static final _googleSignIn = GoogleSignIn(
     scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
@@ -35,20 +54,30 @@ class GoogleCalendarService {
       },
     );
 
-    final response = await http.get(uri, headers: headers);
+    final response = await http.get(uri, headers: headers).timeout(
+          _httpTimeout,
+          onTimeout: () =>
+              throw const GoogleCalendarException('Calendar API timed out'),
+        );
     if (response.statusCode == 401) {
       await _googleSignIn.signOut();
       final fresh = await _googleSignIn.signIn();
       if (fresh == null) return [];
       final freshHeaders = await fresh.authHeaders;
-      final retry = await http.get(uri, headers: freshHeaders);
+      final retry = await http.get(uri, headers: freshHeaders).timeout(
+            _httpTimeout,
+            onTimeout: () => throw const GoogleCalendarException(
+                'Calendar API timed out on retry'),
+          );
       if (retry.statusCode != 200) {
-        throw Exception('Calendar API ${retry.statusCode}: ${retry.body}');
+        throw GoogleCalendarException(
+            'Calendar API ${retry.statusCode}: ${retry.body}');
       }
       return _parseItems(retry.body);
     }
     if (response.statusCode != 200) {
-      throw Exception('Calendar API ${response.statusCode}: ${response.body}');
+      throw GoogleCalendarException(
+          'Calendar API ${response.statusCode}: ${response.body}');
     }
     return _parseItems(response.body);
   }
@@ -64,7 +93,9 @@ class GoogleCalendarService {
       final googleId = item['id'] as String;
       final title = (item['summary'] as String?) ?? '(No title)';
       final description = item['description'] as String?;
-      final location = (item['location'] as String?)?.trim();
+      final locationRaw = (item['location'] as String?)?.trim();
+      final location =
+          locationRaw == null || locationRaw.isEmpty ? null : locationRaw;
 
       // Timed events have dateTime; all-day events only have date.
       final startObj = (item['start'] as Map<String, dynamic>?) ?? {};
@@ -75,7 +106,7 @@ class GoogleCalendarService {
         uid: 'goog_$googleId',
         title: title,
         description: description,
-        location: location?.isEmpty == true ? null : location,
+        location: location,
         eventDate: eventDate,
         eventType: _inferType(title),
         createdAt: now,
@@ -86,21 +117,9 @@ class GoogleCalendarService {
 
   static String _inferType(String title) {
     final lower = title.toLowerCase();
-    if (RegExp(
-      r'\b(doctor|dr\.?|clinic|hospital|appointment|physio|dentist|therapy)\b',
-    ).hasMatch(lower)) {
-      return 'appointment';
-    }
-    if (RegExp(
-      r'\b(visit|coming over|stopping by|come over)\b',
-    ).hasMatch(lower)) {
-      return 'visit';
-    }
-    if (RegExp(
-      r'\b(party|birthday|celebration|dinner|lunch|brunch|gathering|wedding)\b',
-    ).hasMatch(lower)) {
-      return 'social';
-    }
+    if (_appointmentTitlePattern.hasMatch(lower)) return 'appointment';
+    if (_visitTitlePattern.hasMatch(lower)) return 'visit';
+    if (_socialTitlePattern.hasMatch(lower)) return 'social';
     return 'other';
   }
 }

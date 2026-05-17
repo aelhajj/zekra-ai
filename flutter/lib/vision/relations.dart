@@ -11,10 +11,23 @@ class RelationGraphSnapshot {
   final List<RelationshipEntity> relationships;
   final String? selfUid;
 
+  /// Precomputed adjacency maps. Populated once at snapshot construction so
+  /// describeRelationToSelf doesn't rescan `relationships` on each query.
+  final Map<String, List<String>> parentsByChild;
+  final Map<String, List<String>> childrenByParent;
+  final Map<String, List<String>> spousesByUid;
+  final Map<String, List<String>> siblingsByUid;
+  final Map<String, List<RelationshipEntity>> nonKinIncident;
+
   RelationGraphSnapshot({
     required this.peopleByUid,
     required this.relationships,
     required this.selfUid,
+    required this.parentsByChild,
+    required this.childrenByParent,
+    required this.spousesByUid,
+    required this.siblingsByUid,
+    required this.nonKinIncident,
   });
 
   factory RelationGraphSnapshot.from({
@@ -23,18 +36,53 @@ class RelationGraphSnapshot {
   }) {
     final byUid = {for (final p in people) p.uid: p};
     final self = byUid.values.where((p) => p.isSelf).firstOrNull;
+    final rels = relationships.toList(growable: false);
+
+    final parentsByChild = <String, List<String>>{};
+    final childrenByParent = <String, List<String>>{};
+    final spousesByUid = <String, List<String>>{};
+    final siblingsByUid = <String, List<String>>{};
+    final nonKinIncident = <String, List<RelationshipEntity>>{};
+
+    for (final edge in rels) {
+      final fromUid = edge.fromPerson.target?.uid;
+      final toUid = edge.toPerson.target?.uid;
+      if (fromUid == null || toUid == null) continue;
+      switch (edge.relationType) {
+        case RelationType.parent:
+          (parentsByChild[toUid] ??= <String>[]).add(fromUid);
+          (childrenByParent[fromUid] ??= <String>[]).add(toUid);
+        case RelationType.spouse:
+          (spousesByUid[fromUid] ??= <String>[]).add(toUid);
+          // Spouse is symmetric and stored both ways; the toUid side will
+          // also see its own outgoing edge, so we don't double-add here.
+        case RelationType.sibling:
+          (siblingsByUid[fromUid] ??= <String>[]).add(toUid);
+        default:
+          if (RelationType.nonKin.contains(edge.relationType)) {
+            (nonKinIncident[fromUid] ??= <RelationshipEntity>[]).add(edge);
+            (nonKinIncident[toUid] ??= <RelationshipEntity>[]).add(edge);
+          }
+      }
+    }
+
     return RelationGraphSnapshot(
       peopleByUid: byUid,
-      relationships: relationships.toList(growable: false),
+      relationships: rels,
       selfUid: self?.uid,
+      parentsByChild: parentsByChild,
+      childrenByParent: childrenByParent,
+      spousesByUid: spousesByUid,
+      siblingsByUid: siblingsByUid,
+      nonKinIncident: nonKinIncident,
     );
   }
 }
 
-/// Derived single-word label for how [personUid] relates to SELF. BFS up to
-/// depth 2 over atomic kinship edges plus a flat scan of non-kin tags incident
-/// to SELF. Returns `'family'` for in-graph but unmatched, `'unknown'` if
-/// [personUid] or SELF is absent.
+/// Derived single-word label for how [personUid] relates to SELF. Looks up
+/// pre-built adjacency maps on [g] — O(degree) per query rather than the prior
+/// O(|relationships|) scan. Returns `'family'` for in-graph but unmatched,
+/// `'unknown'` if [personUid] or SELF is absent.
 String describeRelationToSelf(String personUid, RelationGraphSnapshot g) {
   final selfUid = g.selfUid;
   if (selfUid == null) return 'unknown';
@@ -42,87 +90,87 @@ String describeRelationToSelf(String personUid, RelationGraphSnapshot g) {
   if (person == null) return 'unknown';
   if (personUid == selfUid) return 'you';
 
-  final view = _GraphView(g);
   final gender = person.gender;
+  List<String> parents(String uid) => g.parentsByChild[uid] ?? const [];
+  List<String> children(String uid) => g.childrenByParent[uid] ?? const [];
+  List<String> spouses(String uid) => g.spousesByUid[uid] ?? const [];
+  List<String> siblings(String uid) => g.siblingsByUid[uid] ?? const [];
 
-  if (view.spousesOf(selfUid).contains(personUid)) {
+  if (spouses(selfUid).contains(personUid)) {
     return _byGender(gender, female: 'wife', male: 'husband', neutral: 'spouse');
   }
-  if (view.childrenOf(selfUid).contains(personUid)) {
+  if (children(selfUid).contains(personUid)) {
     return _byGender(gender, female: 'daughter', male: 'son', neutral: 'child');
   }
-  if (view.parentsOf(selfUid).contains(personUid)) {
+  if (parents(selfUid).contains(personUid)) {
     return _byGender(gender, female: 'mother', male: 'father', neutral: 'parent');
   }
-  if (view.siblingsOf(selfUid).contains(personUid)) {
+  if (siblings(selfUid).contains(personUid)) {
     return _byGender(gender, female: 'sister', male: 'brother', neutral: 'sibling');
   }
 
-  for (final mid in view.childrenOf(selfUid)) {
-    if (view.childrenOf(mid).contains(personUid)) {
+  for (final mid in children(selfUid)) {
+    if (children(mid).contains(personUid)) {
       return _byGender(gender,
           female: 'granddaughter', male: 'grandson', neutral: 'grandchild');
     }
-    if (view.spousesOf(mid).contains(personUid)) {
+    if (spouses(mid).contains(personUid)) {
       return _byGender(gender,
           female: 'daughter-in-law',
           male: 'son-in-law',
           neutral: 'child-in-law');
     }
   }
-  for (final mid in view.parentsOf(selfUid)) {
-    if (view.parentsOf(mid).contains(personUid)) {
+  for (final mid in parents(selfUid)) {
+    if (parents(mid).contains(personUid)) {
       return _byGender(gender,
           female: 'grandmother',
           male: 'grandfather',
           neutral: 'grandparent');
     }
-    if (view.spousesOf(mid).contains(personUid)) {
-      // MVP: spouse-of-parent collapses to parent unless they're already a
-      // direct parent of SELF (no step-parent distinction yet).
-      if (!view.parentsOf(selfUid).contains(personUid)) {
+    if (spouses(mid).contains(personUid)) {
+      // MVP: spouse-of-parent collapses to parent unless already a direct
+      // parent of SELF (no step-parent distinction yet).
+      if (!parents(selfUid).contains(personUid)) {
         return _byGender(gender,
             female: 'mother', male: 'father', neutral: 'parent');
       }
     }
-    if (view.siblingsOf(mid).contains(personUid)) {
+    if (siblings(mid).contains(personUid)) {
       return _byGender(gender, female: 'aunt', male: 'uncle', neutral: 'aunt/uncle');
     }
   }
-  for (final mid in view.spousesOf(selfUid)) {
-    if (view.parentsOf(mid).contains(personUid)) {
+  for (final mid in spouses(selfUid)) {
+    if (parents(mid).contains(personUid)) {
       return _byGender(gender,
           female: 'mother-in-law',
           male: 'father-in-law',
           neutral: 'parent-in-law');
     }
-    if (view.siblingsOf(mid).contains(personUid)) {
+    if (siblings(mid).contains(personUid)) {
       return _byGender(gender,
           female: 'sister-in-law',
           male: 'brother-in-law',
           neutral: 'sibling-in-law');
     }
   }
-  for (final mid in view.siblingsOf(selfUid)) {
-    if (view.spousesOf(mid).contains(personUid)) {
+  for (final mid in siblings(selfUid)) {
+    if (spouses(mid).contains(personUid)) {
       return _byGender(gender,
           female: 'sister-in-law',
           male: 'brother-in-law',
           neutral: 'sibling-in-law');
     }
-    if (view.childrenOf(mid).contains(personUid)) {
+    if (children(mid).contains(personUid)) {
       return _byGender(gender,
           female: 'niece', male: 'nephew', neutral: 'niece/nephew');
     }
   }
 
-  for (final edge in g.relationships) {
-    if (!RelationType.nonKin.contains(edge.relationType)) continue;
+  for (final edge in g.nonKinIncident[selfUid] ?? const <RelationshipEntity>[]) {
     final fromUid = edge.fromPerson.target?.uid;
     final toUid = edge.toPerson.target?.uid;
-    final touchesSelf = fromUid == selfUid || toUid == selfUid;
-    final touchesPerson = fromUid == personUid || toUid == personUid;
-    if (touchesSelf && touchesPerson) return edge.relationType;
+    if (fromUid == personUid || toUid == personUid) return edge.relationType;
   }
 
   return 'family';
@@ -152,39 +200,3 @@ String composeNarrativeRelation(String personUid, RelationGraphSnapshot g) {
   return 'your $label';
 }
 
-class _GraphView {
-  final RelationGraphSnapshot g;
-  _GraphView(this.g);
-
-  Iterable<String> spousesOf(String uid) => _peers(uid, RelationType.spouse, symmetric: true);
-  Iterable<String> siblingsOf(String uid) => _peers(uid, RelationType.sibling, symmetric: true);
-
-  Iterable<String> parentsOf(String uid) sync* {
-    for (final edge in g.relationships) {
-      if (edge.relationType != RelationType.parent) continue;
-      if (edge.toPerson.target?.uid != uid) continue;
-      final fromUid = edge.fromPerson.target?.uid;
-      if (fromUid != null) yield fromUid;
-    }
-  }
-
-  /// Child direction is derived from `parent(person, X)` rows; never stored.
-  Iterable<String> childrenOf(String uid) sync* {
-    for (final edge in g.relationships) {
-      if (edge.relationType != RelationType.parent) continue;
-      if (edge.fromPerson.target?.uid != uid) continue;
-      final toUid = edge.toPerson.target?.uid;
-      if (toUid != null) yield toUid;
-    }
-  }
-
-  Iterable<String> _peers(String uid, String type, {required bool symmetric}) sync* {
-    for (final edge in g.relationships) {
-      if (edge.relationType != type) continue;
-      final fromUid = edge.fromPerson.target?.uid;
-      final toUid = edge.toPerson.target?.uid;
-      if (fromUid == uid && toUid != null) yield toUid;
-      if (symmetric && toUid == uid && fromUid != null) yield fromUid;
-    }
-  }
-}

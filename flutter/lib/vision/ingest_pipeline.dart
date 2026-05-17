@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../data/zekra_store.dart';
 import '../models/entities.dart';
 import '../models/relation_types.dart';
+import '../objectbox.g.dart';
 import 'clustering.dart';
 import 'exif.dart';
 import 'face_embedder.dart';
@@ -117,8 +118,11 @@ Future<IngestResult> runIngestPipeline(
       insertedPhotoUids: insertedPhotoUids,
     );
   } catch (_) {
+    // deletePhoto runs its own write txn per photo — acceptable on the
+    // rollback path (errors are rare and we'd rather keep the disk-file
+    // delete + ObjectBox delete atomically grouped per photo).
     for (final uid in insertedPhotoUids) {
-      store.deletePhoto(uid);
+      await store.deletePhoto(uid);
     }
     rethrow;
   }
@@ -234,9 +238,6 @@ Future<IngestResult> _runIngestPipelineInner(
         'likely wedged — restart the app or reload the model.',
       );
     }
-
-    // Yield to allow GC between photos (large images use significant memory)
-    await Future<void>.delayed(const Duration(milliseconds: 100));
   }
 
   debugPrint('Ingest: ${allDetections.length} faces detected');
@@ -256,23 +257,27 @@ Future<IngestResult> _runIngestPipelineInner(
   final clusterCandidates = <String, List<FaceCandidate>>{};
   final autoAssigned = <String>{};   // face IDs auto-assigned to a person
 
+  // Resolve all matches outside the txn (HNSW search opens its own queries);
+  // then commit the auto-assigns in one batch.
+  final autoAssignTargets = <(FaceDetectionEntity, PersonEntity)>[];
   for (final det in allDetections) {
     final candidates = searchByVector(store, det.embedding, topK: 3);
-    if (candidates.isNotEmpty) {
-      // Auto-assign if top match is high confidence
-      final best = candidates.first;
-      if (best.score >= autoAssignHigh) {
-        final faceEntity = store.getFaceByUid(det.faceId);
-        if (faceEntity != null) {
-          final person = store.getPersonByUid(best.personId);
-          if (person != null) {
-            faceEntity.person.targetId = person.obxId;
-            store.putFaceDetection(faceEntity);
-            autoAssigned.add(det.faceId);
-          }
-        }
+    if (candidates.isEmpty) continue;
+    final best = candidates.first;
+    if (best.score < autoAssignHigh) continue;
+    final faceEntity = store.getFaceByUid(det.faceId);
+    final person = store.getPersonByUid(best.personId);
+    if (faceEntity == null || person == null) continue;
+    autoAssignTargets.add((faceEntity, person));
+    autoAssigned.add(det.faceId);
+  }
+  if (autoAssignTargets.isNotEmpty) {
+    store.store.runInTransaction(TxMode.write, () {
+      for (final (face, person) in autoAssignTargets) {
+        face.person.targetId = person.obxId;
+        store.putFaceDetection(face);
       }
-    }
+    });
   }
 
   debugPrint('Ingest: ${autoAssigned.length} faces auto-assigned');
@@ -389,46 +394,46 @@ Future<void> applyClusterLabels(
     final label = labels[cluster.clusterId];
     if (label == null || label is SkipLabel) continue;
 
-    String personUid;
+    store.store.runInTransaction(TxMode.write, () {
+      String personUid;
 
-    if (label is ExistingPersonLabel) {
-      personUid = label.personUid;
-    } else if (label is NewPersonLabel) {
-      // Create new person
-      personUid = 'p_${uuid.v4().substring(0, 12)}';
-      final person = PersonEntity(
-        uid: personUid,
-        name: label.name,
-        gender: label.gender,
-      );
-      store.putPerson(person);
+      if (label is ExistingPersonLabel) {
+        personUid = label.personUid;
+      } else if (label is NewPersonLabel) {
+        personUid = 'p_${uuid.v4().substring(0, 12)}';
+        final person = PersonEntity(
+          uid: personUid,
+          name: label.name,
+          gender: label.gender,
+        );
+        store.putPerson(person);
 
-      if (label.relationRole != null) {
-        final self = store.selfPerson();
-        if (self != null) {
-          final (fromUid, toUid, type) = RelationRole.canonicalize(
-            selfUid: self.uid,
-            relativeUid: personUid,
-            role: label.relationRole!,
-          );
-          store.writeRelationship(fromUid, toUid, type);
+        if (label.relationRole != null) {
+          final self = store.selfPerson();
+          if (self != null) {
+            final (fromUid, toUid, type) = RelationRole.canonicalize(
+              selfUid: self.uid,
+              relativeUid: personUid,
+              role: label.relationRole!,
+            );
+            store.writeRelationship(fromUid, toUid, type);
+          }
+        }
+      } else {
+        return;
+      }
+
+      final person = store.getPersonByUid(personUid);
+      if (person == null) return;
+
+      for (final faceId in cluster.faceIds) {
+        final face = store.getFaceByUid(faceId);
+        if (face != null) {
+          face.person.targetId = person.obxId;
+          store.putFaceDetection(face);
         }
       }
-    } else {
-      continue;
-    }
-
-    // Link all faces in this cluster to the person
-    final person = store.getPersonByUid(personUid);
-    if (person == null) continue;
-
-    for (final faceId in cluster.faceIds) {
-      final face = store.getFaceByUid(faceId);
-      if (face != null) {
-        face.person.targetId = person.obxId;
-        store.putFaceDetection(face);
-      }
-    }
+    });
   }
 }
 

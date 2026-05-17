@@ -17,11 +17,11 @@ String tellMeAbout(
   ToolAttachmentSink? attachments,
 }) {
   if (query.isEmpty) {
-    // Recoverable failure — chat_flow.dart picks up `needs_query` from
+    // Recoverable failure, chat_flow.dart picks up `needs_query` from
     // _recoverableFailureSteps and forces a clarifying-question retry.
     return 'STEP=needs_query\n'
         "hint: The patient didn't name anyone or anything to look up. Ask "
-        "warmly — 'Who or what would you like to remember about?' / "
+        "warmly, 'Who or what would you like to remember about?' / "
         "'Tell me a name and I'll see what I have.' Don't pretend you "
         "searched. Don't pick a name yourself.";
   }
@@ -40,7 +40,7 @@ String tellMeAbout(
     return 'STEP=none\n'
         "hint: Nothing in the family graph or memories matches that query. "
         "Use the actual query word in your reply (e.g. 'I don't have "
-        "anything about Patricia' — replace Patricia with whatever the "
+        "anything about Patricia', replace Patricia with whatever the "
         "query was; don't print the literal word 'name'). Be honest, don't "
         "invent a relationship or a story. If it sounds like a real person, "
         "suggest the caregiver could add them so you remember next time.";
@@ -85,7 +85,7 @@ String _renderPeopleStep(
       lines.add('Recent memories:');
       for (final (i, m) in memories.indexed) {
         final dateBit = m.date != null ? ' (${m.date})' : '';
-        lines.add('  ${i + 1}. ${m.title}$dateBit — ${m.description}');
+        lines.add('  ${i + 1}. ${m.title}$dateBit, ${m.description}');
       }
     }
     lines.add(
@@ -104,11 +104,11 @@ String _renderPeopleStep(
   for (final (i, person) in people.take(_maxAmbiguousPeopleSurfaced).indexed) {
     final relation = describeRelationToSelf(person.uid, snapshot);
     final descRaw = person.description ?? '';
-    final desc = descRaw.isNotEmpty ? ' — $descRaw' : '';
+    final desc = descRaw.isNotEmpty ? ', $descRaw' : '';
     lines.add('  ${i + 1}. ${person.name} ($relation)$desc');
   }
   lines.add(
-    "hint: Several people match. Ask the patient which one they meant — "
+    "hint: Several people match. Ask the patient which one they meant, "
     "name them gently with their relationships. Don't pick arbitrarily.",
   );
   return lines.join('\n');
@@ -141,7 +141,7 @@ String _renderMemoriesStep(
       lines.add('With: $names');
     }
     lines.add(
-      "hint: One memory matched. Share it warmly in 1-2 sentences — title "
+      "hint: One memory matched. Share it warmly in 1-2 sentences, title "
       "+ a sentence from the description, plus who was there. Don't recite "
       "the whole description verbatim.",
     );
@@ -167,7 +167,7 @@ String _renderMemoriesStep(
 }
 
 PersonAttachment _buildPersonAttachment(PersonEntity person, String relation) {
-  // Dedupe by photo uid — a person can appear multiple times in a group
+  // Dedupe by photo uid, a person can appear multiple times in a group
   // shot via separate face detections.
   final seen = <String>{};
   final photos = <PhotoEntity>[];

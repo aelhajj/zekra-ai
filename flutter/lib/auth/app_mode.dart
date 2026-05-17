@@ -50,9 +50,9 @@ class AppModeController extends Notifier<AppMode> {
   }) {
     ref.read(patientProfileProvider.notifier).save(profile);
     _settings.setPin(pin);
-    if (biometricEnabled) {
-      _settings.setBiometricEnabled(true);
-    }
+    // Always pass through so a re-onboard can disable biometrics, not just
+    // enable them.
+    _settings.setBiometricEnabled(biometricEnabled);
     state = AppMode.patient;
   }
 }

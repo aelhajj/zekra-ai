@@ -145,6 +145,9 @@ List<int> _dbscan(
 
     labels[i] = clusterId;
     final seeds = neighbors.toList();
+    // Mirror set for O(1) membership — seeds list grows quadratically in the
+    // worst case so a linear `contains` per neighbor is N² overall.
+    final seedSet = <int>{...seeds};
     var j = 0;
     while (j < seeds.length) {
       final q = seeds[j];
@@ -153,7 +156,7 @@ List<int> _dbscan(
         final qNeighbors = regionQuery(q);
         if (qNeighbors.length >= minSamples) {
           for (final r in qNeighbors) {
-            if (!seeds.contains(r)) seeds.add(r);
+            if (seedSet.add(r)) seeds.add(r);
           }
         }
       }
@@ -213,6 +216,9 @@ Cluster _buildCluster({
   required Map<String, String?> photoDates,
   required int representativeCount,
 }) {
+  if (memberIndices.isEmpty) {
+    throw StateError('cannot build cluster from empty memberIndices');
+  }
   const uuid = Uuid();
 
   final dim = normalized[0].length;
@@ -325,6 +331,12 @@ Cluster mergeClusterPair(
       .map((fid) => vec.l2Normalize(faceEmbeddings[fid]!))
       .toList();
 
+  if (embeddings.isEmpty) {
+    throw StateError(
+      'cannot merge clusters ${clusterA.clusterId} + ${clusterB.clusterId}: '
+      'no embeddings supplied for either side',
+    );
+  }
   final dim = embeddings.first.length;
   final mean = List.filled(dim, 0.0);
   for (final emb in embeddings) {

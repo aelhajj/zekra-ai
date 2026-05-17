@@ -51,7 +51,7 @@ class ZekraFaceDetector {
         y1: bbox.top.round(),
         x2: bbox.right.round(),
         y2: bbox.bottom.round(),
-        score: face.trackingId != null ? 1.0 : 0.9,
+        score: 0.9,
         landmarks: landmarks,
       );
     }).toList();

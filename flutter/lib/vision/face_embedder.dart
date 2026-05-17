@@ -130,7 +130,10 @@ class FaceEmbedder {
   Future<List<double>?> embed(String imagePath) async {
     final face = await _detector.detectLargest(imagePath);
     if (face == null) return null;
-    return _embedFace(imagePath, face);
+    final imageFile = File(imagePath);
+    if (!imageFile.existsSync()) return null;
+    final imageBytes = await imageFile.readAsBytes();
+    return _embedFace(imageBytes, face);
   }
 
   Future<List<DetectedFace>> detectAll(
@@ -144,6 +147,12 @@ class FaceEmbedder {
     final dir = Directory(thumbnailDir);
     if (!dir.existsSync()) dir.createSync(recursive: true);
 
+    final imageFile = File(imagePath);
+    if (!imageFile.existsSync()) return [];
+    // Read image bytes ONCE per photo — pass the same buffer to every
+    // per-face embed + thumbnail isolate. Saves N decode passes per face.
+    final imageBytes = await imageFile.readAsBytes();
+
     final detected = <DetectedFace>[];
 
     for (final face in faces) {
@@ -152,9 +161,9 @@ class FaceEmbedder {
       final faceId = 'fd_${_uuid.v4().substring(0, 12)}';
       final thumbnailPath = '$thumbnailDir/$faceId.jpg';
 
-      await _saveThumbnail(imagePath, face, thumbnailPath);
+      await _saveThumbnail(imageBytes, imagePath, face, thumbnailPath);
 
-      final embedding = await _embedFace(imagePath, face);
+      final embedding = await _embedFace(imageBytes, face);
       if (embedding == null) continue;
 
       detected.add(DetectedFace(
@@ -170,14 +179,9 @@ class FaceEmbedder {
     return detected;
   }
 
-  Future<List<double>?> _embedFace(String imagePath, DetectedFaceResult face) async {
+  Future<List<double>?> _embedFace(Uint8List imageBytes, DetectedFaceResult face) async {
     await ensureInitialized();
     if (_session == null) return null;
-
-    final imageFile = File(imagePath);
-    if (!imageFile.existsSync()) return null;
-
-    final imageBytes = await imageFile.readAsBytes();
 
     final rgbPixels = await _cropAndResize(imageBytes, face);
     if (rgbPixels == null) return null;
@@ -249,12 +253,12 @@ class FaceEmbedder {
   }
 
   Future<void> _saveThumbnail(
-    String imagePath,
+    Uint8List imageBytes,
+    String fallbackSourcePath,
     DetectedFaceResult face,
     String outputPath,
   ) async {
     try {
-      final imageBytes = await File(imagePath).readAsBytes();
       final thumbnail = await compute(
         _cropThumbnailIsolate,
         _CropParams(imageBytes, face.boundingBox),
@@ -262,21 +266,25 @@ class FaceEmbedder {
       if (thumbnail != null) {
         await File(outputPath).writeAsBytes(thumbnail);
       } else {
-        await File(imagePath).copy(outputPath);
+        await File(fallbackSourcePath).copy(outputPath);
       }
-    } catch (_) {
+    } catch (e, st) {
+      // Loud-fail: leaving FaceDetectionEntity.thumbnailPath pointing at a
+      // non-existent file would silently render a broken Image.file later.
+      debugPrint('Zekra: thumbnail write failed for $outputPath: $e\n$st');
       try {
-        await File(imagePath).copy(outputPath);
-      } catch (_) {}
+        await File(fallbackSourcePath).copy(outputPath);
+      } catch (e2) {
+        debugPrint('Zekra: thumbnail fallback copy also failed: $e2');
+      }
     }
   }
 
   void dispose() {
     _detector.dispose();
     _session?.release();
-    if (_initialized) {
-      OrtEnv.instance.release();
-    }
+    // OrtEnv is process-wide — releasing it would break any other ONNX
+    // consumer in this isolate. Leave it alive.
   }
 }
 

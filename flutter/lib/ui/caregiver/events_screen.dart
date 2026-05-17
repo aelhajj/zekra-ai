@@ -17,13 +17,25 @@ class EventsScreen extends ConsumerStatefulWidget {
 
 class _EventsScreenState extends ConsumerState<EventsScreen> {
   late final ZekraStore _store;
-  final _calendarService = GoogleCalendarService();
+  GoogleCalendarService? _calendarService;
   bool _isSyncing = false;
 
   @override
   void initState() {
     super.initState();
     _store = ref.read(zekraStoreProvider);
+  }
+
+  GoogleCalendarService get _calendar =>
+      _calendarService ??= GoogleCalendarService();
+
+  @override
+  void dispose() {
+    // TODO(dispose): GoogleCalendarService needs a dispose method to close its
+    // underlying http.Client; for now we just drop the reference so the GC
+    // can reclaim it once outstanding requests finish.
+    _calendarService = null;
+    super.dispose();
   }
 
   Future<void> _addEvent() async {
@@ -42,7 +54,7 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
     if (_isSyncing) return;
     setState(() => _isSyncing = true);
     try {
-      final events = await _calendarService.fetchUpcoming();
+      final events = await _calendar.fetchUpcoming();
       if (events.isEmpty) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -60,9 +72,14 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
         );
       }
     } catch (e) {
+      // Raw `$e` can include OAuth tokens or API URLs. Log it for debugging
+      // but show the caregiver a generic message.
+      debugPrint('Google Calendar sync failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Sync failed: $e')),
+          const SnackBar(
+            content: Text("Couldn't sync with Google Calendar. Try again later."),
+          ),
         );
       }
     } finally {

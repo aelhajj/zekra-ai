@@ -1,6 +1,7 @@
+import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
+import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entities.dart';
@@ -59,19 +60,21 @@ class ZekraStore extends _ZekraStoreBoxes
   /// Wipe every ObjectBox row. The downloaded Gemma `.litertlm` and ArcFace
   /// `.onnx` live outside ObjectBox and are untouched.
   void wipeAll() {
-    personBox.removeAll();
-    photoBox.removeAll();
-    faceBox.removeAll();
-    memoryBox.removeAll();
-    eventBox.removeAll();
-    reminderBox.removeAll();
-    noteBox.removeAll();
-    medScheduleBox.removeAll();
-    medLogBox.removeAll();
-    relationshipBox.removeAll();
-    settingsBox.removeAll();
-    patientProfileBox.removeAll();
-    placeBox.removeAll();
+    store.runInTransaction(TxMode.write, () {
+      personBox.removeAll();
+      photoBox.removeAll();
+      faceBox.removeAll();
+      memoryBox.removeAll();
+      eventBox.removeAll();
+      reminderBox.removeAll();
+      noteBox.removeAll();
+      medScheduleBox.removeAll();
+      medLogBox.removeAll();
+      relationshipBox.removeAll();
+      settingsBox.removeAll();
+      patientProfileBox.removeAll();
+      placeBox.removeAll();
+    });
   }
 
   void close() => store.close();

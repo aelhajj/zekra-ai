@@ -16,7 +16,8 @@ String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
   for (final sched in schedules) {
     final logs = store.logsForSchedule(sched.uid, todayOnly: true);
     final pastDue = pastDueTimes(sched.times, now);
-    final outstanding = pastDue.length - logs.length;
+    final missingTimes = unclaimedPastDueTimes(pastDue, logs, now);
+    final outstanding = missingTimes.length;
 
     final String status;
     if (logs.length >= sched.times.length) {
@@ -24,20 +25,20 @@ String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
       alerts.clear(sched.uid);
       status = 'TAKEN';
     } else if (outstanding > 0) {
-      final missingFrom = pastDue[pastDue.length - outstanding];
+      final missingFrom = missingTimes.first;
       final mins = alerts.minutesSinceMention(sched.uid, now);
       if (mins != null) {
-        status = 'OVERDUE since $missingFrom — ALREADY MENTIONED $mins min ago '
+        status = 'OVERDUE since $missingFrom, ALREADY MENTIONED $mins min ago '
             '(reply briefly only if the patient asks; do not re-nudge)';
       } else {
         alerts.mark(sched.uid, now);
-        status = 'OVERDUE since $missingFrom — NOT YET TAKEN';
+        status = 'OVERDUE since $missingFrom, NOT YET TAKEN';
       }
     } else {
       status = 'PENDING (not yet due)';
     }
     lines.add(
-        '- ${sched.medication} ${sched.dosage} at ${sched.times.join(', ')} — $status');
+        '- ${sched.medication} ${sched.dosage} at ${sched.times.join(', ')}, $status');
   }
 
   return "STEP=meds\n"
@@ -78,7 +79,7 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     parts.add('On your calendar today:\n${lines.join('\n')}');
   }
 
-  // Filter to today only — `pendingOnly: true` returns the full 14-day
+  // Filter to today only, `pendingOnly: true` returns the full 14-day
   // materialized window for med reminders, which would repeat each dose 15x.
   final dayStart = DateTime(now.year, now.month, now.day);
   final dayEnd = dayStart.add(const Duration(days: 1));
@@ -101,7 +102,8 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   for (final sched in schedules) {
     final pastDue = pastDueTimes(sched.times, now);
     final logs = store.logsForSchedule(sched.uid, todayOnly: true);
-    final outstanding = pastDue.length - logs.length;
+    final missingTimes = unclaimedPastDueTimes(pastDue, logs, now);
+    final outstanding = missingTimes.length;
 
     final upcomingTimes = sched.times.where((t) => !pastDue.contains(t)).toList();
     if (upcomingTimes.isNotEmpty) {
@@ -115,17 +117,17 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
       if (logs.length >= sched.times.length) alerts.clear(sched.uid);
       continue;
     }
-    final missingFrom = pastDue[pastDue.length - outstanding];
+    final missingFrom = missingTimes.first;
     final mins = alerts.minutesSinceMention(sched.uid, now);
     if (mins != null) {
       mentionedOverdue.add(
         '  - ${sched.medication} ${sched.dosage} '
-        'at $missingFrom — ALREADY MENTIONED $mins min ago',
+        'at $missingFrom, ALREADY MENTIONED $mins min ago',
       );
     } else {
       freshOverdue.add(
         '  - ${sched.medication} ${sched.dosage} '
-        'at $missingFrom — NOT YET TAKEN (still pending)',
+        'at $missingFrom, NOT YET TAKEN (still pending)',
       );
       alerts.mark(sched.uid, now);
     }
@@ -133,7 +135,7 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   if (freshOverdue.isNotEmpty) {
     parts.add(
       "Doses you have NOT taken yet today (the patient still needs to "
-      "take these — confirm with them, do not say they're done):\n"
+      "take these, confirm with them, do not say they're done):\n"
       "${freshOverdue.join('\n')}",
     );
   }
@@ -145,7 +147,7 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   }
   if (upcomingToday.isNotEmpty) {
     parts.add(
-      "Doses still upcoming today (not yet due — do NOT claim they were "
+      "Doses still upcoming today (not yet due, do NOT claim they were "
       "taken; mention only if asked about today's plan):\n"
       "${upcomingToday.join('\n')}",
     );
@@ -153,14 +155,14 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
 
   if (parts.isEmpty) {
     return "STEP=nothing_today\n"
-        "hint: A quiet day — no events, reminders, or due meds. Say so "
+        "hint: A quiet day, no events, reminders, or due meds. Say so "
         "warmly: 'It's a quiet day, nothing scheduled.' / 'Your day is "
         "clear.' Don't fabricate items.";
   }
   return "STEP=today\n${parts.join('\n\n')}\n\n"
       "hint: Summarise the day in plain natural language. Mention scheduled "
       "events first if any, then due reminders, then medications. Use "
-      "natural time format (10 AM, not 10:00). Keep it short — 2-3 "
+      "natural time format (10 AM, not 10:00). Keep it short, 2-3 "
       "sentences. If there are overdue medications, mention them gently "
       "but don't sound alarmed.";
 }
@@ -187,14 +189,14 @@ Future<String> logDoseTaken(
       'tablets', 'meds', 'medication', 'medicine', 'mg', 'morning',
       'evening', 'night', 'noon', 'this', 'that', 'just', 'i', 'took',
     };
-    Set<String> _tokens(String s) => s
+    Set<String> tokens(String s) => s
         .toLowerCase()
         .split(RegExp(r"[^a-z0-9]+"))
         .where((w) => w.isNotEmpty && !filler.contains(w))
         .toSet();
-    final needleTokens = _tokens(medicationFilter);
+    final needleTokens = tokens(medicationFilter);
     targets = allActive.where((s) {
-      final medTokens = _tokens(s.medication);
+      final medTokens = tokens(s.medication);
       if (needleTokens.isEmpty) return false;
       // Match if any non-filler token from the needle appears in the
       // medication name (catches "the tamsulosin one" → matches "tamsulosin").
@@ -208,7 +210,7 @@ Future<String> logDoseTaken(
       return 'STEP=unknown_med\nmedication: $medicationFilter\n'
           'active:$activeLine\n'
           "hint: The medication name the patient mentioned doesn't match "
-          "any active prescription. Do NOT log it — there's no schedule to "
+          "any active prescription. Do NOT log it, there's no schedule to "
           "log against. Gently ask if they meant one of the active "
           "medications above, OR if it sounds non-medication ('I took a "
           "walk', 'I had my coffee'), acknowledge warmly without trying to "
@@ -220,7 +222,7 @@ Future<String> logDoseTaken(
   for (final schedule in targets) {
     final unverified = store.claimableDosesToday(schedule)..sort();
     if (unverified.isEmpty) continue;
-    // Pick the most-recent past dose if any, else the next upcoming —
+    // Pick the most-recent past dose if any, else the next upcoming, 
     // covers the early case ("just took my 9am at 8:45") too.
     final pastDue = unverified.where((d) => !d.isAfter(now)).toList();
     final scheduledFor = pastDue.isNotEmpty ? pastDue.last : unverified.first;
@@ -240,12 +242,14 @@ Future<String> logDoseTaken(
   if (logged.isEmpty) {
     return 'STEP=nothing_due\n'
         "hint: The medication exists but no dose was due in the claim "
-        "window. If the patient JUST said they took it (and tool already "
-        "showed it as taken earlier), gently double-check: 'Just to make "
-        "sure — you took it a second time, or you remembered taking it "
-        "earlier?' Don't silently confirm a second dose. If it's upcoming, "
-        "say the actual next dose time using the medication name from the "
-        "claim. Don't print the literal words 'med', 'noted', or 'logged'.";
+        "window. NEVER silently confirm a second dose. NEVER quiz the "
+        "patient ('did you just take another?', 'are you sure?'); quizzing "
+        "is a doctrine violation. Instead: state the conflict factually "
+        "and offer to loop in the caregiver. Example: 'Your donepezil is "
+        "already logged for today. Want me to check in with [caregiver "
+        "name] to be sure?' If it's upcoming, say the actual next dose "
+        "time using the medication name from the claim. Don't print the "
+        "literal words 'med', 'noted', or 'logged'.";
   }
   return 'STEP=logged\n'
       'medications: ${logged.join('; ')}\n'
@@ -253,6 +257,36 @@ Future<String> logDoseTaken(
       "name (e.g. 'Got it, glad you took your donepezil' / 'OK, your "
       "donepezil is in.'). Don't print the literal word 'med' / 'logged' / "
       "'noted'.";
+}
+
+/// Returns past-due scheduled times (HH:mm) that have NO matching MedLog in
+/// the [-30min, +4h] claim window, mirrors `_pendingDosesToday`'s alignment
+/// so a noon-then-8am log order doesn't hide the 8am gap.
+List<String> unclaimedPastDueTimes(
+  List<String> pastDue,
+  List<MedLogEntity> logs,
+  DateTime now,
+) {
+  final today = DateTime(now.year, now.month, now.day);
+  final logTimes = logs
+      .map((l) => DateTime.tryParse(l.takenAt))
+      .whereType<DateTime>()
+      .toList();
+  final unclaimed = <String>[];
+  for (final timeStr in pastDue) {
+    final parts = timeStr.split(':');
+    if (parts.length < 2) continue;
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    if (hour == null || minute == null) continue;
+    final dose = today.add(Duration(hours: hour, minutes: minute));
+    final earliest = dose.subtract(const Duration(minutes: 30));
+    final latest = dose.add(const Duration(hours: 4));
+    final claimed = logTimes.any(
+        (t) => !t.isBefore(earliest) && !t.isAfter(latest));
+    if (!claimed) unclaimed.add(timeStr);
+  }
+  return unclaimed;
 }
 
 List<String> pastDueTimes(List<String> times, DateTime now) {
@@ -277,7 +311,7 @@ String formatReminder(ReminderEntity r) {
               .substring(11, 16) ??
           'anytime')
       : 'anytime';
-  final body = r.content.isNotEmpty ? ' — ${r.content}' : '';
+  final body = r.content.isNotEmpty ? ', ${r.content}' : '';
   var suffix = '';
   if (r.medSchedule.targetId != 0) suffix = ' (medication)';
   if (r.event.targetId != 0) suffix = ' (event)';

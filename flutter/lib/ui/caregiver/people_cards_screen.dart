@@ -373,17 +373,15 @@ class _PersonRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      if (subtitle != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          subtitle,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
                         ),
-                      ],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ],
                   ),
                 ),
@@ -397,13 +395,12 @@ class _PersonRow extends StatelessWidget {
     );
   }
 
-  String? _composeSubtitle(String? relation, int photoCount) {
+  String _composeSubtitle(String? relation, int photoCount) {
     final bits = <String>[];
     if (relation != null) bits.add(relation);
     bits.add(photoCount == 0
         ? 'No photos yet'
         : '$photoCount ${photoCount == 1 ? 'photo' : 'photos'}');
-    if (bits.isEmpty) return null;
     return bits.join(' · ');
   }
 }

@@ -36,32 +36,31 @@ class _IdentifyTabState extends State<IdentifyTab> {
 
     try {
       await _identifyFace(picked.path);
-    } catch (e) {
+    } catch (e, st) {
+      debugPrint('Zekra: identify failed: $e\n$st');
+      if (!mounted) return;
       setState(() => _errorMessage = "Zekra couldn't see this photo clearly. "
           'Try another one with the face well-lit.');
     } finally {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _identifyFace(String imagePath) async {
     final store = zekraStore;
 
-    // Step 1: Get face embedding from the image via ONNX ArcFace
     final embedding = await faceEmbedder.embed(imagePath);
+    if (!mounted) return;
 
     if (embedding == null) {
-      // Embedder returns null when ML Kit found no face OR the ONNX runtime
-      // couldn't run. Either way, surfacing a "match" here would be a
-      // confidently-wrong answer — the worst failure mode for a dementia
-      // patient. Ask for another photo instead.
+      // Null = ML Kit found no face or ONNX failed. Don't guess; ask again.
       setState(() => _errorMessage = "Zekra couldn't see a face in this photo. "
           'Try again with the face well-lit and centred.');
       return;
     }
 
-    // Step 2: Search HNSW index for matching faces
     final candidates = searchByVector(store, embedding, topK: 3);
+    if (!mounted) return;
 
     if (candidates.isEmpty) {
       setState(() => _errorMessage = "Zekra doesn't know this person yet. "
@@ -69,8 +68,8 @@ class _IdentifyTabState extends State<IdentifyTab> {
       return;
     }
 
-    // Step 3: Get full context (profile + memories) for each candidate
     final results = getCandidateContext(store, candidates);
+    if (!mounted) return;
 
     setState(() {
       _results = results;
@@ -182,7 +181,7 @@ class _IdentifyTabState extends State<IdentifyTab> {
 
             // Results
             if (_results != null && _results!.isNotEmpty) ...[
-              for (final result in _results!) _PersonResultCard(context: result),
+              for (final result in _results!) _PersonResultCard(result: result),
             ],
 
             // Empty state (no image selected yet)
@@ -219,14 +218,14 @@ String _narrativeRelation(String label) {
 }
 
 class _PersonResultCard extends StatelessWidget {
-  final CandidateContext context;
-  const _PersonResultCard({required this.context});
+  final CandidateContext result;
+  const _PersonResultCard({required this.result});
 
   @override
-  Widget build(BuildContext buildContext) {
-    final theme = Theme.of(buildContext);
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final candidate = context.candidate;
+    final candidate = result.candidate;
 
     return Card(
       child: Padding(
@@ -234,7 +233,6 @@ class _PersonResultCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Person header
             Row(
               children: [
                 CircleAvatar(
@@ -255,7 +253,7 @@ class _PersonResultCard extends StatelessWidget {
                         child: Text(candidate.personName, style: theme.textTheme.headlineMedium),
                       ),
                       Text(
-                        _narrativeRelation(context.relationship),
+                        _narrativeRelation(result.relationship),
                         style: theme.textTheme.bodyLarge?.copyWith(color: colors.primary),
                       ),
                     ],
@@ -264,17 +262,16 @@ class _PersonResultCard extends StatelessWidget {
               ],
             ),
 
-            if (context.description.isNotEmpty) ...[
+            if (result.description.isNotEmpty) ...[
               gapMedium,
-              Text(context.description, style: theme.textTheme.bodyLarge),
+              Text(result.description, style: theme.textTheme.bodyLarge),
             ],
 
-            // Memories section
-            if (context.memories.isNotEmpty) ...[
+            if (result.memories.isNotEmpty) ...[
               gapLarge,
               Text(patientMemoriesWithLabel, style: theme.textTheme.titleMedium),
               gapSmall,
-              for (final memory in context.memories) ...[
+              for (final memory in result.memories) ...[
                 _MemoryTile(memory: memory),
               ],
             ],

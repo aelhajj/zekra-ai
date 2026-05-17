@@ -13,6 +13,7 @@ import '../../models/relation_types.dart';
 import '../../vision/relations.dart';
 import '../shared/gradient_avatar.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
+import 'person_profile_screen/person_profile_helpers.dart';
 
 /// Caregiver-shell People tab. Loads `PersonEntity` + `RelationshipEntity`
 /// from `ZekraStore` into a `RelationGraphSnapshot`, collapses spouse pairs
@@ -653,7 +654,7 @@ class PersonSheet extends ConsumerWidget {
           orElse: () => ref.read(zekraStoreProvider).relationGraphSnapshot(),
         );
     final relation = describeRelationToSelf(person.uid, snapshot);
-    final atomicEdges = _atomicEdgeLabels(person, snapshot);
+    final atomicEdges = atomicEdgeLabels(person, snapshot);
 
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -794,35 +795,6 @@ class PersonSheet extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  List<String> _atomicEdgeLabels(PersonEntity person, RelationGraphSnapshot g) {
-    final labels = <String>[];
-    for (final edge in g.relationships) {
-      final fromUid = edge.fromPerson.target?.uid;
-      final toUid = edge.toPerson.target?.uid;
-      if (fromUid == null || toUid == null) continue;
-      if (fromUid != person.uid && toUid != person.uid) continue;
-
-      final type = edge.relationType;
-      if (type == RelationType.parent) {
-        if (fromUid == person.uid) {
-          labels.add('parent of ${g.peopleByUid[toUid]?.name ?? toUid}');
-        } else {
-          labels.add('child of ${g.peopleByUid[fromUid]?.name ?? fromUid}');
-        }
-      } else if (RelationType.symmetric.contains(type)) {
-        // Two stored rows for symmetric edges; only emit the outgoing one
-        // so the list doesn't show "spouse of X" twice.
-        if (fromUid != person.uid) continue;
-        labels.add('$type of ${g.peopleByUid[toUid]?.name ?? toUid}');
-      } else {
-        // Non-kin: outgoing direction (from SELF to person) — show the tag.
-        final otherUid = fromUid == person.uid ? toUid : fromUid;
-        labels.add('$type — ${g.peopleByUid[otherUid]?.name ?? otherUid}');
-      }
-    }
-    return labels;
   }
 
   Future<void> _confirmDelete(BuildContext context, WidgetRef ref) async {
@@ -1119,7 +1091,7 @@ class _EditSelfRelationshipDialogState
 
 class AddRelativeSheet extends ConsumerStatefulWidget {
   final PersonEntity anchor;
-  const AddRelativeSheet({required this.anchor});
+  const AddRelativeSheet({super.key, required this.anchor});
 
   @override
   ConsumerState<AddRelativeSheet> createState() => AddRelativeSheetState();
@@ -1215,7 +1187,8 @@ class AddRelativeSheetState extends ConsumerState<AddRelativeSheet> {
 
     final (fromUid, toUid, type) = _canonicalize(widget.anchor, relative, _role!);
     store.writeRelationship(fromUid, toUid, type);
-    if (mounted) Navigator.pop(context);
+    if (!context.mounted) return;
+    Navigator.pop(context);
   }
 
   /// Translate a UI role chosen relative to [anchor] into the canonical

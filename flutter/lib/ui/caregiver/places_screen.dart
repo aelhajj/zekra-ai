@@ -28,6 +28,7 @@ class PlacesScreen extends ConsumerStatefulWidget {
 class _PlacesScreenState extends ConsumerState<PlacesScreen> {
   late final ZekraStore _store;
   late final LocationService _locationService;
+  late final TextEditingController _labelController;
   final _uuid = const Uuid();
   bool _capturing = false;
 
@@ -36,6 +37,15 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
     super.initState();
     _store = ref.read(zekraStoreProvider);
     _locationService = LocationService(_store);
+    _labelController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _labelController.dispose();
+    // TODO(dispose): LocationService leaks — needs a dispose method to
+    // release any platform handles (GPS subscriptions, Wi-Fi scanners).
+    super.dispose();
   }
 
   Future<void> _addCurrentLocation() async {
@@ -74,13 +84,13 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
   }
 
   Future<String?> _promptForLabel() async {
-    final controller = TextEditingController();
+    _labelController.clear();
     return showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Name this place'),
         content: TextField(
-          controller: controller,
+          controller: _labelController,
           autofocus: true,
           textCapitalization: TextCapitalization.words,
           decoration: const InputDecoration(
@@ -94,7 +104,7 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            onPressed: () => Navigator.of(ctx).pop(_labelController.text.trim()),
             child: const Text('Save'),
           ),
         ],

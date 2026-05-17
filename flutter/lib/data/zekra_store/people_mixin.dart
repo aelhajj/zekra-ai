@@ -66,12 +66,18 @@ mixin PeopleMixin on _ZekraStoreBoxes {
   /// a role on the People sheet should replace, not stack.
   int clearRelationshipsBetween(String uidA, String uidB) {
     return store.runInTransaction(TxMode.write, () {
-      final hits = relationshipBox.getAll().where((edge) {
-        final fromUid = edge.fromPerson.target?.uid;
-        final toUid = edge.toPerson.target?.uid;
-        return (fromUid == uidA && toUid == uidB) ||
-            (fromUid == uidB && toUid == uidA);
-      }).toList();
+      final personA = getPersonByUid(uidA);
+      final personB = getPersonByUid(uidB);
+      if (personA == null || personB == null) return 0;
+      final aId = personA.obxId;
+      final bId = personB.obxId;
+      final hits = relationshipBox
+          .query((RelationshipEntity_.fromPerson.equals(aId) &
+                  RelationshipEntity_.toPerson.equals(bId)) |
+              (RelationshipEntity_.fromPerson.equals(bId) &
+                  RelationshipEntity_.toPerson.equals(aId)))
+          .build()
+          .find();
       for (final edge in hits) {
         relationshipBox.remove(edge.obxId);
       }
@@ -83,12 +89,15 @@ mixin PeopleMixin on _ZekraStoreBoxes {
   /// shouldn't silently leave the prior one wired up.
   int removeAllRelationshipsOfTypeFor(String uid, String type) {
     return store.runInTransaction(TxMode.write, () {
-      final hits = relationshipBox.getAll().where((edge) {
-        if (edge.relationType != type) return false;
-        final fromUid = edge.fromPerson.target?.uid;
-        final toUid = edge.toPerson.target?.uid;
-        return fromUid == uid || toUid == uid;
-      }).toList();
+      final person = getPersonByUid(uid);
+      if (person == null) return 0;
+      final pid = person.obxId;
+      final hits = relationshipBox
+          .query((RelationshipEntity_.fromPerson.equals(pid) |
+                  RelationshipEntity_.toPerson.equals(pid)) &
+              RelationshipEntity_.relationType.equals(type))
+          .build()
+          .find();
       for (final edge in hits) {
         relationshipBox.remove(edge.obxId);
       }
@@ -100,13 +109,19 @@ mixin PeopleMixin on _ZekraStoreBoxes {
   /// leaving a coexisting "Caregiver" edge intact.
   int removeRelationshipOfType(String uidA, String uidB, String type) {
     return store.runInTransaction(TxMode.write, () {
-      final hits = relationshipBox.getAll().where((edge) {
-        if (edge.relationType != type) return false;
-        final fromUid = edge.fromPerson.target?.uid;
-        final toUid = edge.toPerson.target?.uid;
-        return (fromUid == uidA && toUid == uidB) ||
-            (fromUid == uidB && toUid == uidA);
-      }).toList();
+      final personA = getPersonByUid(uidA);
+      final personB = getPersonByUid(uidB);
+      if (personA == null || personB == null) return 0;
+      final aId = personA.obxId;
+      final bId = personB.obxId;
+      final hits = relationshipBox
+          .query(((RelationshipEntity_.fromPerson.equals(aId) &
+                      RelationshipEntity_.toPerson.equals(bId)) |
+                  (RelationshipEntity_.fromPerson.equals(bId) &
+                      RelationshipEntity_.toPerson.equals(aId))) &
+              RelationshipEntity_.relationType.equals(type))
+          .build()
+          .find();
       for (final edge in hits) {
         relationshipBox.remove(edge.obxId);
       }

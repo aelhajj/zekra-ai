@@ -1,12 +1,6 @@
-/// Semantic kind of a Note, which also determines decay behaviour.
-///
-/// The model picks one of these when calling `make_note`. Decay rates are
-/// derived from the kind (see `memory/decay.dart` for the mapping).
-///
-/// Backwards compatibility: `fromValue` accepts both the new semantic
-/// strings (`object`, `routine`, `preference`, `fact`, `event`) and the
-/// legacy decay-rate strings (`volatile`, `slow_decay`, `permanent`,
-/// `event`) that earlier ObjectBox rows may carry.
+/// Semantic kind of a Note. `fromValue` also accepts legacy decay-rate
+/// strings (volatile / slow_decay / permanent) that older rows may carry.
+/// Decay mapping lives in `memory/decay.dart`.
 enum NoteKind {
   object,      // placement of a thing — "keys on counter" — decays in ~24h
   routine,     // recurring patterns ("walk Sundays", "tea 4pm") — decays in ~7d
@@ -37,10 +31,6 @@ enum NoteKind {
     _ => object,
   };
 }
-
-/// Legacy alias kept for any external code that referenced the old name.
-/// New code should use [NoteKind] directly.
-typedef DecayCategory = NoteKind;
 
 /// How confidently the agent should present a note.
 enum FreshnessTier {

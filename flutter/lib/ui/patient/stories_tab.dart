@@ -13,16 +13,8 @@ import '../shared/patient_copy.dart';
 import '../shared/theme.dart';
 import 'memory_detail_screen.dart';
 
-/// Patient-side reminiscence surface. Cochrane-evidenced reminiscence therapy
-/// rendered as a passive home screen: today-in-history hero, then a backlog
-/// of older entries grouped by recency.
-///
-/// Wording rules (memory `feedback_patient_ui_no_memory_wording`,
-/// docs/research-literature-review.md § "Harms of Testing Recognition"):
-/// every line is DECLARATIVE ("You and Robert were at the lake…"), never
-/// interrogative ("Do you remember…?"). No "memory" / "remember" / "recall"
-/// vocabulary anywhere on this screen — section headers route through
-/// [patientMemoryPlural] which currently expands to "Times together".
+/// Patient reminiscence home: today-in-history hero plus older entries
+/// grouped by recency. Copy is always declarative.
 class StoriesTab extends ConsumerWidget {
   const StoriesTab({super.key});
 
@@ -36,42 +28,44 @@ class StoriesTab extends ConsumerWidget {
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (e, _) => Center(child: Text('Could not load stories: $e')),
       data: (all) {
-        final dated = all
-            .where((m) => (m.date ?? '').length >= 10)
-            .toList()
-          ..sort((a, b) => b.date!.compareTo(a.date!));
+        // Pre-parse once — skip rows with unparseable date strings so a
+        // bogus value can't crash the bucketing loop below.
+        final dated = <(MemoryEntity, DateTime)>[];
+        for (final m in all) {
+          final iso = m.date;
+          if (iso == null || iso.length < 10) continue;
+          final d = DateTime.tryParse(iso);
+          if (d == null) continue;
+          dated.add((m, d));
+        }
+        dated.sort((a, b) => b.$2.compareTo(a.$2));
 
         if (dated.isEmpty) {
-          return _EmptyState();
+          return const _EmptyState();
         }
 
         final now = DateTime.now();
         final today = DateTime(now.year, now.month, now.day);
         final onThisDay = <MemoryEntity>[];
-        final older = <MemoryEntity>[];
-        for (final m in dated) {
-          final d = DateTime.tryParse(m.date!);
-          if (d == null) continue;
-          // Same MM-DD, prior year → on-this-day hit.
+        final older = <(MemoryEntity, DateTime)>[];
+        for (final (m, d) in dated) {
           if (d.month == today.month &&
               d.day == today.day &&
               d.year < today.year) {
             onThisDay.add(m);
           } else if (d.isBefore(today)) {
-            older.add(m);
+            older.add((m, d));
           }
         }
 
-        // Bucket the rest by recency. Buckets are inclusive lower / exclusive
-        // upper from today: 7d | 30d | 365d | older.
+        // Buckets: inclusive lower / exclusive upper from today.
         final buckets = <String, List<MemoryEntity>>{
           'Earlier this week': [],
           'This month': [],
           'This year': [],
           'Years ago': [],
         };
-        for (final m in older) {
-          final d = DateTime.parse(m.date!);
+        for (final (m, d) in older) {
           final days = today.difference(d).inDays;
           if (days <= 7) {
             buckets['Earlier this week']!.add(m);
@@ -104,7 +98,7 @@ class StoriesTab extends ConsumerWidget {
               // No on-this-day hit — show a gentler hero pulling from the
               // most-recent older entry so the tab never feels empty.
               if (older.isNotEmpty) ...[
-                _RecentHero(memory: older.first, today: today)
+                _RecentHero(memory: older.first.$1, today: today)
                     .animate()
                     .fadeIn(duration: 420.ms)
                     .slideY(begin: 0.06, end: 0, curve: Curves.easeOutCubic),
@@ -115,7 +109,11 @@ class StoriesTab extends ConsumerWidget {
                 _SectionHeader(label: entry.key),
                 gapSmall,
                 for (final m in entry.value)
-                  _StoryRow(memory: m, today: today),
+                  _StoryRow(
+                    key: ValueKey(m.uid),
+                    memory: m,
+                    today: today,
+                  ),
                 gapMedium,
               ],
             const SizedBox(height: 16),
@@ -136,6 +134,8 @@ class StoriesTab extends ConsumerWidget {
 }
 
 class _EmptyState extends StatelessWidget {
+  const _EmptyState();
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -218,8 +218,7 @@ class _OnThisDayHeroState extends State<_OnThisDayHero> {
     final m = widget.memory;
     final d = DateTime.parse(m.date!);
     final years = widget.today.year - d.year;
-    final leadIn =
-        years == 1 ? 'Today, one year ago.' : 'Today, $years years ago.';
+    final leadIn = 'Today, ${_yearsAgoPhrase(years)}.';
     final parts = <String>[leadIn, '${m.title}.'];
     if (m.description.isNotEmpty) parts.add(m.description);
     final people = _peopleLine(m);
@@ -236,9 +235,7 @@ class _OnThisDayHeroState extends State<_OnThisDayHero> {
     final memory = widget.memory;
     final d = DateTime.parse(memory.date!);
     final years = widget.today.year - d.year;
-    final leadIn = years == 1
-        ? 'Today, one year ago'
-        : 'Today, $years years ago';
+    final leadIn = 'Today, ${_yearsAgoPhrase(years)}';
     final photoPath = memory.photo.target?.filePath;
     final isDark = theme.brightness == Brightness.dark;
     final cardFill =
@@ -425,7 +422,7 @@ class _RecentHero extends StatelessWidget {
 class _StoryRow extends StatelessWidget {
   final MemoryEntity memory;
   final DateTime today;
-  const _StoryRow({required this.memory, required this.today});
+  const _StoryRow({super.key, required this.memory, required this.today});
 
   @override
   Widget build(BuildContext context) {
@@ -491,6 +488,9 @@ class _StoryRow extends StatelessWidget {
     );
   }
 }
+
+String _yearsAgoPhrase(int years) =>
+    years == 1 ? 'one year ago' : '$years years ago';
 
 String _peopleLine(MemoryEntity m) {
   final names =

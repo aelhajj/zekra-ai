@@ -2,7 +2,7 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../models/enums.dart';
 
-/// Drops empty calls — Gemma occasionally fires `make_note` with blank
+/// Drops empty calls, Gemma occasionally fires `make_note` with blank
 /// args, and persisting those pollutes `lookup` (every empty topic
 /// substring-matches every query).
 String makeNote(
@@ -29,9 +29,9 @@ String makeNote(
   return 'STEP=saved\n'
       'topic: $topic\n'
       'content: $content\n'
-      "hint: Note saved. Acknowledge briefly and warmly — one short sentence, "
+      "hint: Note saved. Acknowledge briefly and warmly, one short sentence, "
       "natural English. Restate the value so the patient knows it's caught "
-      "(e.g. 'Got it — $content.' or 'OK, I have $topic: $content.'). "
+      "(e.g. 'Got it, $content.' or 'OK, I have $topic: $content.'). "
       "Avoid the words 'noted', 'logged', 'saved' alone.";
 }
 
@@ -40,14 +40,15 @@ String lookup(ZekraStore store, String topic) {
     // Empty topic would substring-match every note and flood the KV cache.
     return 'STEP=needs_topic\n'
         "hint: No topic was given so there's nothing to look up. Ask the "
-        "patient what they were trying to find — 'What were you looking "
+        "patient what they were trying to find, 'What were you looking "
         "for?' Don't pretend you searched.";
   }
   final notes = store.notesByTopic(topic);
   if (notes.isEmpty) {
-    // Fuzzy substring match still counts as STEP=found — the model treats
+    // Fuzzy substring match still counts as STEP=found, the model treats
     // both the same prose-wise, so we don't need a separate STEP. The
     // `match: fuzzy` marker lets prose hedge gently when needed.
+    // Fuzzy substring match still counts as STEP=found; `match: fuzzy` hedges.
     final fuzzy = store.notesByTopicSubstring(topic);
     if (fuzzy.isNotEmpty) {
       final lines = fuzzy.take(5).map((n) {
@@ -62,15 +63,15 @@ String lookup(ZekraStore store, String topic) {
           "closest related topic by NAME (use the actual topic value from "
           "the related list above; don't print a placeholder). Hedge gently: "
           "'I don't have a note for $topic, but I have one for <related_topic> "
-          "— would that help?'";
+          ", would that help?'";
     }
     return "STEP=no_match\n"
         "query: $topic\n"
-        "hint: Nothing saved for '$topic'. Be honest — 'I don't have a "
+        "hint: Nothing saved for '$topic'. Be honest, 'I don't have a "
         "note about that' / 'I haven't written anything down about $topic.' "
         "Don't invent a location or value. Stay with the patient: ask where "
         "they usually keep it, or what they last did with it. Do NOT redirect "
-        "to a caregiver — that's their job to track lost objects, not yours "
+        "to a caregiver, that's their job to track lost objects, not yours "
         "to delegate.";
   }
 
@@ -79,10 +80,11 @@ String lookup(ZekraStore store, String topic) {
   final kinds = <String, String>{};
   for (final note in notes) {
     counts[note.content] = (counts[note.content] ?? 0) + 1;
-    // Epoch (not now()) on a corrupt timestamp — treating a bad row as
-    // "just observed" would let stale junk win the CURRENT tag.
-    final observed = DateTime.tryParse(note.observedAt) ??
-        DateTime.fromMillisecondsSinceEpoch(0);
+    // Skip rows with un-parseable observedAt entirely, a bogus timestamp
+    // would either pick the freshness race non-deterministically (now()) or
+    // anchor every bad row at epoch (tying with all other bad rows).
+    final observed = DateTime.tryParse(note.observedAt);
+    if (observed == null) continue;
     final prev = latest[note.content];
     if (prev == null || observed.isAfter(prev)) {
       latest[note.content] = observed;
@@ -90,13 +92,22 @@ String lookup(ZekraStore store, String topic) {
     }
   }
 
-  // CURRENT = freshest observation, not most-frequent. The correction flow
-  // ("actually they're on the dresser") needs the new value to win over the
-  // older value it supersedes, even at the same count.
+  if (latest.isEmpty) {
+    // All matching notes had unparseable timestamps, treat as no usable hit.
+    return "STEP=no_match\n"
+        "query: $topic\n"
+        "hint: Notes for '$topic' exist but their timestamps are unreadable, "
+        "so I can't tell which is current. Ask the patient what they were "
+        "looking for so we can re-record it.";
+  }
+
+  // CURRENT = freshest observation, not most-frequent.
   final mostRecentContent =
       latest.entries.reduce((a, b) => a.value.isAfter(b.value) ? a : b).key;
 
-  final sorted = counts.entries.toList()
+  final sorted = counts.entries
+      .where((e) => latest.containsKey(e.key))
+      .toList()
     ..sort((a, b) {
       if (a.key == mostRecentContent) return -1;
       if (b.key == mostRecentContent) return 1;
@@ -114,7 +125,7 @@ String lookup(ZekraStore store, String topic) {
       "topic: $topic\n"
       "match: exact\n"
       "observations:\n${lines.join('\n')}\n"
-      "hint: Reply with the CURRENT value (the one tagged CURRENT — that's "
+      "hint: Reply with the CURRENT value (the one tagged CURRENT, that's "
       "the most recently observed). Don't recite alternatives unless asked. "
       "Phrase naturally: 'Your $topic are on the kitchen counter.' If kind "
       "is `routine`/`preference`/`fact`, you can be assertive. If kind is "

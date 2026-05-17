@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/entities.dart';
@@ -45,21 +46,21 @@ class PatientProfileRepository {
   /// Returns the SELF Person's uid (creating the row on first save).
   String _upsertSelfPerson(PatientProfileEntity profile, String displayName) {
     final desc = profile.description.trim();
+    final dob = profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null;
     final selfPerson = store.selfPerson();
     if (selfPerson != null) {
       selfPerson.name = displayName;
-      selfPerson.dateOfBirth =
-          profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null;
+      selfPerson.dateOfBirth = dob;
       selfPerson.description = desc.isEmpty ? null : desc;
       store.putPerson(selfPerson);
       return selfPerson.uid;
     }
     const uuid = Uuid();
     final created = PersonEntity(
-      uid: 'p_self_${uuid.v4().substring(0, 8)}',
+      uid: 'p_${uuid.v4().substring(0, 12)}',
       name: displayName,
       isSelf: true,
-      dateOfBirth: profile.dateOfBirth.isNotEmpty ? profile.dateOfBirth : null,
+      dateOfBirth: dob,
       description: desc.isEmpty ? null : desc,
     );
     store.putPerson(created);
@@ -85,19 +86,13 @@ class PatientProfileRepository {
     final priorName = prior?.caregiverName.trim() ?? '';
     PersonEntity? caregiver;
     if (priorName.isNotEmpty) {
-      final candidates = store.findPeopleByName(priorName);
-      caregiver = candidates.cast<PersonEntity?>().firstWhere(
-            (p) => p?.name.trim().toLowerCase() == priorName.toLowerCase(),
-            orElse: () => null,
+      caregiver = store.findPeopleByName(priorName).firstWhereOrNull(
+            (p) => p.name.trim().toLowerCase() == priorName.toLowerCase(),
           );
     }
-    caregiver ??= () {
-      final candidates = store.findPeopleByName(newName);
-      return candidates.cast<PersonEntity?>().firstWhere(
-            (p) => p?.name.trim().toLowerCase() == newName.toLowerCase(),
-            orElse: () => null,
-          );
-    }();
+    caregiver ??= store.findPeopleByName(newName).firstWhereOrNull(
+          (p) => p.name.trim().toLowerCase() == newName.toLowerCase(),
+        );
 
     if (caregiver != null) {
       if (caregiver.name != newName) {

@@ -7,18 +7,24 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/notification_service.dart';
 
-/// Calm, single-button screen reached when the patient taps a med-reminder
-/// notification. Tapping Done marks the reminder complete and writes a
-/// MedLog row, then pops back to the patient shell.
-class DoseDueScreen extends ConsumerWidget {
+/// Single-button med-reminder confirmation screen. Tapping Done marks
+/// the reminder complete and writes a MedLog row.
+class DoseDueScreen extends ConsumerStatefulWidget {
   final String reminderUid;
 
   const DoseDueScreen({super.key, required this.reminderUid});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DoseDueScreen> createState() => _DoseDueScreenState();
+}
+
+class _DoseDueScreenState extends ConsumerState<DoseDueScreen> {
+  bool _submitting = false;
+
+  @override
+  Widget build(BuildContext context) {
     final store = ref.watch(zekraStoreProvider);
-    final reminder = store.getReminderByUid(reminderUid);
+    final reminder = store.getReminderByUid(widget.reminderUid);
 
     final theme = Theme.of(context);
 
@@ -102,9 +108,11 @@ class DoseDueScreen extends ConsumerWidget {
                 child: SizedBox(
                   height: 72,
                   child: FilledButton(
-                    onPressed: () async {
-                      await _markDone(context, store, reminder);
-                    },
+                    onPressed: _submitting
+                        ? null
+                        : () async {
+                            await _markDone(context, store, reminder);
+                          },
                     child: const Text('Done', style: TextStyle(fontSize: 28)),
                   ),
                 ),
@@ -122,16 +130,18 @@ class DoseDueScreen extends ConsumerWidget {
     ZekraStore store,
     ReminderEntity reminder,
   ) async {
+    setState(() => _submitting = true);
     HapticFeedback.lightImpact();
     final scheduler = NotificationService.instance;
     await store.markReminderDone(reminder.uid, scheduler: scheduler);
-    final schedule = reminder.medSchedule.target;
+    // Re-fetch — markReminderDone may have mutated the reminder + relations,
+    // so `reminder.medSchedule.target` on the original snapshot can be stale.
+    final fresh = store.getReminderByUid(reminder.uid);
+    final schedule = fresh?.medSchedule.target;
     if (schedule != null) {
-      // Stamp takenAt with the dose's scheduled time, not "now". A patient
-      // who taps the notification 30min late should still attribute to the
-      // intended dose so adherence stats and the today-view dose-claim
-      // window match the home-page confirm path (today_tab._confirmTaken).
-      final scheduled = DateTime.tryParse(reminder.triggerAt ?? '');
+      // Stamp takenAt with the dose's scheduled time, not "now", so a late
+      // tap still attributes to the intended dose (matches today_tab).
+      final scheduled = DateTime.tryParse(fresh?.triggerAt ?? '');
       await store.putMedLog(
         MedLogEntity(
           uid: const Uuid().v4(),

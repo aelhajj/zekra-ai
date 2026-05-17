@@ -20,14 +20,16 @@ mixin FacesMixin on _ZekraStoreBoxes {
     final query = faceBox
         .query(FaceDetectionEntity_.embedding.nearestNeighborsF32(queryEmbedding, searchK))
         .build();
-    final results = query.findWithScores();
-    query.close();
-
-    if (!labeledOnly) return results;
-    return results
-        .where((r) => r.object.person.targetId != 0)
-        .take(topK)
-        .toList();
+    try {
+      final results = query.findWithScores();
+      if (!labeledOnly) return results;
+      return results
+          .where((r) => r.object.person.targetId != 0)
+          .take(topK)
+          .toList();
+    } finally {
+      query.close();
+    }
   }
 
   List<FaceDetectionEntity> facesForPhoto(String photoUid) {
