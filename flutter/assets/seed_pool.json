@@ -27040,5 +27040,232 @@
     "with": "Renee"
    }
   ]
+ },
+ "Rosa": {
+  "name": "Rosa",
+  "description": "she taught high-school Spanish in Outremont for thirty years; loves bolero records on Sunday afternoons, her balcony garden of basil and tomatoes, and Eduardo's milky café con leche",
+  "home_address": "4287 Avenue Outremont, Outremont, Montréal",
+  "caregiver_phone": "514-555-0182",
+  "caregiver": "daughter Sofía",
+  "people": [
+   {
+    "name": "Eduardo",
+    "relation": "spouse",
+    "context": "your husband, retired civil engineer; still mixes the best café con leche on Saturday mornings",
+    "profile_photo": "rosa_demo/eduardo_profile.jpg"
+   },
+   {
+    "name": "Sofía",
+    "relation": "child",
+    "context": "your daughter, elementary-school teacher in Westmount; finished her master's last spring",
+    "profile_photo": "rosa_demo/sofia_profile.jpg"
+   },
+   {
+    "name": "Mateo",
+    "relation": "child",
+    "context": "your son, software developer in the Plateau; married to Camille, dad to Lucas",
+    "profile_photo": "rosa_demo/mateo_profile.jpg"
+   },
+   {
+    "name": "Camille",
+    "relation": "child-in-law",
+    "context": "Mateo's wife, photographer from Sherbrooke; calls you Maman Rosa",
+    "profile_photo": "rosa_demo/camille_profile.jpg"
+   },
+   {
+    "name": "Lucas",
+    "relation": "grandchild",
+    "context": "Mateo and Camille's son, just turned one; smiles like Mateo did at that age",
+    "profile_photo": "rosa_demo/lucas_profile.jpg"
+   },
+   {
+    "name": "María",
+    "relation": "parent",
+    "context": "your mother, ninety-four, lives with your sister Elena in Laval; still bakes pandebono every Sunday",
+    "profile_photo": "rosa_demo/maria_profile.jpg"
+   },
+   {
+    "name": "Antonio",
+    "relation": "parent",
+    "context": "your father, ninety-seven, retired carpenter; reads the Spanish-language paper cover to cover",
+    "profile_photo": "rosa_demo/antionio_profile.jpg"
+   },
+   {
+    "name": "Elena",
+    "relation": "sibling",
+    "context": "your younger sister in Laval; you call her every Wednesday",
+    "profile_photo": "rosa_demo/elena_profile.jpg"
+   },
+   {
+    "name": "Valentina",
+    "relation": "niece",
+    "context": "Elena's daughter, pediatric nurse at Sainte-Justine; her kids call you Tía Rosa"
+   },
+   {
+    "name": "Marta",
+    "relation": "best_friend",
+    "context": "Chilean friend from your first years in Montréal, lives two metro stops away; café and gossip every Tuesday"
+   },
+   {
+    "name": "Pedro",
+    "relation": "friend",
+    "context": "Eduardo's old engineering colleague, plays dominoes with him on the balcony Saturdays"
+   },
+   {
+    "name": "Beatriz",
+    "relation": "friend",
+    "context": "Mexican neighbour from the building, you started the Spanish-language book club together in 2009"
+   },
+   {
+    "name": "Dr. Castillo",
+    "relation": "doctor",
+    "context": "your family physician at the CLSC d'Outremont; Argentinian, speaks Spanish with you when the appointment runs long"
+   },
+   {
+    "name": "Madame Tremblay",
+    "relation": "neighbor",
+    "context": "your downstairs neighbour for twenty-two years; brings up the mail and watches the apartment when you travel"
+   }
+  ],
+  "memories": [
+   {
+    "with": "Eduardo",
+    "title": "Wedding at the Iglesia de San Diego, Bogotá, 1970",
+    "date": "1970-06-13",
+    "description": "Roses everywhere — Mamá's idea. Your father walked you down the aisle in his good wool suit, sweating through it in June. Eduardo's mother cried when you said sí. The reception spilled out onto the patio until two in the morning, the band still playing boleros.",
+    "photo": "rosa_demo/rosa_eduardo_wedding.jpg"
+   },
+   {
+    "with": "Eduardo",
+    "title": "Landing in Montréal, 1980",
+    "date": "1980-09-14",
+    "description": "Two suitcases and Sofía three years old in your arms. The taxi driver from Dorval spoke a French you didn't yet understand and a tenderness you did. He carried Sofía up the stairs of the first apartment in Côte-des-Neiges.",
+    "photo": "rosa_demo/arrival_dorval.jpg"
+   },
+   {
+    "with": "Sofía",
+    "title": "Sofía's first day at École Sainte-Catherine, 1983",
+    "date": "1983-09-05",
+    "description": "She refused to let go of your hand at the door, then ran in without looking back. You stood on the sidewalk for ten minutes after, watching her braid disappear into the crowd.",
+    "photo": "rosa_demo/sofia_first_day.jpg"
+   },
+   {
+    "with": "Mateo",
+    "title": "Mateo's birth, 1988",
+    "date": "1988-04-18",
+    "description": "He arrived in the middle of an April snowstorm, two weeks early. Eduardo drove to Sainte-Justine on roads no one had plowed. Mateo came out hollering, and you laughed because Sofía had been the quietest baby in Quebec.",
+    "photo": "rosa_demo/matteo_birth.jpg"
+   },
+   {
+    "with": "Eduardo",
+    "title": "The first house in Outremont, 1994",
+    "date": "1994-08-30",
+    "description": "The day the keys finally came through. You stood in the empty kitchen with Eduardo and danced to a bolero you couldn't quite remember the words to. Sofía and Mateo discovered the backyard maple in five minutes flat."
+   },
+   {
+    "with": "María",
+    "title": "Pandebono with Abuela, 1996",
+    "date": "1996-04-07",
+    "description": "Mamá visited from Bogotá when Sofía was eight. Three generations in the kitchen, flour on every surface. Sofía rolled the dough into shapes that weren't pandebono — Mamá baked them anyway."
+   },
+   {
+    "title": "Sunday afternoons on the balcony",
+    "description": "All four of you, café and pandebono, the radio on a low Latin-music station Eduardo would never name. Basil pot on the railing in summer, tomatoes climbing the trellis, Madame Tremblay waving up from her balcony."
+   },
+   {
+    "with": "Eduardo",
+    "title": "Eduardo's retirement, 2015",
+    "date": "2015-06-26",
+    "description": "Forty-one years at the engineering firm. His colleagues toasted him in three languages. He kept thanking everyone in Spanish even though most of them spoke only French. On the way home he said it was the best day of his life — until the next one.",
+    "photo": "rosa_demo/eduardo_retirement.jpg"
+   },
+   {
+    "with": "Marta",
+    "title": "Tuesday cafés with Marta",
+    "description": "The little Chilean spot near Laurier metro. You always order the same — café cortado and an alfajor — and you always end up laughing too loud about something neither of your husbands would find funny."
+   },
+   {
+    "with": "Beatriz",
+    "title": "Starting the book club with Beatriz, 2009",
+    "date": "2009-10-04",
+    "description": "Six of you the first night, all reading Cien años de soledad over flan in Beatriz's kitchen. The club's still meeting fifteen years later, the books a little easier on your eyes than they used to be."
+   },
+   {
+    "with": "Antonio",
+    "title": "Trip back to Bogotá with Papá, 2018",
+    "date": "2018-11-22",
+    "description": "Forty years since you'd seen the church where you got married. Papá walked you to the same pew. He patted your hand the whole time the priest spoke. You bought arequipe at the airport on the way back, the kind that tastes like home."
+   },
+   {
+    "with": "Camille",
+    "title": "Mateo and Camille's wedding at the Verger des Pommes, 2022",
+    "date": "2022-09-17",
+    "description": "An apple orchard in Rougemont, the light gold all afternoon. Camille walked between rows of apple trees. Mateo cried before she got to him. You wore the lilac dress Sofía picked out, and Eduardo led you in the first parents' dance.",
+    "photo": "rosa_demo/matteo_wedding.jpg"
+   },
+   {
+    "with": "Sofía",
+    "title": "Sofía's master's graduation, 2024",
+    "date": "2024-06-08",
+    "description": "Université de Montréal, the colours of the program everywhere. She gave the student address — about her mother who taught her every Spanish irregular verb. You couldn't see the stage for tears. Eduardo squeezed your hand the whole time.",
+    "photo": "rosa_demo/sofia_graduation.jpg"
+   },
+   {
+    "with": "Lucas",
+    "title": "Lucas's first birthday, 2025",
+    "date": "2025-05-04",
+    "description": "Camille made a tiny cake shaped like a tiger. Lucas put his whole hand in the icing and then in his hair. You held him while he napped against your shoulder, the apartment full of family and the smell of arepas, and it felt like all the Sundays you'd ever lived rolled into one.",
+    "photo": "rosa_demo/lucas_birthday.jpg"
+   }
+  ],
+  "med_schedules": [
+   {
+    "medication": "Donepezil",
+    "dosage": "10 mg",
+    "times": [
+     "09:00"
+    ],
+    "notes": "Morning with breakfast."
+   },
+   {
+    "medication": "Vitamin D",
+    "dosage": "1000 IU",
+    "times": [
+     "20:00"
+    ],
+    "notes": "Evening with dinner."
+   }
+  ],
+  "reminders": [
+   {
+    "title": "Water the plants",
+    "content": "Basil and tomato pots on the balcony — twice a week is plenty",
+    "trigger_in_hours": 3
+   }
+  ],
+  "events_today": [
+   {
+    "title": "Mateo's visit",
+    "description": "He's bringing Lucas — they'll stay for lunch.",
+    "hours_from_now": 3,
+    "type": "visit",
+    "with": "Mateo"
+   },
+   {
+    "title": "Check-up with Dr. Castillo",
+    "description": "Routine follow-up at the CLSC.",
+    "hours_from_now": 5,
+    "type": "appointment",
+    "with": "Dr. Castillo"
+   },
+   {
+    "title": "Book club at Beatriz's",
+    "description": "This month: García Márquez short stories. Marta will pick you up.",
+    "hours_from_now": 8,
+    "type": "club",
+    "with": "Beatriz"
+   }
+  ],
+  "profile_photo": "rosa_demo/rosa_profile.jpg"
  }
 }

@@ -29,11 +29,18 @@ class PersonEntity {
   String? description;
   String? notes;
 
-  /// Optional gender used only to refine narrative labels like
-  /// sibling→sister/brother and parent→mother/father. Stored as a free
-  /// string with the convention `'female' | 'male' | null` (null = unknown,
-  /// fall back to gender-neutral term). Never used for filtering or logic.
+  /// Optional gender used to refine narrative labels (sibling→sister/brother,
+  /// parent→mother/father) AND to filter gender-specific lookups (asking for
+  /// "my brother" excludes sisters — see `RelationRole.genderHintFromAlias`).
+  /// Stored as `'female' | 'male' | null` (null = unknown, falls back to the
+  /// gender-neutral term and is not excluded from filtered queries).
   String? gender;
+
+  /// Caregiver-picked profile photo: the `FaceDetectionEntity.uid` of the
+  /// face crop to show as this person's avatar across the app. When null,
+  /// avatar render sites fall back to the highest-`detectionScore` face.
+  /// Cleared automatically when the chosen face is deleted.
+  String? primaryFaceUid;
 
   @Backlink('person')
   final faceDetections = ToMany<FaceDetectionEntity>();
@@ -53,6 +60,7 @@ class PersonEntity {
     this.description,
     this.notes,
     this.gender,
+    this.primaryFaceUid,
   });
 }
 

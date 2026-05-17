@@ -3,7 +3,9 @@ import '../../vision/face_search.dart';
 import '../tool_attachments.dart';
 import '../tool_state.dart';
 
-const int _maxMemoriesSurfaced = 10;
+// Latest memory only — surfacing multiple memories confused the model into
+// reciting all of them or picking the wrong one. Matches people.dart.
+const int _maxMemoriesSurfaced = 1;
 
 /// `currentLocation` is `LocationService.inferLocation()`'s output, a saved
 /// `PlaceEntity.label` on a Wi-Fi/GPS hit, otherwise `'unknown'`/null.
@@ -124,10 +126,10 @@ String whosWithMeStep(IdentificationOutcome outcome) {
       if (match.relationship.trim().toLowerCase() == 'you') {
         return 'STEP=self\n'
             'name: ${candidate.personName}\n'
-            "hint: The camera caught the patient's own face (mirror or "
-            "selfie). Reply warmly using the actual name above (e.g. "
-            "\"That's you, Eleanor.\" / 'That's you in the mirror.'). "
-            "Don't print the literal word 'name'.";
+            'hint: This is the patient themselves (mirror or selfie). '
+            "Reply exactly: \"That's you, ${candidate.personName}.\" — "
+            "nothing else. Do NOT say \"I am here with you\" or anything "
+            "like it.";
       }
       final tier =
           candidate.score >= confidenceHigh ? 'identified' : 'low_confidence';
@@ -158,8 +160,7 @@ String whosWithMeStep(IdentificationOutcome outcome) {
           "hint: A low-confidence match. Hedge gently using the actual "
           "name + relationship from above (e.g. 'That might be Sarah, your "
           "daughter.' / 'I think that's Sarah, but I'm not entirely sure.'). "
-          "Don't print the literal words 'name' or 'relationship'. Invite "
-          "confirmation.",
+          "Invite confirmation.",
         );
       }
       return lines.join('\n');
@@ -181,9 +182,7 @@ String getHelpStep(
   switch (requestedStep) {
     case 'presence':
       return 'STEP=presence\n'
-          "hint: Stay with the patient. Short, warm, present-tense, "
-          "'I'm right here with you' / 'I'm here'. Don't problem-solve yet, "
-          "just anchor.";
+          "hint: Say \"You're not alone.\" Don't fire any tool.";
     case 'reflect':
       return 'STEP=reflect\n'
           "hint: Stay alongside the patient with concrete acknowledgment, "
@@ -202,9 +201,7 @@ String getHelpStep(
   switch (step) {
     case 0:
       return 'STEP=presence\n'
-          "hint: Stay with the patient. Short, warm, present-tense, "
-          "'I'm right here with you' / 'I'm here'. Don't problem-solve yet, "
-          "just anchor.";
+          "hint: Say \"You're not alone.\" Don't fire any tool.";
     case 1:
       return 'STEP=reflect\n'
           "hint: Stay alongside the patient with concrete acknowledgment, "
@@ -243,9 +240,5 @@ String _caregiverStep(
   return 'STEP=caregiver\n'
       'phone: $trimmedPhone\n'
       'caregiver_name: $nameForPrompt\n'
-      "hint: A tap-to-call button is now on screen. Tell the patient "
-      "you have $nameForPrompt's number ready and ask if they would like to "
-      "call. Do NOT say 'I'm calling now' / 'calling them' / 'dialling', "
-      "the call only happens when the patient taps the button. Phrase: "
-      "\"Here's $nameForPrompt's number. Would you like to call?\"";
+      "hint: Say \"$nameForPrompt is one tap away.\" Don't fire any tool.";
 }

@@ -154,6 +154,7 @@ class _PersonProfileScreenState extends ConsumerState<PersonProfileScreen> {
       builder: (_) => PhotoActionSheet(
         photo: photo,
         store: store,
+        person: store.getPersonByUid(widget.personUid),
         onChanged: () {
           if (mounted) setState(() {});
         },

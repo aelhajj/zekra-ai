@@ -37,5 +37,11 @@ abstract class LlmService {
   Future<void> compactHistory(List<Message> replayHistory);
 
   Future<void> reset();
+
+  /// Hard reset — frees the underlying model engine state. Heavier than
+  /// reset() (~2-3s to reload) but actually clears KV-cache growth that
+  /// chat-level reset alone doesn't touch.
+  Future<void> hardReset();
+
   Future<void> dispose();
 }

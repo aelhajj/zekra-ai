@@ -111,8 +111,18 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
 List<String> _resolvePersonPhotos(PersonEntity person) {
   final seen = <String>{};
   final photos = <PhotoEntity>[];
+  // ArcFace-tagged photos.
   for (final face in person.faceDetections) {
     final photo = face.photo.target;
+    if (photo == null) continue;
+    if (!seen.add(photo.uid)) continue;
+    photos.add(photo);
+  }
+  // Photos attached to memories tagged with this person — covers the case
+  // where the embedder missed them but the caregiver said "yes, that's her"
+  // by tagging the memory. Mirrors the caregiver-side resolvePersonPhotos.
+  for (final memory in person.memories) {
+    final photo = memory.photo.target;
     if (photo == null) continue;
     if (!seen.add(photo.uid)) continue;
     photos.add(photo);

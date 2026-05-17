@@ -11,6 +11,7 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../models/relation_types.dart';
 import '../../vision/relations.dart';
+import '../shared/avatar_thumb.dart';
 import '../shared/gradient_avatar.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'person_profile_screen/person_profile_helpers.dart';
@@ -373,13 +374,7 @@ class _PersonCard extends StatelessWidget {
     required this.onTap,
   });
 
-  String? _bestThumbnail() {
-    if (person.faceDetections.isEmpty) return null;
-    final sorted = person.faceDetections.toList()
-      ..sort((a, b) => b.detectionScore.compareTo(a.detectionScore));
-    final path = sorted.first.thumbnailPath;
-    return path.isEmpty ? null : path;
-  }
+  String? _bestThumbnail() => pickAvatarThumb(person);
 
   @override
   Widget build(BuildContext context) {

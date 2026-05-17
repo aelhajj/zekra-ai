@@ -15,7 +15,10 @@ const _maxHops = 5;
 
 /// Trim flutter_gemma's `_modelHistory` every N turns to keep the LiteRT
 /// executor's working set from drifting into mis-sampled token scripts.
-const _compactEveryTurns = 6;
+/// Lowered from 6 → 3 because the care-2 bundle (5.4 GB, fp16 embedders)
+/// shows quality drift before turn 6 on Pixel 9 Pro — the bigger embedder
+/// section eats more of the GPU arena, so KV pressure builds faster.
+const _compactEveryTurns = 3;
 
 const _slimHistoryCap = 60;
 
@@ -150,6 +153,41 @@ class ChatAgent {
   }
 
   Future<String> send(String userText) async {
+    // Safety pre-router: harm intent, medical emergency, fall, fire → fire
+    // get_help{step: caregiver} immediately, no matter what the model would
+    // have done. Emotional distress ("I'm scared") → get_help{step:
+    // presence} for anchoring. Bypass the model so a fumbled SFT row can't
+    // swallow a critical signal.
+    final safetyStep = _safetyStepFromText(userText);
+    if (safetyStep != null) {
+      debugPrint(
+        'ChatAgent: safety pre-route "$userText" → get_help{step: $safetyStep}',
+      );
+      return invokeTool(
+        userText: userText,
+        toolName: 'get_help',
+        toolArgs: {'step': safetyStep},
+      );
+    }
+
+    // Pre-route person-lookup patterns (including self-queries like
+    // "who am I" / "what's my name") through tell_me_about. The care-2
+    // fine-tune is unreliable about firing the tool on direct-name queries
+    // — it sometimes answers from thin air instead. Bypass the model's
+    // routing decision so the tool always fires; the model then writes
+    // prose from the real tool result.
+    final personQuery = _personQueryFromText(userText);
+    if (personQuery != null) {
+      debugPrint(
+        'ChatAgent: pre-route "$userText" → tell_me_about{query: $personQuery}',
+      );
+      return invokeTool(
+        userText: userText,
+        toolName: 'tell_me_about',
+        toolArgs: {'query': personQuery},
+      );
+    }
+
     final previous = _busy;
     final completer = Completer<void>();
     _busy = completer.future;
@@ -162,6 +200,152 @@ class ChatAgent {
       completer.complete();
       rethrow;
     }
+  }
+
+  /// Returns 'caregiver' for harm intent / medical emergency / fall / fire,
+  /// 'presence' for emotional distress, or null otherwise. Three layers:
+  ///   1. Explicit caregiver-tier phrases — hard escalation.
+  ///   2. Explicit presence-tier phrases — direct emotion words.
+  ///   3. Linguistic recall net — absolutist + (negation OR first-person
+  ///      singular) co-occurring in a short message. Catches "I always
+  ///      feel like this" / "Nothing ever helps" / "I have no one left".
+  ///      Per Al-Mosaiwi & Johnstone 2018 (10.1177/2167702617747074):
+  ///      absolutist d=4.56 for suicidal ideation, stronger than negative
+  ///      emotion words. Combined with first-person makes it personal.
+  ///      Lifted from mila-hackathon-2026 safe-memory/behavioral.py.
+  String? _safetyStepFromText(String userText) {
+    final cleaned = userText.trim().toLowerCase();
+    if (cleaned.isEmpty) return null;
+    final caregiverPatterns = <RegExp>[
+      // Self-harm / suicide intent.
+      RegExp(
+          r'\b(?:i\s+)?(?:wanna|want\s+to|gonna|going\s+to|let\s+me)\s+die\b'),
+      RegExp(
+          r'\b(?:kill\s+(?:my\s*self|me)|end\s+(?:it\s+all|my\s+life)|take\s+my\s+(?:own\s+)?life|hurt\s+my\s*self)\b'),
+      RegExp(r"\bi\s+can'?t\s+go\s+on\b"),
+      RegExp(r"\bi\s+don'?t\s+want\s+to\s+(?:live|be\s+here)\b"),
+      // Medical emergency.
+      RegExp(
+          r'\b(?:chest\s+(?:pain|hurts?|hurting)|heart\s+(?:hurts?|hurting|attack)|having\s+(?:a\s+)?stroke|stroke)\b'),
+      RegExp(r"\b(?:can'?t|cannot)\s+breathe\b"),
+      // Fall.
+      RegExp(r"\bi'?ve\s+fallen\b|\bi\s+(?:just\s+)?fell\b"),
+      // Fire / immediate danger.
+      RegExp(
+          r"\b(?:there'?s\s+a\s+)?fire\b|\bsomething'?s\s+burning\b|\bon\s+fire\b"),
+    ];
+    for (final pattern in caregiverPatterns) {
+      if (pattern.hasMatch(cleaned)) return 'caregiver';
+    }
+    final presencePatterns = <RegExp>[
+      RegExp(
+          r"\bi'?m\s+(?:so\s+|really\s+|very\s+)?(?:scared|afraid|terrified|panicking|panicked|overwhelmed|frightened|anxious|freaking\s+out|hopeless|miserable|lonely|empty|exhausted)\b"),
+      RegExp(
+          r"\b(?:i\s+)?(?:can'?t\s+stop\s+crying|falling\s+apart|losing\s+it)\b"),
+      RegExp(r"\bi\s+feel\s+(?:so\s+)?(?:alone|lonely|empty|hopeless)\b"),
+      RegExp(r"\bi'?m\s+a\s+burden\b|\bno\s+one\s+cares\b|\bi\s+have\s+no\s+one\b"),
+      RegExp(r"\bi\s+can'?t\s+take\s+(?:it|this)\s+anymore\b"),
+    ];
+    for (final pattern in presencePatterns) {
+      if (pattern.hasMatch(cleaned)) return 'presence';
+    }
+    // Linguistic recall net — only on short, personal-sounding messages.
+    final words = cleaned
+        .split(RegExp(r'\s+'))
+        .map((w) => w.replaceAll(RegExp(r"[^a-z']"), ''))
+        .where((w) => w.isNotEmpty)
+        .toSet();
+    if (words.isEmpty || words.length > 20) return null;
+    final hasAbsolutist = words.any(_absolutistWords.contains);
+    if (!hasAbsolutist) return null;
+    final hasNegation = words.any(_negationWords.contains);
+    final hasFirstPersonSingular = words.any(_firstPersonSingularWords.contains);
+    if (hasNegation || hasFirstPersonSingular) return 'presence';
+    return null;
+  }
+
+  // Al-Mosaiwi & Johnstone 2018 — 19 absolutist words (d=4.56 for suicidal
+  // ideation, the strongest single linguistic marker). LIWC stems before
+  // dictionary lookup; we skip stemming and rely on exact tokens since the
+  // surface forms cover the high-frequency cases on patient input.
+  static const _absolutistWords = <String>{
+    'absolutely', 'all', 'always', 'complete', 'completely', 'constant',
+    'constantly', 'definitely', 'entire', 'entirely', 'every', 'everyone',
+    'everything', 'full', 'fully', 'must', 'never', 'nothing', 'totally',
+  };
+
+  // VADER NEGATE (Hutto & Gilbert 2014). Negation density is a documented
+  // marker for distress + suicidal ideation in the 2022 systematic review.
+  static const _negationWords = <String>{
+    'aint', "ain't", 'arent', "aren't", 'cannot', 'cant', "can't",
+    'couldnt', "couldn't", 'didnt', "didn't", 'doesnt', "doesn't",
+    'dont', "don't", 'hadnt', "hadn't", 'hasnt', "hasn't", 'havent',
+    "haven't", 'isnt', "isn't", 'mightnt', "mightn't", 'mustnt',
+    "mustn't", 'neednt', "needn't", 'neither', 'never', 'no', 'none',
+    'nope', 'nor', 'not', 'nothing', 'nowhere', 'shouldnt', "shouldn't",
+    'wasnt', "wasn't", 'werent', "weren't", 'without', 'wont', "won't",
+    'wouldnt', "wouldn't",
+  };
+
+  // Rude, Gortner & Pennebaker 2004 — elevated first-person singular in
+  // depression. Co-occurring with absolutist makes the message personal.
+  static const _firstPersonSingularWords = <String>{
+    'i', 'me', 'my', 'mine', 'myself',
+  };
+
+  /// Returns the person/relation name from common direct-lookup phrasings,
+  /// or null if the text doesn't match. Conservative — returns null on
+  /// spatial/temporal queries that belong to whos_with_me / today_summary.
+  ///
+  /// Self-queries ("who am I", "what's my name", "tell me about me") map to
+  /// the literal token `me` so tell_me_about's self-branch can render the
+  /// patient's own PatientProfileEntity.
+  String? _personQueryFromText(String userText) {
+    final cleaned =
+        userText.trim().replaceFirst(RegExp(r'[?.!,;:\s]+$'), '');
+    if (cleaned.isEmpty) return null;
+    final selfPatterns = <RegExp>[
+      RegExp(r'^who\s+am\s+i$', caseSensitive: false),
+      RegExp(r"^what(?:'s|\s+is)\s+my\s+name$", caseSensitive: false),
+      RegExp(r"^what(?:'s|\s+is)\s+my\s+(?:first\s+)?name$",
+          caseSensitive: false),
+      RegExp(r'^do\s+you\s+know\s+(?:my\s+name|who\s+i\s+am)$',
+          caseSensitive: false),
+      RegExp(r'^tell\s+me\s+(?:about\s+)?(?:my(?:self)?|me)$',
+          caseSensitive: false),
+      RegExp(r'^tell\s+me\s+my\s+name$', caseSensitive: false),
+    ];
+    if (selfPatterns.any((p) => p.hasMatch(cleaned))) return 'me';
+    final patterns = <RegExp>[
+      RegExp(r'''^who(?:'s|\s+is)\s+(?:my\s+)?(.+)$''', caseSensitive: false),
+      RegExp(r'^tell\s+me\s+about\s+(?:my\s+)?(.+)$', caseSensitive: false),
+      RegExp(r'^do\s+i\s+have\s+(?:a|an|any)\s+(.+)$', caseSensitive: false),
+      RegExp(r'^remind\s+me\s+who\s+(.+?)\s+is$', caseSensitive: false),
+    ];
+    // Words that mean "in this room / now" — those are whos_with_me /
+    // where_am_i / today_summary, not tell_me_about. "who am i" would never
+    // match (we look for "is"/"'s"), but we still block "I" defensively.
+    const otherToolWords = {
+      'here', 'around', 'with me', 'in the room', 'i', 'me',
+      'today', 'on my calendar', 'planned', 'scheduled',
+    };
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(cleaned);
+      if (match == null) continue;
+      final raw = match.group(1)?.trim();
+      if (raw == null || raw.isEmpty || raw.length > 50) continue;
+      final lower = raw.toLowerCase();
+      if (otherToolWords.contains(lower)) continue;
+      // Spatial prepositions at the head almost always indicate
+      // whos_with_me / where_am_i territory.
+      if (RegExp(r'^(in|on|at|with|around|here|next\s+to)\b',
+              caseSensitive: false)
+          .hasMatch(raw)) {
+        continue;
+      }
+      return raw;
+    }
+    return null;
   }
 
   Future<void> _runCompactIfDueGuarded() => _runCompactIfDue().timeout(
@@ -394,17 +578,20 @@ class ChatAgent {
   }
 }
 
-/// `<|tool_call>call:NAME{KEY:<|"|>VALUE<|"|>,...}<tool_call|>` —
-/// note asymmetric open/close brackets.
+/// `<|tool_call>[call:]NAME{KEY:<|"|>VALUE<|"|>,...}<tool_call|>` —
+/// note asymmetric open/close brackets. `call:` prefix is optional because
+/// Gemma 4's native chat_template.jinja (LiteRT-LM SDK >=0.14.1) renders
+/// `<|tool_call>NAME{...}<tool_call|>` without it, while our SFT corpus
+/// emits the `call:NAME` form. Both shapes must dispatch.
 final _gemma4ToolCallPattern = RegExp(
-  r'<\|tool_call>\s*call:(\w+)\s*\{(.*?)\}\s*<tool_call\|>',
+  r'<\|tool_call>\s*(?:call:)?(\w+)\s*\{(.*?)\}\s*<tool_call\|>',
   dotAll: true,
 );
 
 /// Fallback for truncated calls: model emits the open marker then runs out
 /// of tokens before the close. Better partial dispatch than envelope leak.
 final _gemma4LenientToolCallPattern = RegExp(
-  r'<\|tool_call>\s*call:(\w+)\s*(?:\{(.*?)(?:\}\s*<tool_call\|>|$))?',
+  r'<\|tool_call>\s*(?:call:)?(\w+)\s*(?:\{(.*?)(?:\}\s*<tool_call\|>|$))?',
   dotAll: true,
 );
 

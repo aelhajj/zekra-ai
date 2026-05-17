@@ -76,7 +76,14 @@ String createReminder(
         "hint: Ask when, like 'at 5pm' or 'tomorrow morning'.";
   }
 
-  final parsed = Chrono.parseDate(_normalizeTriggerAt(triggerAtRaw), ref: now);
+  // ISO-shape strings (the model often emits "2026-05-17T21:00:00") parse
+  // reliably via DateTime.tryParse — no offset means local wall clock per
+  // Dart spec. Chrono interpreted the same bare ISO as UTC, dragging 21:00
+  // local back 4-7 hours and flagging it as "already passed" when it
+  // wasn't. Natural-language strings still fall through to Chrono.
+  final parsedLocal = DateTime.tryParse(triggerAtRaw);
+  final parsed = parsedLocal ??
+      Chrono.parseDate(_normalizeTriggerAt(triggerAtRaw), ref: now);
   if (parsed == null) {
     return 'STEP=needs_time\n'
         "hint: '$triggerAtRaw' isn't a parseable time. Suggest 'at 5pm' or 'tomorrow morning'.";
@@ -127,8 +134,8 @@ String createReminder(
       'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
       "hint: Reminder set. Acknowledge briefly using the actual title and "
       "time from the args above (e.g. 'That's set for 3 PM.' / 'I'll remind "
-      "you to call Sarah at 5 PM.'). Don't print the literal words 'title' "
-      "or 'time'. Use natural time format (3 PM, not 15:00).";
+      "you to call Sarah at 5 PM.'). Use natural time format (3 PM, not "
+      "15:00).";
 }
 
 /// Title fuzzy: token-Jaccard ≥ 0.5 or substring containment. Tolerant of

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/zekra_providers.dart';
 import '../../models/entities.dart';
 import '../../vision/relations.dart';
+import '../shared/avatar_thumb.dart';
 import '../shared/gradient_avatar.dart';
 import 'people_graph_screen.dart' show PersonSheet;
 
@@ -184,11 +185,7 @@ List<_Star> _layout(RelationGraphSnapshot snapshot) {
     return 36 + (richness.clamp(0, 8) * 3);
   }
 
-  String? thumbFor(PersonEntity p) {
-    if (p.faceDetections.isEmpty) return null;
-    final t = p.faceDetections.first.thumbnailPath;
-    return t.isEmpty ? null : t;
-  }
+  String? thumbFor(PersonEntity p) => pickAvatarThumb(p);
 
   final stars = <_Star>[
     _Star(

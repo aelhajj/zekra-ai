@@ -123,7 +123,9 @@ List<CandidateContext> getCandidateContext(
     final person = store.getPersonByUid(c.personId);
     if (person == null) continue;
 
-    final memories = store.memoriesForPerson(c.personId);
+    // Latest first so downstream .take(N) lands the most recent memories.
+    final memories = store.memoriesForPerson(c.personId).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final memoryDisplays = memories.take(5).map((m) {
       final photo = m.photo.target;
       return MemoryDisplay(

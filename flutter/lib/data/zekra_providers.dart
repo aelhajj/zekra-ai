@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entities.dart';
@@ -64,7 +65,12 @@ Stream<T> _watchEntities<T>(
   };
   subscription = store.store.entityChanges.listen((types) {
     if (controller.isClosed) return;
-    if (types.any(watchedTypes.contains)) {
+    final match = types.any(watchedTypes.contains);
+    debugPrint(
+      'zekra_providers: entityChanges types=$types watching=$watchedTypes '
+      'match=$match hasListener=${controller.hasListener}',
+    );
+    if (match) {
       controller.add(snapshot());
     }
   });

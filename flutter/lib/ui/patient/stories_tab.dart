@@ -28,10 +28,14 @@ class StoriesTab extends ConsumerWidget {
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (e, _) => Center(child: Text('Could not load stories: $e')),
       data: (all) {
+        // Stories is photo-first by design — a story without an image reads
+        // as half-finished on a screen meant to feel like a photo album.
+        // Caregivers see every memory (photo or not) in the caregiver list.
+        final withPhoto = all.where((m) => m.photo.target != null);
         // Pre-parse once — skip rows with unparseable date strings so a
         // bogus value can't crash the bucketing loop below.
         final dated = <(MemoryEntity, DateTime)>[];
-        for (final m in all) {
+        for (final m in withPhoto) {
           final iso = m.date;
           if (iso == null || iso.length < 10) continue;
           final d = DateTime.tryParse(iso);

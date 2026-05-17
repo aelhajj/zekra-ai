@@ -28,6 +28,16 @@ mixin PeopleMixin on _ZekraStoreBoxes {
   PersonEntity? selfPerson() =>
       personBox.query(PersonEntity_.isSelf.equals(true)).build().findFirst();
 
+  /// Caregiver pick: store [faceUid] as this person's avatar. Pass null to
+  /// clear the pick and fall back to the highest-`detectionScore` face.
+  /// No-op if the person doesn't exist.
+  void setPrimaryFace(String personUid, String? faceUid) {
+    final person = getPersonByUid(personUid);
+    if (person == null) return;
+    person.primaryFaceUid = faceUid;
+    personBox.put(person);
+  }
+
   /// Cascade: relationship edges + face detections, then the person. The face
   /// cascade matters because HNSW still serves orphaned vectors and would
   /// match new queries to a ghost identity.
@@ -428,6 +438,141 @@ mixin PeopleMixin on _ZekraStoreBoxes {
             : e.fromPerson.target)
         .whereType<PersonEntity>()
         .toList();
+  }
+
+  /// One-shot dedupe: merge PersonEntity rows that share the same
+  /// case-insensitive name. Three independent creator call sites (Add Relative
+  /// dialog, memory_form_page._buildNewPerson, ingest_pipeline) all blindly
+  /// insert a fresh UUID-keyed Person without a name-lookup guard, so the same
+  /// human can end up with N rows. Idempotent — groups of size 1 are no-ops.
+  ///
+  /// Merge rule: keep the row with the most face_detections (tiebreak: lowest
+  /// obxId, i.e. the oldest). Move all incident references (face detections,
+  /// events, reminders, relationship edges, memory backlinks) to the kept
+  /// row, fill empty prose fields from duplicates, then delete the duplicates.
+  /// Self-edges produced by the merge are dropped; duplicate relationship
+  /// edges by (from, to, type) are deduped.
+  ///
+  /// Returns the number of duplicate rows removed.
+  int dedupePeopleByName() {
+    return store.runInTransaction(TxMode.write, () {
+      final all = personBox.getAll().where((p) => !p.isSelf).toList();
+      final groups = <String, List<PersonEntity>>{};
+      for (final p in all) {
+        final key = p.name.trim().toLowerCase();
+        if (key.isEmpty) continue;
+        groups.putIfAbsent(key, () => []).add(p);
+      }
+      var removed = 0;
+      for (final group in groups.values) {
+        if (group.length < 2) continue;
+        group.sort((a, b) {
+          final byFaces = b.faceDetections.length.compareTo(a.faceDetections.length);
+          if (byFaces != 0) return byFaces;
+          return a.obxId.compareTo(b.obxId);
+        });
+        final primary = group.first;
+        for (final dup in group.skip(1)) {
+          _mergePersonInto(primary, dup);
+          personBox.remove(dup.obxId);
+          removed++;
+        }
+      }
+      if (removed > 0) {
+        debugPrint('dedupePeopleByName: merged $removed duplicate person row(s)');
+      }
+      return removed;
+    });
+  }
+
+  /// Repoint every incident reference from [dup] to [primary]. Caller owns
+  /// the write transaction. Does NOT delete [dup] — caller does that.
+  void _mergePersonInto(PersonEntity primary, PersonEntity dup) {
+    // Prose fields: fill primary's empties from dup.
+    primary.relationship = primary.relationship.isNotEmpty
+        ? primary.relationship
+        : dup.relationship;
+    primary.dateOfBirth ??= dup.dateOfBirth;
+    primary.description ??= dup.description;
+    primary.notes ??= dup.notes;
+    primary.gender ??= dup.gender;
+    primary.primaryFaceUid ??= dup.primaryFaceUid;
+
+    // Face detections (ToMany backlink owned by FaceDetectionEntity.person).
+    final faces = faceBox
+        .query(FaceDetectionEntity_.person.equals(dup.obxId))
+        .build()
+        .find();
+    for (final face in faces) {
+      face.person.targetId = primary.obxId;
+      faceBox.put(face);
+    }
+
+    // Events.
+    final events = eventBox
+        .query(EventEntity_.person.equals(dup.obxId))
+        .build()
+        .find();
+    for (final ev in events) {
+      ev.person.targetId = primary.obxId;
+      eventBox.put(ev);
+    }
+
+    // Reminders.
+    final reminders = reminderBox
+        .query(ReminderEntity_.person.equals(dup.obxId))
+        .build()
+        .find();
+    for (final r in reminders) {
+      r.person.targetId = primary.obxId;
+      reminderBox.put(r);
+    }
+
+    // Relationship edges (both directions). Drop self-edges produced by the
+    // merge; dedupe (from, to, type) triples that collapsed onto an existing
+    // edge.
+    final relEdges = relationshipBox
+        .query(RelationshipEntity_.fromPerson.equals(dup.obxId) |
+            RelationshipEntity_.toPerson.equals(dup.obxId))
+        .build()
+        .find();
+    for (final edge in relEdges) {
+      if (edge.fromPerson.targetId == dup.obxId) {
+        edge.fromPerson.targetId = primary.obxId;
+      }
+      if (edge.toPerson.targetId == dup.obxId) {
+        edge.toPerson.targetId = primary.obxId;
+      }
+      if (edge.fromPerson.targetId == edge.toPerson.targetId) {
+        relationshipBox.remove(edge.obxId);
+        continue;
+      }
+      final twin = relationshipBox
+          .query(RelationshipEntity_.fromPerson.equals(edge.fromPerson.targetId) &
+              RelationshipEntity_.toPerson.equals(edge.toPerson.targetId) &
+              RelationshipEntity_.relationType.equals(edge.relationType))
+          .build()
+          .find()
+          .where((other) => other.obxId != edge.obxId)
+          .toList();
+      if (twin.isNotEmpty) {
+        relationshipBox.remove(edge.obxId);
+      } else {
+        relationshipBox.put(edge);
+      }
+    }
+
+    // Memory backlinks: MemoryEntity.people is the @Backlink, PersonEntity.memories
+    // is the owning ToMany. Move each memory link from dup to primary.
+    final dupMemories = List<MemoryEntity>.from(dup.memories);
+    for (final mem in dupMemories) {
+      if (!primary.memories.any((m) => m.obxId == mem.obxId)) {
+        primary.memories.add(mem);
+      }
+    }
+    dup.memories.clear();
+    personBox.put(dup); // persist memory removals before the dup is deleted
+    personBox.put(primary);
   }
 
   List<PersonEntity> _symmetricPeers(String personUid, String type) {

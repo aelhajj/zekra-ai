@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth/app_mode.dart';
 import '../../auth/settings_repository.dart';
 import '../../data/zekra_store.dart';
+import '../../services/notification_service.dart';
 import '../shared/theme.dart';
 import '../shell/emergency_contact_form.dart';
 import '../shell/patient_profile_form.dart';
@@ -77,6 +78,16 @@ class _PatientProfileScreenState extends ConsumerState<PatientProfileScreen> {
     );
     if (confirmed != true || !mounted) return;
     final store = ref.read(zekraStoreProvider);
+    // Cancel all pending notifications BEFORE wiping rows. Without this,
+    // accumulated reminder alarms (we've seen 500+ on long-running installs)
+    // stay scheduled past the wipe and the next re-onboarding hits Android's
+    // per-uid alarm cap, leaving `medMaterializer.resume` throwing
+    // "Maximum limit of concurrent alarms 500 reached" on every boot.
+    try {
+      await NotificationService.instance.cancelAll();
+    } catch (e, s) {
+      debugPrint('patient_profile_screen: cancelAll on reset failed: $e\n$s');
+    }
     store.wipeAll();
     ref.invalidate(appModeProvider);
     ref.invalidate(patientProfileProvider);

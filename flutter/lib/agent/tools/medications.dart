@@ -76,14 +76,20 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
       final whoSuffix = who != null && who.isNotEmpty ? ' with $who' : '';
       return '  - ${e.title}${time.isNotEmpty ? ' at $time' : ''}$whoSuffix';
     });
-    parts.add('On your calendar today:\n${lines.join('\n')}');
+    parts.add('Events:\n${lines.join('\n')}');
   }
 
   // Filter to today only, `pendingOnly: true` returns the full 14-day
   // materialized window for med reminders, which would repeat each dose 15x.
+  // Drop medication-category reminders — those are surfaced via the schedules
+  // block below, and the home page hides them from its Reminders list for
+  // the same reason. Tapping "Taken" on a dose stamps a MedLog without
+  // flipping the matching reminder's `done`, so leaving them in here would
+  // make the model claim a dose is still pending after the patient marked it.
   final dayStart = DateTime(now.year, now.month, now.day);
   final dayEnd = dayStart.add(const Duration(days: 1));
   final reminders = store.listReminders(pendingOnly: true).where((r) {
+    if (r.category == 'medication') return false;
     final triggerAt = r.triggerAt;
     if (triggerAt == null) return true;
     final trigger = DateTime.tryParse(triggerAt)?.toLocal();
@@ -92,7 +98,7 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   }).toList();
   if (reminders.isNotEmpty) {
     parts.add(
-        'Due today:\n${reminders.map((r) => '  - ${formatReminder(r)}').join('\n')}');
+        'Reminders:\n${reminders.map((r) => '  - ${formatReminder(r)}').join('\n')}');
   }
 
   final schedules = store.dedupedActiveSchedules();
@@ -134,37 +140,24 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
   }
   if (freshOverdue.isNotEmpty) {
     parts.add(
-      "Doses you have NOT taken yet today (the patient still needs to "
-      "take these, confirm with them, do not say they're done):\n"
-      "${freshOverdue.join('\n')}",
+      "Overdue meds:\n${freshOverdue.join('\n')}",
     );
   }
-  if (mentionedOverdue.isNotEmpty) {
-    parts.add(
-      "Already-mentioned overdue doses (do NOT re-nudge unless the "
-      "patient asks):\n${mentionedOverdue.join('\n')}",
-    );
-  }
+  // Already-mentioned overdue doses: deliberately NOT included. The alert
+  // registry has already nudged once; surfacing them again invites the model
+  // to re-nag. Silence here = the suppression intent honored.
   if (upcomingToday.isNotEmpty) {
     parts.add(
-      "Doses still upcoming today (not yet due, do NOT claim they were "
-      "taken; mention only if asked about today's plan):\n"
-      "${upcomingToday.join('\n')}",
+      "Upcoming meds:\n${upcomingToday.join('\n')}",
     );
   }
 
   if (parts.isEmpty) {
     return "STEP=nothing_today\n"
-        "hint: A quiet day, no events, reminders, or due meds. Say so "
-        "warmly: 'It's a quiet day, nothing scheduled.' / 'Your day is "
-        "clear.' Don't fabricate items.";
+        "hint: Nothing on today. Say so warmly in one short sentence.";
   }
   return "STEP=today\n${parts.join('\n\n')}\n\n"
-      "hint: Summarise the day in plain natural language. Mention scheduled "
-      "events first if any, then due reminders, then medications. Use "
-      "natural time format (10 AM, not 10:00). Keep it short, 2-3 "
-      "sentences. If there are overdue medications, mention them gently "
-      "but don't sound alarmed.";
+      "hint: One short sentence, natural time (10 AM, not 10:00).";
 }
 
 /// Stamped with `confirmedBy: 'patient_verbal'` so caregiver adherence
@@ -248,15 +241,13 @@ Future<String> logDoseTaken(
         "and offer to loop in the caregiver. Example: 'Your donepezil is "
         "already logged for today. Want me to check in with [caregiver "
         "name] to be sure?' If it's upcoming, say the actual next dose "
-        "time using the medication name from the claim. Don't print the "
-        "literal words 'med', 'noted', or 'logged'.";
+        "time using the medication name from the claim.";
   }
   return 'STEP=logged\n'
       'medications: ${logged.join('; ')}\n'
       "hint: Dose recorded. Acknowledge briefly using the actual medication "
       "name (e.g. 'Got it, glad you took your donepezil' / 'OK, your "
-      "donepezil is in.'). Don't print the literal word 'med' / 'logged' / "
-      "'noted'.";
+      "donepezil is in.').";
 }
 
 /// Returns past-due scheduled times (HH:mm) that have NO matching MedLog in

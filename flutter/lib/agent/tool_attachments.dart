@@ -68,12 +68,24 @@ class MemoryAttachment extends ToolAttachment {
 }
 
 /// Per-turn collector. Created once by [ChatAgent], reset on every `send()`.
+///
+/// Deduplicates by attachment kind on add: a turn that fires `get_help`
+/// twice (e.g. the safety pre-router fires it, then the model re-emits the
+/// envelope after seeing the patient's distress phrase) must only render
+/// one tap-to-call button. The first attachment of each kind wins.
 class ToolAttachmentSink {
   final List<ToolAttachment> _items = [];
+  final Set<Type> _seenKinds = {};
 
   List<ToolAttachment> get items => List.unmodifiable(_items);
 
-  void add(ToolAttachment item) => _items.add(item);
+  void add(ToolAttachment item) {
+    if (!_seenKinds.add(item.runtimeType)) return;
+    _items.add(item);
+  }
 
-  void clear() => _items.clear();
+  void clear() {
+    _items.clear();
+    _seenKinds.clear();
+  }
 }

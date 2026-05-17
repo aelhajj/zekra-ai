@@ -148,6 +148,7 @@ flutter:
     - assets/seed_family/mike/
     - assets/seed_family/layla/
     - assets/seed_family/dr_khoury/
+    - assets/rosa_demo/
 
   # Nunito — friendly rounded sans, picked for legibility + warmth. Variable
   # weight axis so we get every weight 200–900 from a single file. Bundled

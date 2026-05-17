@@ -95,6 +95,11 @@ Future<void> main() async {
   // Idempotent backfill for sibling rows written before eager closure landed.
   zekraStore.backfillSiblingClosure();
 
+  // Idempotent merge of duplicate PersonEntity rows. Three Person-creator call
+  // sites lack a name-lookup guard, so the same human can end up as multiple
+  // rows. Groups of 1 are no-ops, so safe to run on every boot.
+  zekraStore.dedupePeopleByName();
+
   chatAgent = ChatAgent(
     store: zekraStore,
     gemma: gemmaService,
@@ -279,8 +284,7 @@ Future<void> _loadGemma(String docsPath) async {
 Future<void> _warmUpGemma() async {
   try {
     final profile = PatientProfileRepository(zekraStore).get();
-    final preferred = profile?.preferredName ?? '';
-    final patientName = preferred.isNotEmpty ? preferred : (profile?.name ?? '');
+    final patientName = profile?.name ?? '';
     await gemmaService.startSession(
       systemInstruction: buildSystemPrompt(
         now: DateTime.now(),

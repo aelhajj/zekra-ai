@@ -2,7 +2,14 @@
 part of '../zekra_store.dart';
 
 mixin RemindersMixin on _ZekraStoreBoxes {
-  int putReminder(ReminderEntity reminder) => reminderBox.put(reminder);
+  int putReminder(ReminderEntity reminder) {
+    final id = reminderBox.put(reminder);
+    debugPrint(
+      'zekra_store: putReminder uid=${reminder.uid} title="${reminder.title}" '
+      'triggerAt=${reminder.triggerAt} done=${reminder.done} → obxId=$id',
+    );
+    return id;
+  }
 
   ReminderEntity? getReminderByUid(String uid) =>
       reminderBox.query(ReminderEntity_.uid.equals(uid)).build().findFirst();

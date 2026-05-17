@@ -118,11 +118,8 @@ Future<IngestResult> runIngestPipeline(
       insertedPhotoUids: insertedPhotoUids,
     );
   } catch (_) {
-    // deletePhoto runs its own write txn per photo — acceptable on the
-    // rollback path (errors are rare and we'd rather keep the disk-file
-    // delete + ObjectBox delete atomically grouped per photo).
     for (final uid in insertedPhotoUids) {
-      await store.deletePhoto(uid);
+      store.deletePhoto(uid);
     }
     rethrow;
   }

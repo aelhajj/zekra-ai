@@ -9,38 +9,20 @@ mixin PhotosMixin on _ZekraStoreBoxes {
 
   List<PhotoEntity> listPhotos() => photoBox.getAll();
 
-  Future<void> deletePhoto(String uid) async {
-    final filesToDelete = <String>[];
-    store.runInTransaction(TxMode.write, () {
-      final photo = getPhotoByUid(uid);
-      if (photo == null) return;
-      // Drop face detections before the photo row — otherwise HNSW keeps
-      // matching the orphaned embedding to a now-photo-less person.
-      for (final face in photo.faces.toList()) {
-        if (face.thumbnailPath.isNotEmpty) {
-          filesToDelete.add(face.thumbnailPath);
-        }
-        faceBox.remove(face.obxId);
-      }
-      // Memories pointing at this photo would otherwise hold a dangling ToOne
-      // target and the patient memory view would render a broken Image.file.
-      final referencingMemories = memoryBox
-          .query(MemoryEntity_.photo.equals(photo.obxId))
-          .build()
-          .find();
-      for (final memory in referencingMemories) {
-        memory.photo.target = null;
-        memoryBox.put(memory);
-      }
-      filesToDelete.add(photo.filePath);
-      photoBox.remove(photo.obxId);
-    });
-    for (final path in filesToDelete) {
-      try {
-        await File(path).delete();
-      } catch (_) {
-        // Best-effort: file already gone or platform refused.
-      }
+  // Sync (and no txn wrap): the c55a24d version bundled face + memory +
+  // photo writes into one txn and went async to do file IO outside it. The
+  // only caller — photo_action_sheet — was a fire-and-forget that didn't
+  // await, so the dialog popped before the commit landed and entityChanges
+  // missed the listening screen. Pre-c55a24d shape is enough; orphan thumbs
+  // on disk are cheap and the reset path nukes them anyway.
+  void deletePhoto(String uid) {
+    final photo = getPhotoByUid(uid);
+    if (photo == null) return;
+    // Drop face detections before the photo row — otherwise HNSW keeps
+    // matching the orphaned embedding to a now-photo-less person.
+    for (final face in photo.faces.toList()) {
+      faceBox.remove(face.obxId);
     }
+    photoBox.remove(photo.obxId);
   }
 }

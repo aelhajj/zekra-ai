@@ -170,6 +170,36 @@ class GemmaService implements LlmService {
     await _closeChat(surfaceErrors: true);
   }
 
+  /// True hard reset — tears down the InferenceModel itself so the underlying
+  /// LiteRT-LM engine state (KV-cache scratch, decoder buffers, sampler state)
+  /// is freed at the platform layer. Then re-loads via FlutterGemma.getActiveModel.
+  /// startSession() must follow to recreate the chat.
+  ///
+  /// `_closeChat()` alone only ends the chat session; the model object still
+  /// holds engine state that accumulates across chats — that's why patients
+  /// see the model "freeze" or talk garbage after a few sessions despite
+  /// startFreshSession being called per turn. Memory:
+  /// [project_chat_session_no_reset].
+  Future<void> hardReset() async {
+    await _closeChat();
+    final model = _model;
+    _model = null;
+    _initialized = false;
+    if (model != null) {
+      try {
+        await model.close();
+      } catch (e) {
+        debugPrint('GemmaService: model.close failed (ignored): $e');
+      }
+    }
+    _model = await FlutterGemma.getActiveModel(
+      maxTokens: 4096,
+      preferredBackend: PreferredBackend.gpu,
+    );
+    _initialized = true;
+    debugPrint('GemmaService: hard reset complete (model reloaded)');
+  }
+
   @override
   Future<void> dispose() async {
     await _closeChat();

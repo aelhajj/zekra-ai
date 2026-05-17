@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/entities.dart';
@@ -267,13 +270,175 @@ Future<DemoSeedSummary> seedFromPoolEntry({
 
   const uuid = Uuid();
 
-  return store.store.runInTransaction(TxMode.write, () {
-    return _seedFromPoolEntryInTransaction(
-      store: store,
-      entry: entry,
-      uuid: uuid,
+  // Was wrapped in a single runInTransaction (c55a24d) for atomicity across
+  // the pool swap — but bundling 6+ box types into one commit collapsed all
+  // the per-type entityChanges emits into a single union event, and the
+  // patient screens' broadcast watchers ended up re-emitting one stale
+  // snapshot. Looser writes (per-call commits) give per-type emits and the
+  // reactive UI refreshes correctly.
+  final base = _seedFromPoolEntryInTransaction(
+    store: store,
+    entry: entry,
+    uuid: uuid,
+  );
+
+  // Profile photos + memory photos ship as bundled assets. Async: copies
+  // bytes from rootBundle → app docs dir → ObjectBox rows. Outside the main
+  // txn because rootBundle.load / file IO can't run inside it.
+  final assetPhotos = await _attachSeedPoolAssetPhotos(
+    store: store,
+    entry: entry,
+    uuid: uuid,
+  );
+
+  return DemoSeedSummary(
+    people: base.people,
+    relationships: base.relationships,
+    memories: base.memories,
+    events: base.events,
+    reminders: base.reminders,
+    medSchedules: base.medSchedules,
+    photos: base.photos + assetPhotos.photos,
+    faces: base.faces + assetPhotos.faces,
+  );
+}
+
+/// Copies each `profile_photo` / `photo` asset from the bundle into the app
+/// docs dir, writes a [PhotoEntity], and for profile photos also writes a
+/// synthetic [FaceDetectionEntity] (no embedding — just enough metadata for
+/// avatars and the "set as profile photo" picker to find it).
+///
+/// Face recognition / ArcFace embedding is intentionally skipped: these are
+/// demo-screenshot photos, not faces the patient will be asked to identify.
+/// If the embedder is later run over the docs dir, it'll pick these up via
+/// the regular ingest path.
+Future<({int photos, int faces})> _attachSeedPoolAssetPhotos({
+  required ZekraStore store,
+  required PoolEntry entry,
+  required Uuid uuid,
+}) async {
+  final hasAny = entry.selfProfilePhotoAsset != null ||
+      entry.people.any((p) => p.profilePhotoAsset != null) ||
+      entry.memories.any((m) => m.photoAsset != null);
+  if (!hasAny) return (photos: 0, faces: 0);
+
+  final docsDir = await getApplicationDocumentsDirectory();
+  final destDir = Directory('${docsDir.path}/seed_photos');
+  if (!destDir.existsSync()) destDir.createSync(recursive: true);
+
+  var photosCount = 0;
+  var facesCount = 0;
+
+  // SELF (patient) profile photo, if shipped.
+  final selfAsset = entry.selfProfilePhotoAsset;
+  if (selfAsset != null) {
+    final self = store.selfPerson();
+    if (self != null) {
+      final destPath = await _copyAssetToDir('assets/$selfAsset', destDir);
+      if (destPath != null) {
+        final photo = PhotoEntity(
+          uid: uuid.v4(),
+          filePath: destPath,
+          label: entry.name,
+          caption: entry.description,
+        );
+        store.putPhoto(photo);
+        photosCount++;
+        final face = FaceDetectionEntity(
+          uid: uuid.v4(),
+          detectionScore: 1.0,
+          thumbnailPath: destPath,
+        );
+        face.photo.target = photo;
+        face.person.target = self;
+        store.putFaceDetection(face);
+        facesCount++;
+        self.primaryFaceUid = face.uid;
+        store.putPerson(self);
+      }
+    }
+  }
+
+  for (final pp in entry.people) {
+    final asset = pp.profilePhotoAsset;
+    if (asset == null) continue;
+
+    final person = store
+        .findPeopleByName(pp.name)
+        .where((p) => p.name == pp.name)
+        .firstOrNull;
+    if (person == null) continue;
+
+    final destPath = await _copyAssetToDir('assets/$asset', destDir);
+    if (destPath == null) continue;
+
+    final photo = PhotoEntity(
+      uid: uuid.v4(),
+      filePath: destPath,
+      label: pp.name,
+      caption: pp.context,
     );
-  });
+    store.putPhoto(photo);
+    photosCount++;
+
+    final face = FaceDetectionEntity(
+      uid: uuid.v4(),
+      detectionScore: 1.0,
+      thumbnailPath: destPath,
+    );
+    face.photo.target = photo;
+    face.person.target = person;
+    store.putFaceDetection(face);
+    facesCount++;
+
+    person.primaryFaceUid = face.uid;
+    store.putPerson(person);
+  }
+
+  for (final mm in entry.memories) {
+    final asset = mm.photoAsset;
+    if (asset == null) continue;
+
+    final memory = store.memoryBox
+        .query(MemoryEntity_.title.equals(mm.title))
+        .build()
+        .findFirst();
+    if (memory == null) continue;
+
+    final destPath = await _copyAssetToDir('assets/$asset', destDir);
+    if (destPath == null) continue;
+
+    final photo = PhotoEntity(
+      uid: uuid.v4(),
+      filePath: destPath,
+      label: mm.title,
+      caption: mm.description,
+      dateTaken: mm.date,
+    );
+    store.putPhoto(photo);
+    photosCount++;
+
+    memory.photo.target = photo;
+    store.putMemory(memory);
+  }
+
+  return (photos: photosCount, faces: facesCount);
+}
+
+Future<String?> _copyAssetToDir(String assetPath, Directory destDir) async {
+  try {
+    final bytes = await rootBundle.load(assetPath);
+    final fileName = assetPath.split('/').last;
+    final destFile = File('${destDir.path}/$fileName');
+    await destFile.writeAsBytes(
+      bytes.buffer.asUint8List(),
+      flush: true,
+    );
+    return destFile.path;
+  } catch (e) {
+    debugPrint('seed-photos: failed to copy $assetPath: $e');
+    return null;
+  }
 }
 
 DemoSeedSummary _seedFromPoolEntryInTransaction({
@@ -298,13 +463,25 @@ DemoSeedSummary _seedFromPoolEntryInTransaction({
   final repo = PatientProfileRepository(store);
   final existingProfile = repo.get();
   final profile = existingProfile ?? PatientProfileEntity(name: entry.name);
+  // Pool entries store `caregiver` as a narrative label ("daughter Sofía"),
+  // but `PatientProfileEntity.caregiverName` doubles as the row that
+  // `PatientProfileRepository._upsertCaregiverPerson` auto-creates a Person
+  // from. Save the profile with caregiverName empty so the upsert skips;
+  // the people loop below already creates the real caregiver. The bare
+  // caregiver name + edge get written after the loop.
+  final seededNames = entry.people.map((p) => p.name).toSet();
+  String caregiverName = entry.caregiverLabel.trim();
+  final parts = caregiverName.split(RegExp(r'\s+'));
+  if (parts.length >= 2 && seededNames.contains(parts.sublist(1).join(' '))) {
+    caregiverName = parts.sublist(1).join(' ');
+  }
   profile
     ..name = entry.name
     ..preferredName = entry.name
     ..description = entry.description
     ..homeAddress = entry.homeAddress
     ..caregiverPhone = entry.caregiverPhone
-    ..caregiverName = entry.caregiverLabel;
+    ..caregiverName = '';
   repo.save(profile);
 
   // ─── SELF PersonEntity ───────────────────────────────────────────────────
@@ -432,6 +609,20 @@ DemoSeedSummary _seedFromPoolEntryInTransaction({
     }
   }
 
+  // ─── Caregiver linkage (deferred to after people creation) ───────────────
+  // Now that the people graph exists, restore the caregiver name on the
+  // profile and write the caregiver(SELF, them) edge — both pointing at the
+  // existing PersonEntity we just created instead of spawning a duplicate.
+  if (caregiverName.isNotEmpty) {
+    final caregiver = peopleByName[caregiverName];
+    if (caregiver != null) {
+      profile.caregiverName = caregiverName;
+      store.patientProfileBox.put(profile);
+      store.writeRelationship(self.uid, caregiver.uid, RelationType.caregiver);
+      relationshipCount++;
+    }
+  }
+
   // ─── Memories ────────────────────────────────────────────────────────────
   final memoryEntities = <MemoryEntity>[];
   final personMemories = <PersonEntity, List<MemoryEntity>>{};
@@ -554,6 +745,9 @@ class PoolEntry {
   final String homeAddress;
   final String caregiverPhone;
   final String caregiverLabel;
+  /// Bundled-asset path for the patient's (SELF) avatar. Null when the entry
+  /// ships no SELF profile photo.
+  final String? selfProfilePhotoAsset;
   final List<PoolPerson> people;
   final List<PoolMemory> memories;
   final List<PoolMedSchedule> medSchedules;
@@ -566,6 +760,7 @@ class PoolEntry {
     required this.homeAddress,
     required this.caregiverPhone,
     required this.caregiverLabel,
+    required this.selfProfilePhotoAsset,
     required this.people,
     required this.memories,
     required this.medSchedules,
@@ -580,6 +775,7 @@ class PoolEntry {
       homeAddress: _str(json, 'home_address'),
       caregiverPhone: _str(json, 'caregiver_phone'),
       caregiverLabel: _str(json, 'caregiver'),
+      selfProfilePhotoAsset: json['profile_photo'] as String?,
       people: ((json['people'] as List?) ?? const [])
           .cast<Map<String, dynamic>>()
           .map(PoolPerson.fromJson)
@@ -682,11 +878,16 @@ class PoolPerson {
   final String context;
   final bool deceased;
 
+  /// Bundled-asset path (under `flutter/assets/`) to pin as this person's
+  /// avatar at seed time. Null when the entry has no profile photo bound.
+  final String? profilePhotoAsset;
+
   const PoolPerson({
     required this.name,
     required this.relation,
     required this.context,
     required this.deceased,
+    required this.profilePhotoAsset,
   });
 
   factory PoolPerson.fromJson(Map<String, dynamic> json) {
@@ -695,6 +896,7 @@ class PoolPerson {
       relation: json['relation'] as String?,
       context: _str(json, 'context'),
       deceased: json['deceased'] == true,
+      profilePhotoAsset: json['profile_photo'] as String?,
     );
   }
 }
@@ -705,11 +907,16 @@ class PoolMemory {
   final String? date;
   final String? withPerson;
 
+  /// Bundled-asset path (under `flutter/assets/`) attached to the memory at
+  /// seed time. Null when the entry ships no memory photo.
+  final String? photoAsset;
+
   const PoolMemory({
     required this.title,
     required this.description,
     required this.date,
     required this.withPerson,
+    required this.photoAsset,
   });
 
   factory PoolMemory.fromJson(Map<String, dynamic> json) {
@@ -718,6 +925,7 @@ class PoolMemory {
       description: json['description'] as String,
       date: json['date'] as String?,
       withPerson: json['with'] as String?,
+      photoAsset: json['photo'] as String?,
     );
   }
 }

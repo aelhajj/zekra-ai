@@ -1,7 +1,7 @@
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entities.dart';
@@ -59,22 +59,27 @@ class ZekraStore extends _ZekraStoreBoxes
 
   /// Wipe every ObjectBox row. The downloaded Gemma `.litertlm` and ArcFace
   /// `.onnx` live outside ObjectBox and are untouched.
+  ///
+  /// Bundling all 13 `removeAll`s in a single write txn (c55a24d) regressed
+  /// reset on-device — entityChanges fires once at commit with the union of
+  /// touched types, and at least one downstream snapshot read threw on the
+  /// intermediate state, rolling the whole txn back so nothing actually
+  /// cleared. Keep them as independent writes (the pre-c55a24d shape) — it
+  /// worked and the cost is just N commits instead of 1.
   void wipeAll() {
-    store.runInTransaction(TxMode.write, () {
-      personBox.removeAll();
-      photoBox.removeAll();
-      faceBox.removeAll();
-      memoryBox.removeAll();
-      eventBox.removeAll();
-      reminderBox.removeAll();
-      noteBox.removeAll();
-      medScheduleBox.removeAll();
-      medLogBox.removeAll();
-      relationshipBox.removeAll();
-      settingsBox.removeAll();
-      patientProfileBox.removeAll();
-      placeBox.removeAll();
-    });
+    personBox.removeAll();
+    photoBox.removeAll();
+    faceBox.removeAll();
+    memoryBox.removeAll();
+    eventBox.removeAll();
+    reminderBox.removeAll();
+    noteBox.removeAll();
+    medScheduleBox.removeAll();
+    medLogBox.removeAll();
+    relationshipBox.removeAll();
+    settingsBox.removeAll();
+    patientProfileBox.removeAll();
+    placeBox.removeAll();
   }
 
   void close() => store.close();

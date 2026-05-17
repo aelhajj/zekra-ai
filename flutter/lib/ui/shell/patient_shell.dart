@@ -104,8 +104,11 @@ class _PatientShellState extends ConsumerState<PatientShell> {
                             _openChat(context, initialMessage: text);
                           }
                         },
-                        onIdentify: () =>
-                            _openChat(context, initialMessage: "Who's with me?"),
+                        onIdentify: () => _openChat(
+                          context,
+                          initialMessage: "Who's with me?",
+                          initialToolInvoke: 'whos_with_me',
+                        ),
                         onHelp: () => Navigator.of(context).push(
                           MaterialPageRoute<void>(
                             builder: (_) => const HelpScreen(),
@@ -148,6 +151,7 @@ class _PatientShellState extends ConsumerState<PatientShell> {
     BuildContext context, {
     String? initialMessage,
     bool startListening = false,
+    String? initialToolInvoke,
   }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -156,6 +160,7 @@ class _PatientShellState extends ConsumerState<PatientShell> {
           body: ChatTab(
             initialMessage: initialMessage,
             startListening: startListening,
+            initialToolInvoke: initialToolInvoke,
           ),
         ),
       ),

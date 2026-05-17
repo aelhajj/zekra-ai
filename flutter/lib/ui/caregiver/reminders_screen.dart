@@ -55,14 +55,16 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
       // marked done so the notification and the store stay in lock-step.
       live.done = false;
       live.updatedAt = DateTime.now().toIso8601String();
-      try {
-        await _scheduler.scheduleReminder(live);
-      } on ReminderScheduleException catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Couldn't reschedule: ${e.message}")),
-        );
-        return;
+      if (live.triggerAt != null) {
+        try {
+          await _scheduler.scheduleReminder(live);
+        } on ReminderScheduleException catch (e) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Couldn't reschedule: ${e.message}")),
+          );
+          return;
+        }
       }
       _store.putReminder(live);
     } else {
@@ -447,7 +449,9 @@ class _ReminderFormPageState extends ConsumerState<_ReminderFormPage> {
       // across edits, so a stale notification would fire alongside the new one.
       await _scheduler.cancelReminder(uid);
       _store.putReminder(reminder);
-      if (!reminder.done) await _scheduler.scheduleReminder(reminder);
+      if (!reminder.done && reminder.triggerAt != null) {
+        await _scheduler.scheduleReminder(reminder);
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _isSaving = false);

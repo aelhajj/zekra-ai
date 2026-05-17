@@ -193,4 +193,26 @@ abstract final class RelationRole {
       _ => null,
     };
   }
+
+  /// Returns `'male' | 'female' | null` when the alias is gender-specific
+  /// (brother, sister, mom, dad, son, daughter, husband, wife). Used to
+  /// narrow [findPeopleByRelationToSelf] results so "my brother" never
+  /// surfaces sisters and vice versa. Null = no gender constraint.
+  static String? genderHintFromAlias(String input) {
+    var lower = input.trim().toLowerCase();
+    if (lower.startsWith('my ')) lower = lower.substring(3);
+    return switch (lower) {
+      'mom' || 'mum' || 'mama' || 'mother' || 'maman' || 'maa' ||
+      'daughter' || 'daughters' ||
+      'wife' || 'femme' ||
+      'sister' || 'sis' || 'sisters' =>
+        'female',
+      'dad' || 'papa' || 'father' || 'père' || 'baba' ||
+      'son' || 'sons' ||
+      'husband' || 'mari' ||
+      'brother' || 'bro' || 'brothers' =>
+        'male',
+      _ => null,
+    };
+  }
 }

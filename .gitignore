@@ -280,3 +280,18 @@ flutter/assets/**/*.bak_*
 MORNING_REPORT*.md
 SESSION_HANDOFF*.md
 docs/corpus-cleanup-*.md
+
+# Demo photos — PII / personal, never in git. Caregiver loads them at
+# runtime; the bundled-asset path stays empty.
+rosa_demo/
+flutter/assets/rosa_demo/
+
+# Local screenshots from manual QA runs.
+screenshots/
+
+# Per-edit backup snapshots (e.g. system.md.pre_charnorm_2026_05_17,
+# *.pre_artifact_strip_*, *.shortened_*). Created ad-hoc before
+# destructive edits; never committed.
+*.pre_charnorm_*
+*.pre_artifact_strip_*
+*.shortened_*

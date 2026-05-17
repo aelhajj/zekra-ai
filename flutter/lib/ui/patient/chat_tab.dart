@@ -25,10 +25,16 @@ class ChatTab extends StatefulWidget {
   final String? initialMessage;
   final bool startListening;
 
+  /// Auto-dispatch this tool on first frame instead of routing
+  /// `initialMessage` through the model. Used by the Today-tab "Who's with me"
+  /// tile so the always-fires intent matches the camera button's direct path.
+  final String? initialToolInvoke;
+
   const ChatTab({
     super.key,
     this.initialMessage,
     this.startListening = false,
+    this.initialToolInvoke,
   });
 
   @override
@@ -46,9 +52,23 @@ class _ChatTabState extends State<ChatTab> {
   bool _listening = false;
   bool _speakReplies = false;
 
+  // Hands-free: after each assistant reply (and after TTS, if on) the mic
+  // re-arms so the patient can keep talking without tapping. Flipped off
+  // when the patient taps the mic to mute themselves, back on when they
+  // tap it on. Defaults to `widget.startListening` — entering chat via
+  // "Tap to talk" opts in, opening it any other way doesn't.
+  bool _micAutoMode = false;
+
   // Serializes _send() calls so a voice message landing during an in-flight
   // reply is queued, not dropped.
   Future<void> _sendChain = Future.value();
+
+  // Short pause between rendering the assistant bubble and starting TTS so
+  // the patient sees the message land before the voice begins. Cancelled
+  // when a new send fires, the user mutes, or the tab disposes — otherwise
+  // a stale reply could speak after the patient already moved on.
+  static const _ttsLeadIn = Duration(milliseconds: 500);
+  Timer? _ttsSpeakDelay;
 
   late final ZekraStore _store;
   late final PatientProfileRepository _profileRepo;
@@ -66,9 +86,16 @@ class _ChatTabState extends State<ChatTab> {
     _profileRepo = PatientProfileRepository(_store);
     _settingsRepo = SettingsRepository(_store);
     _speakReplies = _settingsRepo.get()?.speakRepliesEnabled ?? false;
-    if (_speakReplies) {
-      unawaited(_tts.warmUp());
-    }
+    // Voice-in → voice-out: arriving via "Tap to talk" implies the patient
+    // wants the spoken loop. Don't persist the toggle though — leaving chat
+    // shouldn't change what the speaker icon shows next time.
+    if (widget.startListening) _speakReplies = true;
+    // Pre-warm TTS regardless of the current toggle: the patient can flip
+    // the speaker on mid-conversation, and we want the first reply to read
+    // aloud without paying the ~500-1000 ms platform cold-start. Cheap when
+    // unused (no audio plays until speak()).
+    unawaited(_tts.warmUp());
+    _micAutoMode = widget.startListening;
     _locationService = LocationService(_store);
     // Reuse the process-wide ChatAgent so the macOS DDS harness drives the
     // same instance the UI uses.
@@ -79,7 +106,16 @@ class _ChatTabState extends State<ChatTab> {
       ..recreateSession = _recreateSession
       ..showCapabilities = _showCapabilities;
 
-    if (widget.initialMessage != null && widget.initialMessage!.isNotEmpty) {
+    if (widget.initialToolInvoke != null && widget.initialToolInvoke!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final pending = _sendChain;
+        _sendChain = pending.then((_) => _invokeToolDirect(
+              userText: widget.initialMessage ?? _whosWithMePrompt,
+              toolName: widget.initialToolInvoke!,
+            ));
+      });
+    } else if (widget.initialMessage != null && widget.initialMessage!.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _controller.text = widget.initialMessage!;
         _send();
@@ -106,9 +142,7 @@ class _ChatTabState extends State<ChatTab> {
       caregiverPhone: caregiverPhone,
       caregiverName: caregiverName,
     );
-    final patientName = profile?.preferredName.isNotEmpty == true
-        ? profile!.preferredName
-        : (profile?.name ?? '');
+    final patientName = profile?.name ?? '';
     await gemmaService.startSession(
       systemInstruction: buildSystemPrompt(
         now: DateTime.now(),
@@ -140,6 +174,12 @@ class _ChatTabState extends State<ChatTab> {
   }
 
   Future<void> _sendOnce(String text) async {
+    // Cancel any pending TTS from the prior turn so a stale reply doesn't
+    // start speaking after the patient already moved on, and stop in-flight
+    // playback for the same reason.
+    _ttsSpeakDelay?.cancel();
+    _ttsSpeakDelay = null;
+    unawaited(_tts.stop());
     setState(() {
       _messages.add(DisplayMessage(role: 'user', text: text));
       _sending = true;
@@ -168,16 +208,7 @@ class _ChatTabState extends State<ChatTab> {
           ),
         );
       });
-      if (_speakReplies) {
-        unawaited(
-          _tts
-              .speak(reply)
-              .catchError(
-                (Object e, StackTrace s) =>
-                    debugPrint('chat_tab: tts.speak failed: $e\n$s'),
-              ),
-        );
-      }
+      _speakThenRearmMic(reply);
     } catch (e, s) {
       debugPrint('chat_tab: send failed: $e\n$s');
       final reason = _gentleReasonFor(e);
@@ -196,10 +227,97 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
+  /// Camera button is an always-fires whos_with_me — bypass the model's
+  /// routing decision (which only triggered ~half the time on terse prompts)
+  /// and dispatch the tool directly via ChatAgent.invokeTool. Mirrors
+  /// _sendOnce's UI flow so the message bubble + attachments + TTS still happen.
   Future<void> _onCameraTap() async {
     if (_sending) return;
-    _controller.text = _whosWithMePrompt;
-    await _send();
+    final pending = _sendChain;
+    _sendChain = pending.then((_) => _invokeToolDirect(
+          userText: _whosWithMePrompt,
+          toolName: 'whos_with_me',
+        ));
+    await _sendChain;
+  }
+
+  Future<void> _invokeToolDirect({
+    required String userText,
+    required String toolName,
+    Map<String, dynamic> toolArgs = const {},
+  }) async {
+    _ttsSpeakDelay?.cancel();
+    _ttsSpeakDelay = null;
+    unawaited(_tts.stop());
+    setState(() {
+      _messages.add(DisplayMessage(role: 'user', text: userText));
+      _sending = true;
+    });
+    _scrollToBottom();
+    try {
+      await _ensureSession();
+      final (location, distanceKm) = await (
+        _locationService.inferLocation(),
+        _locationService.distanceFromHomeKm(),
+      ).wait;
+      _agent.currentLocation = location;
+      _agent.distanceFromHomeKm = distanceKm;
+      final reply = await _agent.invokeTool(
+        userText: userText,
+        toolName: toolName,
+        toolArgs: toolArgs,
+      );
+      final attachments = _agent.lastAttachments;
+      if (!mounted) return;
+      setState(() {
+        _messages.add(
+          DisplayMessage(
+            role: 'assistant',
+            text: reply,
+            attachments: attachments,
+          ),
+        );
+      });
+      _speakThenRearmMic(reply);
+    } catch (e, s) {
+      debugPrint('chat_tab: invokeToolDirect($toolName) failed: $e\n$s');
+      final reason = _gentleReasonFor(e);
+      if (!mounted) return;
+      setState(() {
+        _messages.add(
+          DisplayMessage(
+            role: 'assistant',
+            text: 'Sorry — $reason. Please try again.',
+          ),
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _sending = false);
+      _scrollToBottom();
+    }
+  }
+
+  // Schedules the assistant reply for spoken playback (if the speaker is on)
+  // after a brief lead-in, then re-arms the mic if the patient is in
+  // hands-free mode. The TTS speak is *awaited* so the mic restart waits
+  // for playback to finish — otherwise the recognizer captures the speaker
+  // output as new patient speech. flutter_tts resolves speak() when the
+  // platform's completion/cancel/error handler fires (see TtsService).
+  void _speakThenRearmMic(String reply) {
+    _ttsSpeakDelay?.cancel();
+    _ttsSpeakDelay = Timer(_ttsLeadIn, () async {
+      if (!mounted) return;
+      if (_speakReplies) {
+        try {
+          await _tts.speak(reply);
+        } catch (e, s) {
+          debugPrint('chat_tab: tts.speak failed: $e\n$s');
+        }
+      }
+      if (mounted && _micAutoMode && !_listening && !_sending) {
+        unawaited(_onMicTap());
+      }
+    });
   }
 
   Future<void> _onSpeakerTap() async {
@@ -208,6 +326,10 @@ class _ChatTabState extends State<ChatTab> {
     if (_speakReplies) {
       unawaited(_tts.warmUp());
     } else {
+      // Cancel any pending lead-in so a muted reply can't fire through
+      // after the toggle, and stop anything currently playing.
+      _ttsSpeakDelay?.cancel();
+      _ttsSpeakDelay = null;
       await _tts.stop();
     }
   }
@@ -216,11 +338,16 @@ class _ChatTabState extends State<ChatTab> {
   // next message while the model is still answering.
   Future<void> _onMicTap() async {
     if (_listening) {
+      // Tap-off also disables hands-free so the next reply doesn't spring
+      // the mic back on against the patient's just-expressed wish.
       setState(() => _listening = false);
+      _micAutoMode = false;
       await _speech.cancel();
       return;
     }
     setState(() => _listening = true);
+    // Manual tap-on opts back into hands-free for subsequent replies.
+    _micAutoMode = true;
     await _speech.start(
       // 3s silence is the dementia-care UX rule of thumb: long enough for
       // word-finding, short enough that a finished sentence still feels snappy.
@@ -339,6 +466,7 @@ class _ChatTabState extends State<ChatTab> {
   void dispose() {
     // Cancel speech + TTS FIRST so late platform callbacks land after
     // `mounted` is false and skip the disposed controllers.
+    _ttsSpeakDelay?.cancel();
     _speech.cancel();
     _tts.stop();
     // Null the shared-agent callbacks we wired in initState so a later

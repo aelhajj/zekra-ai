@@ -15,11 +15,17 @@ class PhotoActionSheet extends StatelessWidget {
   final ZekraStore store;
   final VoidCallback onChanged;
 
+  /// When non-null, shows a "Set as profile photo" action that pins the face
+  /// crop of this person inside [photo] as their avatar across the app.
+  /// Null in surfaces that aren't person-scoped (e.g. orphaned photo lists).
+  final PersonEntity? person;
+
   const PhotoActionSheet({
     super.key,
     required this.photo,
     required this.store,
     required this.onChanged,
+    this.person,
   });
 
   Future<void> _editMemory(BuildContext context) async {
@@ -79,12 +85,40 @@ class PhotoActionSheet extends StatelessWidget {
     if (context.mounted) Navigator.of(context).pop();
   }
 
+  // Picks the face of [person] inside this photo (highest detection score
+  // when the photo has multiple crops of them). Null when this person isn't
+  // tagged in this photo — used to hide the "Set as profile photo" action.
+  FaceDetectionEntity? _faceForPerson() {
+    if (person == null) return null;
+    final faces = store
+        .facesForPhoto(photo.uid)
+        .where((f) => f.person.target?.uid == person!.uid)
+        .toList()
+      ..sort((a, b) => b.detectionScore.compareTo(a.detectionScore));
+    return faces.firstOrNull;
+  }
+
+  Future<void> _setAsProfilePhoto(BuildContext context) async {
+    final face = _faceForPerson();
+    if (face == null || person == null) return;
+    store.setPrimaryFace(person!.uid, face.uid);
+    onChanged();
+    if (!context.mounted) return;
+    Navigator.of(context).pop();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text("Profile photo set for ${person!.name}")),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final attached = store.memoriesForPhoto(photo.uid).firstOrNull;
     final media = MediaQuery.of(context);
+    final personFace = _faceForPerson();
+    final isAlreadyPrimary =
+        personFace != null && person?.primaryFaceUid == personFace.uid;
 
     // viewInsets covers the keyboard; viewPadding covers the system nav bar.
     // Add both so the Delete button is never clipped by Android's 3-button
@@ -146,6 +180,24 @@ class PhotoActionSheet extends StatelessWidget {
                 ),
                 label: Text(attached == null ? 'Add memory' : 'Edit memory'),
               ),
+              if (personFace != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: isAlreadyPrimary
+                      ? null
+                      : () => _setAsProfilePhoto(context),
+                  icon: Icon(
+                    isAlreadyPrimary
+                        ? Icons.check_circle
+                        : Icons.account_circle_outlined,
+                  ),
+                  label: Text(
+                    isAlreadyPrimary
+                        ? 'Profile photo for ${person!.name}'
+                        : 'Set as ${person!.name}\'s profile photo',
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: () => _confirmDelete(context),

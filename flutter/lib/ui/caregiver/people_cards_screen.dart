@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+import '../shared/avatar_thumb.dart';
 import '../shared/gradient_avatar.dart';
 
 import '../../auth/app_mode.dart';
@@ -13,6 +14,7 @@ import '../../models/entities.dart';
 import '../../vision/relations.dart';
 import 'manage_tab.dart';
 import 'memories_screen.dart';
+import 'people_graph_screen.dart' show AddRelativeSheet;
 import 'person_profile_screen.dart';
 
 /// Card grid view of the patient's people graph. Each card shows the
@@ -144,11 +146,20 @@ class _PeopleCardsScreenState extends ConsumerState<PeopleCardsScreen> {
                     color: Theme.of(context).colorScheme.primary,
                   ),
                 ),
+                IconButton(
+                  tooltip: 'Add photos',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _openPhotoIngest(context),
+                  icon: Icon(
+                    PhosphorIconsDuotone.imagesSquare,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
                 const SizedBox(width: 4),
                 FilledButton.icon(
-                  onPressed: () => _openPhotoIngest(context),
-                  icon: const Icon(PhosphorIconsDuotone.imagesSquare, size: 20),
-                  label: const Text('Add photos'),
+                  onPressed: () => _openAddPerson(context),
+                  icon: const Icon(Icons.person_add_alt_1, size: 20),
+                  label: const Text('Add person'),
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
                         horizontal: 16, vertical: 12),
@@ -212,6 +223,22 @@ class _PeopleCardsScreenState extends ConsumerState<PeopleCardsScreen> {
           body: const ManageTab(),
         ),
       ),
+    );
+  }
+
+  Future<void> _openAddPerson(BuildContext context) async {
+    final self = ref.read(zekraStoreProvider).selfPerson();
+    if (self == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Finish patient onboarding first.'),
+        ),
+      );
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (_) => AddRelativeSheet(anchor: self),
     );
   }
 }
@@ -295,13 +322,7 @@ class _PersonRow extends StatelessWidget {
     required this.onTap,
   });
 
-  String? _bestThumbnailPath() {
-    if (person.faceDetections.isEmpty) return null;
-    final sorted = person.faceDetections.toList()
-      ..sort((a, b) => b.detectionScore.compareTo(a.detectionScore));
-    final path = sorted.first.thumbnailPath;
-    return path.isEmpty ? null : path;
-  }
+  String? _bestThumbnailPath() => pickAvatarThumb(person);
 
   String? _relation() {
     if (person.isSelf) return 'the patient';
