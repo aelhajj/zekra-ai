@@ -22,8 +22,8 @@ import 'person_profile_screen/person_profile_helpers.dart';
 /// `graphview`'s Buchheim-Walker algorithm centered on SELF. Non-kin (doctor,
 /// friend, neighbor, caregiver) render in a separate Social cluster strip.
 ///
-/// See docs/decisions.md § 2026-04-27 for the rendering algorithm and the
-/// MVP happy-path scope (no remarriage, no half/step distinctions).
+/// See docs/decisions.md for the rendering algorithm. Current scope is the
+/// happy path: no remarriage, no half/step distinctions.
 class PeopleGraphScreen extends ConsumerStatefulWidget {
   /// When true, drops the [Scaffold] + [AppBar] chrome so the screen can be
   /// embedded inside a [TabBarView] (the parent shell owns the AppBar).
@@ -192,8 +192,7 @@ class _GraphBody extends StatelessWidget {
 //
 // Spouse edges are an undirected lateral relation that breaks Buchheim-Walker's
 // strict tree assumption. Pre-pass collapses each married pair into one render
-// unit so the layout sees a clean tree of units. See docs/decisions.md
-// § 2026-04-27 § Rendering.
+// unit so the layout sees a clean tree of units.
 
 class _BuiltGraph {
   final Graph graph;
@@ -206,7 +205,7 @@ _BuiltGraph _buildGraph(RelationGraphSnapshot snapshot) {
   final unitByPersonUid = <String, _Unit>{};
   final unitById = <String, _Unit>{};
 
-  // Index spouse edges. MVP happy-path: each person has at most one spouse
+  // Index spouse edges. Invariant: each person has at most one spouse
   // (debug-asserted in `ZekraStore.writeRelationship`).
   final spousePairs = <String, String>{};
   for (final edge in snapshot.relationships) {
@@ -956,12 +955,8 @@ class _ConnectionChip extends StatelessWidget {
 
 // ─── EditSelfRelationshipDialog ──────────────────────────────────────────────
 //
-// Set or replace the relationship between SELF and an existing person. Used
-// to fix up rows that landed without a kinship edge (e.g. older clusters
-// labeled before the ingest pipeline started writing relationships, or
-// people added before the gender field existed). Replaces — doesn't stack —
-// any prior SELF↔person edge so picking "Sister" after "Sibling" doesn't
-// leave both rows behind.
+// Set or replace the SELF↔person relationship. Replaces (doesn't stack) any
+// prior edge so role changes overwrite cleanly.
 
 class EditSelfRelationshipDialog extends ConsumerStatefulWidget {
   final PersonEntity person;

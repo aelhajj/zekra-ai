@@ -59,9 +59,8 @@ mixin MedsMixin on _ZekraStoreBoxes, RemindersMixin {
 
   /// Dedupes double-taps within [_medLogDedupeWindow] — AD patients often
   /// re-tap "Taken" and a duplicate log is silent overdose-risk in the
-  /// adherence display. Skipped doses bypass dedupe (a skip right after a
-  /// taken log is intentional). [schedule] is required: the ToOne getter
-  /// throws on a fresh entity and used to silently kill the Taken tap.
+  /// adherence display. Skipped doses bypass dedupe. [schedule] is required:
+  /// the ToOne getter throws on a fresh entity.
   /// Pass [scheduler] to cancel same-day reminders auto-closed by this dose.
   Future<int> putMedLog(
     MedLogEntity log, {
@@ -132,7 +131,7 @@ List<MedLogEntity> logsForSchedule(String scheduleUid, {bool todayOnly = false})
   /// Today's unlogged doses regardless of time-of-day — accepts verbal
   /// "I took my pills" including early ("8:45 for the 9am") and confused-
   /// patient (1am claim about today's 9am) cases. Distinct from
-  /// [unverifiedDosesToday]'s 6h gate, which rejected early confirmations.
+  /// [unverifiedDosesToday]'s 6h gate.
   List<DateTime> claimableDosesToday(MedScheduleEntity schedule) =>
       _pendingDosesToday(schedule, minPastDue: null);
 

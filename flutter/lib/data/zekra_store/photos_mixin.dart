@@ -9,18 +9,13 @@ mixin PhotosMixin on _ZekraStoreBoxes {
 
   List<PhotoEntity> listPhotos() => photoBox.getAll();
 
-  // Sync (and no txn wrap): the c55a24d version bundled face + memory +
-  // photo writes into one txn and went async to do file IO outside it. The
-  // only caller — photo_action_sheet — was a fire-and-forget that didn't
-  // await, so the dialog popped before the commit landed and entityChanges
-  // missed the listening screen. Pre-c55a24d shape is enough; orphan thumbs
-  // on disk are cheap and the reset path nukes them anyway.
+  // Sync and unwrapped: callers are fire-and-forget, so we need entityChanges
+  // to fire before the calling widget pops. Orphan thumbs on disk are cheap.
   void deletePhoto(String uid) {
     final photo = getPhotoByUid(uid);
     if (photo == null) return;
-    // Query faces directly by relation — more reliable than the @Backlink
-    // ToMany which requires the entity to be fully attached and can miss
-    // faces if the lazy-load hasn't been triggered yet.
+    // Query faces directly by relation — the @Backlink ToMany requires the
+    // entity to be fully attached and can miss lazy-loaded rows.
     final faces = faceBox
         .query(FaceDetectionEntity_.photo.equals(photo.obxId))
         .build()
@@ -30,8 +25,8 @@ mixin PhotosMixin on _ZekraStoreBoxes {
       faceBox.remove(face.obxId);
     }
     photoBox.remove(photo.obxId);
-    // Clear primaryFaceUid on any person whose avatar was one of the deleted
-    // faces — otherwise the person card keeps showing a stale thumbnail.
+    // Clear primaryFaceUid on any person pointing at a deleted face so the
+    // card doesn't render a stale thumbnail.
     if (deletedFaceUids.isEmpty) return;
     final affected = personBox
         .getAll()

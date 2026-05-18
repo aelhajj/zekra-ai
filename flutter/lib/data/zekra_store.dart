@@ -60,12 +60,9 @@ class ZekraStore extends _ZekraStoreBoxes
   /// Wipe every ObjectBox row. The downloaded Gemma `.litertlm` and ArcFace
   /// `.onnx` live outside ObjectBox and are untouched.
   ///
-  /// Bundling all 13 `removeAll`s in a single write txn (c55a24d) regressed
-  /// reset on-device — entityChanges fires once at commit with the union of
-  /// touched types, and at least one downstream snapshot read threw on the
-  /// intermediate state, rolling the whole txn back so nothing actually
-  /// cleared. Keep them as independent writes (the pre-c55a24d shape) — it
-  /// worked and the cost is just N commits instead of 1.
+  /// Each `removeAll` runs as an independent write — wrapping them in a single
+  /// txn rolls back the whole reset if any downstream snapshot read throws on
+  /// the intermediate state.
   void wipeAll() {
     personBox.removeAll();
     photoBox.removeAll();

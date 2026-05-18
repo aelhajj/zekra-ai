@@ -255,27 +255,21 @@ Future<DemoSeedSummary> seedDemoFamily(
 }
 
 /// Wipes the people graph + transient data and re-seeds from a JSON pool
-/// entry. Used by the SFT data-gen pipeline to rotate the patient profile
-/// per scenario batch. Keeps photos/faces so ArcFace fixtures survive swaps.
+/// entry. Keeps photos/faces so ArcFace fixtures survive swaps.
 /// `poolEntry` schema: see `data/finetune/synthetic/enriched_pool.py`.
 Future<DemoSeedSummary> seedFromPoolEntry({
   required ZekraStore store,
   required Map<String, dynamic> poolEntry,
 }) async {
-  // Parse the JSON shape once at the boundary into typed records — every
-  // downstream access is then statically checked. Raw `entry as Map<String,
-  // dynamic>` access inside the loops was the previous source of "looks fine
-  // until a single field is missing in production data" bugs.
+  // Parse the JSON shape once at the boundary into typed records so every
+  // downstream access is statically checked.
   final entry = PoolEntry.fromJson(poolEntry);
 
   const uuid = Uuid();
 
-  // Was wrapped in a single runInTransaction (c55a24d) for atomicity across
-  // the pool swap — but bundling 6+ box types into one commit collapsed all
-  // the per-type entityChanges emits into a single union event, and the
-  // patient screens' broadcast watchers ended up re-emitting one stale
-  // snapshot. Looser writes (per-call commits) give per-type emits and the
-  // reactive UI refreshes correctly.
+  // Per-call commits (not a single wrapping txn) so each box type emits its
+  // own entityChanges event — bundling collapses them into one union emit
+  // and the reactive UI sees a stale snapshot.
   final base = _seedFromPoolEntryInTransaction(
     store: store,
     entry: entry,
@@ -308,10 +302,8 @@ Future<DemoSeedSummary> seedFromPoolEntry({
 /// synthetic [FaceDetectionEntity] (no embedding — just enough metadata for
 /// avatars and the "set as profile photo" picker to find it).
 ///
-/// Face recognition / ArcFace embedding is intentionally skipped: these are
-/// demo-screenshot photos, not faces the patient will be asked to identify.
-/// If the embedder is later run over the docs dir, it'll pick these up via
-/// the regular ingest path.
+/// ArcFace embedding is skipped here: these are seed photos. The embedder
+/// will pick them up via the regular ingest path if later re-run.
 Future<({int photos, int faces})> _attachSeedPoolAssetPhotos({
   required ZekraStore store,
   required PoolEntry entry,
@@ -447,9 +439,8 @@ DemoSeedSummary _seedFromPoolEntryInTransaction({
   required Uuid uuid,
 }) {
   // ─── Wipe transient graph ────────────────────────────────────────────────
-  // Pool entries now carry their own med_schedules / reminders / events_today,
-  // so we wipe meds too. Photos/faces are KEPT so the ArcFace embedder rows
-  // stay valid across pool swaps.
+  // Pool entries carry their own meds/reminders/events_today, so wipe those.
+  // Photos/faces are KEPT so ArcFace embedder rows survive pool swaps.
   store.personBox.query(PersonEntity_.isSelf.equals(false)).build().remove();
   store.memoryBox.removeAll();
   store.eventBox.removeAll();
@@ -463,12 +454,11 @@ DemoSeedSummary _seedFromPoolEntryInTransaction({
   final repo = PatientProfileRepository(store);
   final existingProfile = repo.get();
   final profile = existingProfile ?? PatientProfileEntity(name: entry.name);
-  // Pool entries store `caregiver` as a narrative label ("daughter Sofía"),
-  // but `PatientProfileEntity.caregiverName` doubles as the row that
+  // Pool entries store `caregiver` as a narrative label (e.g. "daughter X"),
+  // but `PatientProfileEntity.caregiverName` is also the row that
   // `PatientProfileRepository._upsertCaregiverPerson` auto-creates a Person
-  // from. Save the profile with caregiverName empty so the upsert skips;
-  // the people loop below already creates the real caregiver. The bare
-  // caregiver name + edge get written after the loop.
+  // from. Save the profile with caregiverName empty so the upsert skips —
+  // the people loop below creates the real caregiver.
   final seededNames = entry.people.map((p) => p.name).toSet();
   String caregiverName = entry.caregiverLabel.trim();
   final parts = caregiverName.split(RegExp(r'\s+'));

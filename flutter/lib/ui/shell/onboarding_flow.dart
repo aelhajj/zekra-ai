@@ -13,20 +13,19 @@ import 'patient_profile_form.dart';
 
 // First-launch flow. Six steps:
 //   1. Welcome
-//   2. Patient profile (name + preferred name + DOB + description + address)
-//   3. Emergency contact (name + phone + relationship)
-//   4. Try sample family (optional — load demo people / memories / events)
+//   2. Try sample family (optional — pre-fills profile + seeds demo data)
+//   3. Patient profile (name + preferred name + DOB + description + address)
+//   4. Emergency contact (name + phone + relationship)
 //   5. Set caregiver PIN
 //   6. Confirm caregiver PIN
 //
 // On finish, calls AppModeController.completeOnboarding(profile, pin) which
 // writes both entities and transitions the shell to patient mode.
 //
-// Step 4 needs the SELF [PersonEntity] to exist (seedDemoFamily refuses
-// otherwise), so when the user lands on it we save the in-progress profile
-// early via `patientProfileProvider.save`. `completeOnboarding` at the end
-// re-saves the same entity, which is idempotent in
-// PatientProfileRepository.save (matches obxId).
+// The sample-family step runs BEFORE the forms so the user can opt in without
+// typing first. Loading the sample writes a placeholder SELF, seeds the
+// sample family, and pre-fills the draft with a matching persona for the
+// review/edit forms. Skipping proceeds with empty forms.
 
 class OnboardingFlow extends ConsumerStatefulWidget {
   const OnboardingFlow({super.key});
@@ -44,7 +43,6 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
   String? _pinError;
 
   static const _stepCount = 6;
-  static const _sampleFamilyStepIndex = 3;
 
   void _next() {
     if (_step >= _stepCount - 1) return;
@@ -54,13 +52,6 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
       duration: const Duration(milliseconds: 250),
       curve: Curves.easeOut,
     );
-    // Entering the sample-family step requires SELF to exist for
-    // seedDemoFamily — save the in-progress profile now. Re-saving at
-    // completeOnboarding is harmless (PatientProfileRepository matches the
-    // obxId and updates in place).
-    if (_step == _sampleFamilyStepIndex) {
-      ref.read(patientProfileProvider.notifier).save(_draft.toEntity());
-    }
   }
 
   void _back() {
@@ -151,6 +142,11 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
                 onPageChanged: (i) => setState(() => _step = i),
                 children: [
                   _WelcomeStep(onNext: _next),
+                  _SampleFamilyStep(
+                    draft: _draft,
+                    onSampleLoaded: () => setState(() {}),
+                    onContinue: _next,
+                  ),
                   _ProfileStep(
                     draft: _draft,
                     valid: _profileValid,
@@ -162,7 +158,6 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
                     onChanged: () => setState(() {}),
                     onNext: _next,
                   ),
-                  _SampleFamilyStep(onContinue: _next),
                   _PinStep(
                     title: 'Choose a caregiver PIN',
                     subtitle:
@@ -655,8 +650,14 @@ class _EmergencyStep extends StatelessWidget {
 // ─── Step 4: Try sample family (optional) ────────────────────────────────────
 
 class _SampleFamilyStep extends ConsumerStatefulWidget {
+  final PatientProfileDraft draft;
+  final VoidCallback onSampleLoaded;
   final VoidCallback onContinue;
-  const _SampleFamilyStep({required this.onContinue});
+  const _SampleFamilyStep({
+    required this.draft,
+    required this.onSampleLoaded,
+    required this.onContinue,
+  });
 
   @override
   ConsumerState<_SampleFamilyStep> createState() => _SampleFamilyStepState();
@@ -678,6 +679,14 @@ class _SampleFamilyStepState extends ConsumerState<_SampleFamilyStep> {
     });
     final store = ref.read(zekraStoreProvider);
     try {
+      // seedDemoFamily requires SELF to exist. The user hasn't reached the
+      // profile form yet, so save a placeholder profile to materialise SELF.
+      // caregiverName MUST be empty here: PatientProfileRepository auto-
+      // creates a Person row for the caregiver, which would trip
+      // seedDemoFamily's "non-SELF Person exists" refusal.
+      final placeholder = widget.draft.toEntity()..caregiverName = '';
+      ref.read(patientProfileProvider.notifier).save(placeholder);
+
       final summary = await seedDemoFamily(
         store,
         embedder: faceEmbedder,
@@ -687,6 +696,26 @@ class _SampleFamilyStepState extends ConsumerState<_SampleFamilyStep> {
         },
       );
       if (!mounted) return;
+
+      // Pre-fill the draft with a persona that matches the Canadian seed
+      // family — Eleanor is daughter of Helen+Edward, wife of Robert, mother
+      // of Catherine. Catherine doubles as caregiver + emergency contact
+      // (the seed describes her as "lives nearby, visits often"). The user
+      // can edit any of this in the upcoming Profile / Emergency steps.
+      widget.draft
+        ..name = 'Eleanor'
+        ..preferredName = 'Eleanor'
+        ..description = 'You taught grade-three in Toronto for thirty-two '
+            'years. You met Robert at McGill in 1968. You love the maple '
+            'trees in October and Sunday morning radio.'
+        ..homeAddress = 'Toronto, Ontario, Canada'
+        ..caregiverName = 'Catherine'
+        ..caregiverPhone = '416-555-0142'
+        ..emergencyContactName = 'Catherine'
+        ..emergencyContactPhone = '416-555-0142'
+        ..emergencyContactRelationship = 'child';
+      widget.onSampleLoaded();
+
       setState(() {
         _loading = false;
         _loaded = true;
@@ -719,7 +748,7 @@ class _SampleFamilyStepState extends ConsumerState<_SampleFamilyStep> {
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
             children: [
               Text(
-                'Try with sample family?',
+                'Try with a sample family first?',
                 style: theme.textTheme.headlineMedium?.copyWith(
                   fontWeight: FontWeight.w700,
                   height: 1.2,
@@ -727,10 +756,11 @@ class _SampleFamilyStepState extends ConsumerState<_SampleFamilyStep> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Optional. Quickly explore the patient experience with a '
-                'small example family — people, memories, events, reminders, '
-                'and a medication schedule. You can skip this and add real '
-                'family later in caregiver mode.',
+                'Optional. Load a small example family — people, memories, '
+                'events, reminders, and a medication schedule — to explore '
+                "what Zekra feels like. We'll pre-fill the patient profile "
+                'with a matching persona; you can review and edit it in the '
+                'next steps. Skip if you prefer to set up for real.',
                 style: theme.textTheme.bodyLarge?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -761,9 +791,8 @@ class _SampleFamilyStepState extends ConsumerState<_SampleFamilyStep> {
                       ],
                     ),
                     const SizedBox(height: 16),
-                    // Tangible preview of the demo family — counts don't
-                    // convey "your parent will see these faces"; deterministic
-                    // gradient avatars do. Names match seedDemoFamily.
+                    // Avatar preview gives a tangible sense of who will appear
+                    // in the seeded data. Names match seedDemoFamily.
                     SizedBox(
                       height: 48,
                       child: Stack(

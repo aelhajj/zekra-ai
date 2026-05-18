@@ -343,7 +343,7 @@ class _ManageTabState extends State<ManageTab> {
     setState(() {
       // Write the label against the display cluster's root id. Source-cluster
       // entries are cleared so resolution via [_labelFor] stays unambiguous
-      // after edits to a previously-merged group.
+      // across merge edits.
       final review = _state;
       if (review is IngestReview) {
         final redirect = buildRedirectMap(_merges);
