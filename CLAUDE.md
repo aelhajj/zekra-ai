@@ -19,7 +19,7 @@ Alzheimer's care app: a caregiver builds a knowledge graph of the family (people
 - **No stubs** — implement each function/node fully before moving on. Don't scaffold empty-return placeholders
 - **No backward-compat shims** — pre-production project, no deployed users. Just change the code and update all call sites
 - **Explicit naming (PEP 20 / equivalent in Dart)** — spell out identifiers: `detection_score` not `det_score`, `bounding_box` not `bbox`, `embedding` not `emb`, `config` not `cfg`. Exceptions: `id`, `url`, `api`, `json`
-- **Check `docs/` before external searches** — read `docs/domain-model.md`, `docs/resources.md`, and `docs/decisions.md` before searching externally. Extensive research and conventions are already documented
+- **Check `docs/` before external searches** — read `docs/resources.md`, `docs/decisions.md`, and `docs/research-literature-review.md` before searching externally. Extensive research is already documented
 
 ### Two user roles
 - **Patient** — simplified interface, large fonts, two tabs (Today + Stories), chat one tap away. Never quizzed.
@@ -35,7 +35,7 @@ Five top-level concepts, each with a specific role. Don't conflate them:
 - **Event** — dated scheduled thing to attend. E.g. "Dr. appt Tue 3pm".
 - **MedSchedule / MedLog** — medication prescription + per-dose adherence log.
 
-**Before adding a new user-data concept, read [docs/domain-model.md](docs/domain-model.md)** — it has disambiguation examples and explains the `Reminder`-as-surfacing-layer pattern. Architectural rationale in [docs/decisions.md](docs/decisions.md) under the 2026-04-12 naming decision.
+Architectural rationale in [docs/decisions.md](docs/decisions.md) under the 2026-04-12 naming decision.
 
 ## Stack at a glance
 
@@ -43,7 +43,7 @@ Five top-level concepts, each with a specific role. Don't conflate them:
 - **LLM:** Gemma 4 E2B / E4B via `flutter_gemma` on a `.litertlm` bundle (LiteRT-LM, GPU)
 - **Vision:** Google ML Kit face detection + InsightFace ArcFace (ONNX, 512-dim) via `onnxruntime`
 - **Speech:** `speech_to_text` + `flutter_tts`
-- **Fine-tuning:** Unsloth LoRA → merge → LiteRT-LM export with tokenizer splice. See `notebooks/` and `docs/litertlm-text-finetune-recipe.md`.
+- **Fine-tuning:** Unsloth LoRA → merge → LiteRT-LM export with tokenizer splice. See `notebooks/`.
 
 ## Git workflow
 
@@ -62,11 +62,10 @@ Five top-level concepts, each with a specific role. Don't conflate them:
 ## Documentation
 
 - **Always update docs in the same commit as the code change** — don't leave it for later
-- `docs/domain-model.md` — canonical naming guide (Memory / Note / Reminder / Event / MedSchedule). Update if you change how user data is modeled
 - `docs/decisions.md` — log every architecture/tech decision with reasoning. If you chose X over Y, explain why
 - `docs/resources.md` — log every URL, paper, dataset, tool, or library used. Include license info
-- `docs/dart-conventions.md` — Flutter/Dart code conventions for this project
-- These feed directly into the Kaggle writeup — keeping them current saves time at submission
+- `docs/research-literature-review.md` — clinical/research grounding for design principles
+- decisions.md and resources.md feed directly into the Kaggle writeup — keeping them current saves time at submission
 
 ## Data
 

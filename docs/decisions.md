@@ -910,8 +910,6 @@ Five distinct models, with `Reminder` acting as the unified **proactive surfacin
 ### Mental model
 Think iOS: **Calendar** = Event, **Reminders** = Reminder, **Notes** = Note, **Health** = MedSchedule/MedLog, **Photos/Shared Albums** = Memory, **Notifications** = the Reminder-as-surfacing-layer that ties it all together.
 
-### Canonical reference
-[docs/domain-model.md](domain-model.md) — the "which model do I use?" guide with disambiguation examples. Read that first before modeling new user-facing concepts.
 
 ## 2026-04-12: Langfuse for agent observability
 
@@ -1317,7 +1315,6 @@ The system prompt now carries the patient block (preferredName, description, hom
 
 ### References
 
-- [docs/fine-tuned-gemma4-on-device.md](fine-tuned-gemma4-on-device.md) — the export pipeline that produces our `.litertlm` bundles
 - [LiteRT-LM Cross-Platform C++ API](https://ai.google.dev/edge/litert-lm/cpp) — confirms the bundle's embedded jinja drives native tool parsing
 - [Bring agentic skills to the edge with Gemma 4](https://developers.googleblog.com/bring-state-of-the-art-agentic-skills-to-the-edge-with-gemma-4/) — Google's positioning that Gemma 4 has on-device tool calling
 - [flutter_gemma issue #228 (closed: Not planned)](https://github.com/DenisovAV/flutter_gemma/issues/228) — upstream stance on Gemma-4 wire format support
@@ -1407,5 +1404,5 @@ The two sibling scripts that already worked (`scripts/rebuild_care_bundle.py`, `
 
 ### Companion analysis
 
-[`docs/litertlm-bundle-quantization-2026-05-15.md`](litertlm-bundle-quantization-2026-05-15.md) has the byte-level measurements, the on-device verification logs, and the separate quant-recipe gap analysis that surfaced during the same investigation (base uses INT2/INT4/INT8 mixed; our exports are uniform-bit-width and ~3× larger — partially recipe, partially structural).
+Byte-level measurements, on-device verification logs, and the separate quant-recipe gap analysis (base uses INT2/INT4/INT8 mixed; our exports are uniform-bit-width and ~3× larger — partially recipe, partially structural) surfaced during the same investigation.
 

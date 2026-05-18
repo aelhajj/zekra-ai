@@ -165,6 +165,14 @@ class _ManageTabState extends State<ManageTab> {
   final Map<String, ClusterLabel> _labels = {};
   final List<List<String>> _merges = [];
 
+  // Caregiver-driven splits mutate the cluster list in place. We keep a local
+  // override so the original IngestResult stays immutable.
+  List<Cluster>? _overrideClusters;
+
+  // HNSW candidates for split-produced clusters whose IDs are not in
+  // result.clusterCandidates. Keyed by the new clusterId.
+  final Map<String, List<FaceCandidate>> _splitCandidates = {};
+
   // Multi-select for bulk merge — display cluster ids the caregiver has
   // checkbox-selected. Cleared on reset and after a bulk-merge action.
   final Set<String> _selectedClusterIds = {};
@@ -180,7 +188,48 @@ class _ManageTabState extends State<ManageTab> {
       _state = IngestIdle();
       _labels.clear();
       _merges.clear();
+      _overrideClusters = null;
+      _splitCandidates.clear();
       _selectedClusterIds.clear();
+    });
+  }
+
+  List<Cluster> _activeClusters(IngestReview review) =>
+      _overrideClusters ?? review.result.clusters;
+
+  void _onSplit(String clusterId, Set<String> faceIdsToSplit) {
+    final review = _state;
+    if (review is! IngestReview) return;
+    final clusters = _activeClusters(review);
+    final idx = clusters.indexWhere((c) => c.clusterId == clusterId);
+    if (idx < 0) return;
+    final faceEmbeddings = {
+      for (final d in review.detections) d.faceId: d.embedding,
+    };
+    final faceThumbnails = {
+      for (final d in review.detections) d.faceId: d.thumbnailPath,
+    };
+    final facePhotos = {
+      for (final d in review.detections) d.faceId: d.photoId,
+    };
+    final (trimmed, newCluster) = splitCluster(
+      clusters[idx],
+      faceIdsToSplit,
+      faceEmbeddings: faceEmbeddings,
+      faceThumbnails: faceThumbnails,
+      facePhotos: facePhotos,
+    );
+    final updated = [...clusters];
+    updated[idx] = trimmed;
+    updated.add(newCluster);
+    // Re-run HNSW on both halves so candidate suggestions survive the split.
+    final trimmedCands = searchByVector(_store, trimmed.centroid, topK: 3);
+    final newCands = searchByVector(_store, newCluster.centroid, topK: 3);
+    setState(() {
+      _overrideClusters = updated;
+      _labels[newCluster.clusterId] = SkipLabel();
+      _splitCandidates[trimmed.clusterId] = trimmedCands;
+      _splitCandidates[newCluster.clusterId] = newCands;
     });
   }
 
@@ -205,7 +254,7 @@ class _ManageTabState extends State<ManageTab> {
     final rootB = resolveRoot(bId, redirect);
     if (rootA == rootB) return null; // already merged — no-op, not an error
 
-    final displayClusters = _buildDisplayClusters(review.result.clusters);
+    final displayClusters = _buildDisplayClusters(_activeClusters(review));
     final dcA = displayClusters.firstWhere(
       (dc) => dc.clusterId == rootA,
       orElse: () => _DisplayCluster.empty(rootA),
@@ -298,7 +347,7 @@ class _ManageTabState extends State<ManageTab> {
       final review = _state;
       if (review is IngestReview) {
         final redirect = buildRedirectMap(_merges);
-        for (final c in review.result.clusters) {
+        for (final c in _activeClusters(review)) {
           if (resolveRoot(c.clusterId, redirect) == displayClusterId) {
             _labels[c.clusterId] = label;
           }
@@ -469,7 +518,7 @@ class _ManageTabState extends State<ManageTab> {
     // Two source clusters of the same merged display cluster end up tagged
     // with the same NewPersonLabel/ExistingPersonLabel — applyMerges discards
     // the absorbed one before labeling, so only the surviving root is read.
-    final displayClusters = _buildDisplayClusters(review.result.clusters);
+    final displayClusters = _buildDisplayClusters(_activeClusters(review));
     final resolvedLabels = <String, ClusterLabel>{};
     for (final dc in displayClusters) {
       final label = _labelFor(dc);
@@ -481,7 +530,7 @@ class _ManageTabState extends State<ManageTab> {
     try {
       await applyClusterLabels(
         _store,
-        review.result.clusters,
+        _activeClusters(review),
         resolvedLabels,
         _merges,
         review.detections,
@@ -500,6 +549,7 @@ class _ManageTabState extends State<ManageTab> {
         );
         _labels.clear();
         _merges.clear();
+        _overrideClusters = null;
         _selectedClusterIds.clear();
       });
     } catch (e) {
@@ -522,8 +572,8 @@ class _ManageTabState extends State<ManageTab> {
         IngestReview() => _ReviewPanel(
             review: _state as IngestReview,
             store: _store,
-            displayClusters:
-                _buildDisplayClusters((_state as IngestReview).result.clusters),
+            displayClusters: _buildDisplayClusters(
+                _activeClusters(_state as IngestReview)),
             labelFor: _labelFor,
             pendingPeopleFor: _pendingPeople,
             mergeCount: _merges.length,
@@ -532,6 +582,8 @@ class _ManageTabState extends State<ManageTab> {
             onMerge: _onMerge,
             onUnmerge: _onUnmerge,
             onToggleSelect: _onToggleSelect,
+            onSplit: _onSplit,
+            splitCandidates: _splitCandidates,
             onMergeSelected: _onMergeSelected,
             onClearSelection: () =>
                 setState(() => _selectedClusterIds.clear()),
@@ -856,6 +908,9 @@ class _ReviewPanel extends StatelessWidget {
   final void Function(String aId, String bId) onMerge;
   final void Function(String displayClusterId) onUnmerge;
   final void Function(String displayClusterId) onToggleSelect;
+  final void Function(String clusterId, Set<String> faceIds) onSplit;
+  // Candidates for clusters created by a split (not in result.clusterCandidates).
+  final Map<String, List<FaceCandidate>> splitCandidates;
   final VoidCallback onMergeSelected;
   final VoidCallback onClearSelection;
   final bool Function(String aId, String bId) isMerged;
@@ -874,6 +929,8 @@ class _ReviewPanel extends StatelessWidget {
     required this.onMerge,
     required this.onUnmerge,
     required this.onToggleSelect,
+    required this.onSplit,
+    required this.splitCandidates,
     required this.onMergeSelected,
     required this.onClearSelection,
     required this.isMerged,
@@ -935,7 +992,12 @@ class _ReviewPanel extends StatelessWidget {
     for (final dc in displayClusters) {
       final best = <String, FaceCandidate>{};
       for (final sourceId in dc.sourceClusterIds) {
-        for (final cand in result.clusterCandidates[sourceId] ?? const []) {
+        // splitCandidates takes priority for newly-split clusters whose IDs
+        // are not in result.clusterCandidates.
+        final cands = splitCandidates[sourceId] ??
+            result.clusterCandidates[sourceId] ??
+            const [];
+        for (final cand in cands) {
           final prior = best[cand.personId];
           if (prior == null || cand.score > prior.score) {
             best[cand.personId] = cand;
@@ -1028,6 +1090,7 @@ class _ReviewPanel extends StatelessWidget {
                       onUnmerge: dc.isMerged
                           ? () => onUnmerge(dc.clusterId)
                           : null,
+                      onSplit: (faceIds) => onSplit(dc.clusterId, faceIds),
                     ),
 
                   gapLarge,
@@ -1206,6 +1269,10 @@ class _ClusterCard extends StatefulWidget {
   /// singletons. Triggers the small unmerge button in the header.
   final VoidCallback? onUnmerge;
 
+  /// Called when the caregiver confirms a split. Receives the face IDs to
+  /// peel off into a new cluster; the remainder stays in this cluster.
+  final void Function(Set<String> faceIds) onSplit;
+
   const _ClusterCard({
     required this.displayCluster,
     required this.candidates,
@@ -1217,6 +1284,7 @@ class _ClusterCard extends StatefulWidget {
     required this.onLabelChanged,
     required this.onToggleSelect,
     required this.onUnmerge,
+    required this.onSplit,
   });
 
   @override
@@ -1228,6 +1296,9 @@ class _ClusterCardState extends State<_ClusterCard> {
   String _mode = 'skip';
   String? _selectedPersonUid;
   final _newNameController = TextEditingController();
+
+  bool _splitMode = false;
+  final Set<String> _splitSelectedFaceIds = {};
 
   /// Optional relationship-to-SELF chosen for a "New person" label. One of
   /// [RelationRole.all]. Stays null when the caregiver wants to label the
@@ -1366,6 +1437,18 @@ class _ClusterCardState extends State<_ClusterCard> {
                     visualDensity: VisualDensity.compact,
                   ),
                 ],
+                if (cluster.faceIds.length >= 2 && !_splitMode) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    icon: const Icon(Icons.content_cut, size: 20),
+                    tooltip: 'Split into two people',
+                    onPressed: () => setState(() {
+                      _splitMode = true;
+                      _splitSelectedFaceIds.clear();
+                    }),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
                 const Spacer(),
                 if (cluster.dateRange != null)
                   Text(
@@ -1378,22 +1461,153 @@ class _ClusterCardState extends State<_ClusterCard> {
 
             gapSmall,
 
-            // Thumbnails — hero representative + secondary strip. Promotes
-            // the centroid-nearest face to a bigger card so the caregiver
-            // can recognize who they're labeling at a glance, with the rest
-            // of the cluster shown as a strip alongside for context.
+            // Thumbnails — normal view or split-selection mode.
             Builder(builder: (_) {
-              final ordered = <String>[
-                ...cluster.representativeThumbnails,
+              // Build ordered (faceId, path) pairs: representatives first,
+              // then any remaining faces not already included.
+              final repPaths = cluster.representativeThumbnails.toSet();
+              final ordered = <(String, String)>[
                 for (final fid in cluster.faceIds)
                   if (widget.faceThumbnails[fid] != null &&
-                      !cluster.representativeThumbnails
-                          .contains(widget.faceThumbnails[fid]))
-                    widget.faceThumbnails[fid]!,
+                      repPaths.contains(widget.faceThumbnails[fid]))
+                    (fid, widget.faceThumbnails[fid]!),
               ];
+              for (final fid in cluster.faceIds) {
+                final path = widget.faceThumbnails[fid];
+                if (path != null && !repPaths.contains(path)) {
+                  ordered.add((fid, path));
+                }
+              }
               if (ordered.isEmpty) return const SizedBox.shrink();
-              final hero = ordered.first;
-              final rest = ordered.skip(1).toList();
+
+              if (_splitMode) {
+                // Selection grid: every face is tappable, selected ones get a
+                // tinted overlay with a checkmark.
+                return Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Tap faces to move into a new person:',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.primary),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 90,
+                        child: ListView.builder(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: ordered.length,
+                          itemBuilder: (context, i) {
+                            final (fid, path) = ordered[i];
+                            final selected =
+                                _splitSelectedFaceIds.contains(fid);
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: GestureDetector(
+                                onTap: () => setState(() {
+                                  if (selected) {
+                                    _splitSelectedFaceIds.remove(fid);
+                                  } else {
+                                    _splitSelectedFaceIds.add(fid);
+                                  }
+                                }),
+                                child: Stack(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: File(path).existsSync()
+                                          ? Image.file(File(path),
+                                              width: 72,
+                                              height: 90,
+                                              fit: BoxFit.cover)
+                                          : Container(
+                                              width: 72,
+                                              height: 90,
+                                              color: colors
+                                                  .surfaceContainerHighest,
+                                              child: Icon(Icons.face,
+                                                  color: colors.outlineVariant),
+                                            ),
+                                    ),
+                                    if (selected)
+                                      Positioned.fill(
+                                        child: ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          child: Container(
+                                            color: colors.primary
+                                                .withValues(alpha: 0.45),
+                                            child: const Icon(Icons.check,
+                                                color: Colors.white, size: 32),
+                                          ),
+                                        ),
+                                      ),
+                                    Positioned(
+                                      left: 4,
+                                      bottom: 4,
+                                      child: Container(
+                                        width: 14,
+                                        height: 14,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: selected
+                                              ? colors.primary
+                                              : colors.surfaceContainerHighest,
+                                          border: Border.all(
+                                              color: Colors.white, width: 1.5),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          FilledButton.icon(
+                            icon: const Icon(Icons.content_cut, size: 18),
+                            label: Text(
+                              _splitSelectedFaceIds.isEmpty
+                                  ? 'Select faces to split'
+                                  : 'Split (${_splitSelectedFaceIds.length} faces)',
+                            ),
+                            onPressed: _splitSelectedFaceIds.isEmpty ||
+                                    _splitSelectedFaceIds.length >=
+                                        cluster.faceIds.length
+                                ? null
+                                : () {
+                                    widget.onSplit(
+                                        Set.of(_splitSelectedFaceIds));
+                                    setState(() {
+                                      _splitMode = false;
+                                      _splitSelectedFaceIds.clear();
+                                    });
+                                  },
+                          ),
+                          const SizedBox(width: 12),
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _splitMode = false;
+                              _splitSelectedFaceIds.clear();
+                            }),
+                            child: const Text('Cancel'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              }
+
+              // Normal view: hero + strip.
+              final hero = ordered.first.$2;
+              final rest = ordered.skip(1).map((e) => e.$2).toList();
               return Padding(
                 padding: const EdgeInsets.only(top: 4, bottom: 12),
                 child: Row(

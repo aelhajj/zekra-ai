@@ -18,11 +18,30 @@ mixin PhotosMixin on _ZekraStoreBoxes {
   void deletePhoto(String uid) {
     final photo = getPhotoByUid(uid);
     if (photo == null) return;
-    // Drop face detections before the photo row — otherwise HNSW keeps
-    // matching the orphaned embedding to a now-photo-less person.
-    for (final face in photo.faces.toList()) {
+    // Query faces directly by relation — more reliable than the @Backlink
+    // ToMany which requires the entity to be fully attached and can miss
+    // faces if the lazy-load hasn't been triggered yet.
+    final faces = faceBox
+        .query(FaceDetectionEntity_.photo.equals(photo.obxId))
+        .build()
+        .find();
+    final deletedFaceUids = {for (final f in faces) f.uid};
+    for (final face in faces) {
       faceBox.remove(face.obxId);
     }
     photoBox.remove(photo.obxId);
+    // Clear primaryFaceUid on any person whose avatar was one of the deleted
+    // faces — otherwise the person card keeps showing a stale thumbnail.
+    if (deletedFaceUids.isEmpty) return;
+    final affected = personBox
+        .getAll()
+        .where((p) =>
+            p.primaryFaceUid != null &&
+            deletedFaceUids.contains(p.primaryFaceUid))
+        .toList();
+    for (final person in affected) {
+      person.primaryFaceUid = null;
+      personBox.put(person);
+    }
   }
 }

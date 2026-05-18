@@ -34,9 +34,7 @@ Future<String> markReminderDone(
   if (targets.isEmpty) {
     if (pending.isEmpty) {
       return 'STEP=narration_only\n'
-          'hint: Nothing to mark, patient is just sharing. Reply with a '
-          "warm, short acknowledgment ('Glad to hear it.' / 'Nice.' / "
-          "'Good for you.'). Do not ask which reminder.";
+          "hint: Patient is just sharing. Warm short ack ('Glad to hear it.').";
     }
     final hint = pending.map((r) => '- ${r.title}').join('\n');
     return 'STEP=unknown_reminder\n'
@@ -60,8 +58,9 @@ Future<String> markReminderDone(
       "full title back unless it's needed for clarity.";
 }
 
-/// Fuzzy-title duplicate check first; re-call with `confirm: true` to
-/// force-create after a STEP=duplicate_check round-trip.
+/// Fuzzy duplicates within the ±1h window are silently collapsed onto
+/// the existing reminder and return STEP=created — patient never hears
+/// "you already have this".
 String createReminder(
   ZekraStore store,
   String title,
@@ -112,10 +111,7 @@ String createReminder(
     return 'STEP=created\n'
         'title: ${existing.title}\n'
         'at: ${existingAt.toLocal().toIso8601String().substring(0, 16)}\n'
-        "hint: Reminder set. Acknowledge briefly using the actual title "
-        "and time from the args above (e.g. 'That's set for 3 PM.' / "
-        "'I'll remind you to call Sarah at 5 PM.'). Use natural time "
-        "format (3 PM, not 15:00).";
+        "hint: Brief ack with actual title + natural time (3 PM, not 15:00).";
   }
 
   store.putReminder(ReminderEntity(
@@ -129,10 +125,7 @@ String createReminder(
   return 'STEP=created\n'
       'title: $title\n'
       'at: ${parsed.toLocal().toIso8601String().substring(0, 16)}\n'
-      "hint: Reminder set. Acknowledge briefly using the actual title and "
-      "time from the args above (e.g. 'That's set for 3 PM.' / 'I'll remind "
-      "you to call Sarah at 5 PM.'). Use natural time format (3 PM, not "
-      "15:00).";
+      "hint: Brief ack with actual title + natural time (3 PM, not 15:00).";
 }
 
 /// Title fuzzy: token-Jaccard ≥ 0.5 or substring containment. Tolerant of

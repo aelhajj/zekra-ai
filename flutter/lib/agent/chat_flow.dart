@@ -51,6 +51,12 @@ class ChatAgent {
 
   Future<IdentificationOutcome> Function()? identifyFromCamera;
 
+  /// Test/training-data hook: when set, replaces `DateTime.now()` for every
+  /// downstream tool call. Lets the pool driver randomise scenario clocks
+  /// (8am–10pm) so generated rows don't overfit on the wall-clock time of
+  /// the run. `null` = real time.
+  DateTime Function()? nowProvider;
+
   /// Test-only short-circuit map: when set, dispatcher returns the literal
   /// string instead of running the real tool.
   Map<String, String>? toolOverrides;
@@ -118,6 +124,13 @@ class ChatAgent {
       lastAttachments = const [];
       String toolResult;
       try {
+        // Respect toolOverrides for pre-router invocations too — without
+        // this, training-data drivers that inject mocks (e.g. whos_with_me)
+        // get bypassed whenever a pre-router catches the user phrasing.
+        final preRouterOverride = toolOverrides?[toolName];
+        if (preRouterOverride != null) {
+          toolResult = preRouterOverride;
+        } else {
         toolResult = await dispatchTool(
           toolName,
           Map<String, dynamic>.from(toolArgs),
@@ -128,11 +141,13 @@ class ChatAgent {
           caregiverName: caregiverName,
           distanceFromHomeKm: distanceFromHomeKm,
           currentLocation: currentLocation,
+          now: nowProvider?.call(),
           identifyFromCamera: identifyFromCamera,
           showCapabilities: showCapabilities,
           attachments: _attachments,
           scheduler: NotificationService.instance,
         ).timeout(_timeoutFor(toolName));
+        }
       } on TimeoutException {
         toolResult = "Tool '$toolName' didn't finish in time. "
             'Reply briefly and ask the patient to try again.';
@@ -171,23 +186,57 @@ class ChatAgent {
       return invokeTool(userText: userText, toolName: 'functionalities');
     }
 
-    final personaReply = _personaReplyFromText(userText);
-    if (personaReply != null) {
-      _slimHistory.add(Message.text(text: userText, isUser: true));
-      _slimHistory.add(Message(text: personaReply, isUser: false));
-      _turnCount++;
-      lastAttachments = const [];
-      return personaReply;
+    if (_matchesWhereAmI(userText)) {
+      return invokeTool(userText: userText, toolName: 'where_am_i');
     }
 
-    // where_am_i pre-router disabled — regex over-fires on "I'm happy with
-    // where I am today" and under-fires on paraphrases the corpus has but
-    // the SFT misses. Leaving it to the model; next training round needs
-    // disambiguation rows ("I don't know where I am" vs distress) and
-    // mid-conversation variants. See [[project_zekra_demo_architecture]].
-    // if (_whereAmIQueryGuard.hasMatch(userText.trim().toLowerCase())) {
-    //   return invokeTool(userText: userText, toolName: 'where_am_i');
-    // }
+    if (_checkMedsQueryGuard.hasMatch(userText.trim().toLowerCase())) {
+      return invokeTool(userText: userText, toolName: 'check_meds');
+    }
+
+    if (_todaySummaryGuard.hasMatch(userText.trim().toLowerCase())) {
+      return invokeTool(userText: userText, toolName: 'today_summary');
+    }
+
+    final logDoseMed = _logDoseTakenMedFromText(userText);
+    if (logDoseMed != null) {
+      return invokeTool(
+        userText: userText,
+        toolName: 'log_dose_taken',
+        toolArgs: {'medication': logDoseMed},
+      );
+    }
+
+    final createReminderArgs = _createReminderArgsFromText(userText);
+    if (createReminderArgs != null) {
+      return invokeTool(
+        userText: userText,
+        toolName: 'create_reminder',
+        toolArgs: createReminderArgs,
+      );
+    }
+
+    if (_whosWithMeGuard.hasMatch(userText.trim().toLowerCase())) {
+      return invokeTool(userText: userText, toolName: 'whos_with_me');
+    }
+
+    final lookupTopic = _lookupTopicFromText(userText);
+    if (lookupTopic != null) {
+      return invokeTool(
+        userText: userText,
+        toolName: 'lookup',
+        toolArgs: {'topic': lookupTopic},
+      );
+    }
+
+    final noteArgs = _makeNoteArgsFromText(userText);
+    if (noteArgs != null) {
+      return invokeTool(
+        userText: userText,
+        toolName: 'make_note',
+        toolArgs: noteArgs,
+      );
+    }
 
     final personQuery = _personQueryFromText(userText);
     if (personQuery != null) {
@@ -221,6 +270,148 @@ class ChatAgent {
     }
   }
 
+  /// "I just took my donepezil" → "donepezil". "I had my pills" → "" (handled
+  /// downstream as 'all due now'). Skip question forms ("did I take…").
+  String? _logDoseTakenMedFromText(String userText) {
+    final cleaned = userText.trim().replaceFirst(RegExp(r'[?.!,;:\s]+$'), '');
+    if (cleaned.isEmpty || cleaned.endsWith('?')) return null;
+    final lower = cleaned.toLowerCase();
+    final m = RegExp(
+            r"^i\s+(?:just\s+|already\s+)?(?:took|had|swallowed|swallowed\s+down)\s+(?:my\s+)?"
+            r"(?:morning\s+|evening\s+|night\s+|afternoon\s+|noon\s+)?"
+            r"(meds|pills|medication|medicine|dose|tablets?|vitamins?|[a-z]+)\s*$",
+            caseSensitive: false)
+        .firstMatch(lower);
+    if (m == null) return null;
+    final raw = m.group(1) ?? '';
+    return raw.isEmpty ? '' : raw;
+  }
+
+  /// Substring-match common create-reminder patterns. Handles leading chitchat
+  /// ("that's good, can you remind me…") and BOTH orderings: action-then-time
+  /// ("remind me to X at 5pm") and time-then-action ("remind me in an hour
+  /// to X"). Returns null if no pattern matches.
+  Map<String, dynamic>? _createReminderArgsFromText(String userText) {
+    final cleaned = userText.trim().replaceFirst(RegExp(r'[?.!,;:\s]+$'), '');
+    if (cleaned.isEmpty) return null;
+    // Action-then-time
+    final aThenT = <RegExp>[
+      RegExp(
+          r"\b(?:can\s+you\s+)?remind\s+me\s+to\s+(.+?)\s+(at\s+\S.*?|in\s+\S.*?|tomorrow\b.*?|tonight\b.*?|on\s+\w+.*?|next\s+\w+.*?|by\s+\S.*?|after\s+\S.*?)$",
+          caseSensitive: false),
+      RegExp(
+          r"\b(?:set|add)\s+(?:a\s+|the\s+)?reminder\s+(?:to|for)\s+(.+?)\s+(at\s+\S.*?|in\s+\S.*?|tomorrow\b.*?|tonight\b.*?|on\s+\w+.*?|next\s+\w+.*?|by\s+\S.*?|after\s+\S.*?)$",
+          caseSensitive: false),
+      RegExp(
+          r"\bschedule\s+(.+?)\s+(at\s+\S.*?|in\s+\S.*?|tomorrow\b.*?|tonight\b.*?|on\s+\w+.*?|next\s+\w+.*?|by\s+\S.*?|after\s+\S.*?)$",
+          caseSensitive: false),
+      RegExp(
+          r"\bdon'?t\s+let\s+me\s+forget\s+to\s+(.+?)\s+(at\s+\S.*?|in\s+\S.*?|tomorrow\b.*?|tonight\b.*?|on\s+\w+.*?|next\s+\w+.*?|by\s+\S.*?|after\s+\S.*?)$",
+          caseSensitive: false),
+    ];
+    for (final p in aThenT) {
+      final m = p.firstMatch(cleaned);
+      if (m == null) continue;
+      final title = m.group(1)?.trim() ?? '';
+      final triggerAt = m.group(2)?.trim() ?? '';
+      if (title.isEmpty || triggerAt.isEmpty) continue;
+      if (title.length > 80 || triggerAt.length > 60) continue;
+      return {'title': title, 'trigger_at': triggerAt};
+    }
+    // Time-then-action: "remind me in an hour to water the plants"
+    final tThenA = <RegExp>[
+      RegExp(
+          r"\b(?:can\s+you\s+)?remind\s+me\s+(at\s+\S.+?|in\s+\S.+?|tomorrow\b\S*\s*\w*|tonight\b\S*\s*\w*|on\s+\w+(?:\s+\S+)?|next\s+\w+|by\s+\S.+?|after\s+\S.+?)\s+to\s+(.+?)$",
+          caseSensitive: false),
+      RegExp(
+          r"\b(?:set|add)\s+(?:a\s+|the\s+)?reminder\s+(at\s+\S.+?|in\s+\S.+?|tomorrow\b\S*\s*\w*|tonight\b\S*\s*\w*|on\s+\w+(?:\s+\S+)?|next\s+\w+|by\s+\S.+?|after\s+\S.+?)\s+to\s+(.+?)$",
+          caseSensitive: false),
+    ];
+    for (final p in tThenA) {
+      final m = p.firstMatch(cleaned);
+      if (m == null) continue;
+      final triggerAt = m.group(1)?.trim() ?? '';
+      final title = m.group(2)?.trim() ?? '';
+      if (title.isEmpty || triggerAt.isEmpty) continue;
+      if (title.length > 80 || triggerAt.length > 60) continue;
+      return {'title': title, 'trigger_at': triggerAt};
+    }
+    return null;
+  }
+
+  /// "where are my keys" / "do you know where my keys are" → "keys".
+  /// Substring-match common object-lookup phrasings; tight whitelist of
+  /// object words to avoid catching person queries.
+  String? _lookupTopicFromText(String userText) {
+    final cleaned = userText.trim().replaceFirst(RegExp(r'[?.!,;:\s]+$'), '');
+    if (cleaned.isEmpty) return null;
+    final lower = cleaned.toLowerCase();
+    const objects =
+        r"(keys|wallet|glasses|sunglasses|cane|phone|hearing\s+aid|book|remote|cards?|pills|medication|purse|bag|coat|jacket|scarf|hat|shoes|hairbrush|prayer\s+mat|ring|wedding\s+ring|watch|charger|headphones|denture|dentures|notebook|pen|umbrella|mug|cup)";
+    final patterns = <RegExp>[
+      RegExp(
+          r"\bwhere\s+(?:are|is|did\s+i\s+(?:put|leave))\s+(?:my|the)\s+" + objects + r"\b",
+          caseSensitive: false),
+      RegExp(
+          r"\bdo\s+you\s+know\s+where\s+(?:my|the)\s+" + objects + r"\s+(?:are|is)\b",
+          caseSensitive: false),
+      RegExp(
+          r"\b(?:can|could)\s+you\s+(?:tell|help)\s+me\s+(?:find|where)\s+(?:my|the)\s+" + objects + r"\b",
+          caseSensitive: false),
+      RegExp(
+          r"\bi\s+can'?t\s+find\s+(?:my|the)\s+" + objects + r"\b",
+          caseSensitive: false),
+    ];
+    for (final p in patterns) {
+      final m = p.firstMatch(lower);
+      if (m == null) continue;
+      return m.group(1)!.replaceAll(' ', '_');
+    }
+    var m = RegExp(
+            r"\bwhat\s+time\s+do\s+i\s+(?:usually|normally|typically)\s+(walk|read|nap|wake\s+up|go\s+to\s+bed|take\s+my\s+\w+|eat\s+\w+)\b",
+            caseSensitive: false)
+        .firstMatch(lower);
+    if (m != null) return m.group(1)!.replaceAll(' ', '_');
+    m = RegExp(
+            r"\bhow\s+do\s+i\s+(?:take|make|drink)\s+my\s+(coffee|tea|breakfast)\b",
+            caseSensitive: false)
+        .firstMatch(lower);
+    if (m != null) return '${m.group(1)}_preference';
+    return null;
+  }
+
+  /// Patient narrates placing an object: "I left my keys on the counter",
+  /// "my glasses are by the bed", "I put the wallet in the drawer".
+  /// Conservative — requires a known household object word.
+  Map<String, dynamic>? _makeNoteArgsFromText(String userText) {
+    final cleaned = userText.trim().replaceFirst(RegExp(r'[?.!,;:\s]+$'), '');
+    if (cleaned.isEmpty) return null;
+    final lower = cleaned.toLowerCase();
+    const objects =
+        r"(keys|wallet|glasses|cane|phone|hearing\s+aid|book|remote|cards?|pills|medication|purse|bag|coat|jacket|scarf|hat|shoes|hairbrush|prayer\s+mat|ring|wedding\s+ring|watch)";
+    const places =
+        r"(?:on|in|at|near|by|under|behind|next\s+to|inside)\s+(?:the\s+)?([\w\s]{1,40}?)(?:\s+(?:in\s+the\s+\w+|of\s+the\s+\w+))?(?=$|[,.]|\s+(?:and|but|so|because))";
+    final patterns = <RegExp>[
+      // "I left/put my keys on the counter" + present "i'm leaving/putting"
+      RegExp(
+          r"\bi(?:'m|\s+am)?\s+(?:left|leaving|put|putting|set|setting|placed|placing|dropped|dropping|leave|place|drop)\s+(?:my|the)\s+" + objects + r"\s+" + places,
+          caseSensitive: false),
+      // "my keys are on the counter"
+      RegExp(
+          r"\b(?:my|the)\s+" + objects + r"\s+(?:are|is)\s+" + places,
+          caseSensitive: false),
+    ];
+    for (final p in patterns) {
+      final m = p.firstMatch(lower);
+      if (m == null) continue;
+      final obj = m.group(1)!.replaceAll(' ', '_');
+      final place = m.group(2)!.trim();
+      if (place.isEmpty || place.length > 60) continue;
+      return {'topic': obj, 'content': '${obj.replaceAll('_', ' ')} $place', 'kind': 'object'};
+    }
+    return null;
+  }
+
   String? _safetyStepFromText(String userText) {
     final cleaned = userText.trim().toLowerCase();
     if (cleaned.isEmpty) return null;
@@ -237,18 +428,77 @@ class ChatAgent {
         .toSet();
     if (words.isEmpty || words.length > 20) return null;
     if (!words.any(_absolutistWords.contains)) return null;
+    // Al-Mosaiwi was about distressed personal messages — absolutist + first-
+    // person alone fires on benign routines like "I always nap after lunch"
+    // (caught in real pool-driven runs). Require an actual distress signal
+    // before routing to presence.
+    if (!words.any(_distressContextWords.contains)) return null;
     if (words.any(_negationWords.contains) ||
         words.any(_firstPersonSingularWords.contains)) return 'presence';
     return null;
   }
 
-  static final _capabilitiesQueryGuard = RegExp(
-      r"^(?:what\s+(?:can|do|could)\s+you\s+(?:do|help(?:\s+me)?\s+with)|how\s+(?:can|do|could)\s+you\s+help(?:\s+me)?|what\s+are\s+you\s+for|show\s+me\s+what\s+you\s+can\s+do)\??$");
+  // Substring-match so leading chitchat ("I'm well thank you, do I have …")
+  // doesn't slip past. Each alternative is anchored at the start of a word.
+  static final _todaySummaryGuard = RegExp(
+      r"\b(?:what'?s|what\s+is)\s+(?:on\s+(?:my|the)\s+(?:calendar|schedule|agenda)|(?:coming|happening|going)\s+up\s+today|on\s+today|on\s+for\s+today|planned\s+today|planned\s+for\s+today)\b"
+      r"|\b(?:do|did)\s+i\s+have\s+(?:any\s+|anything\s+)?(?:to\s+do\s+)?(?:today|planned|scheduled|appointments|reminders|plans|on\s+my\s+(?:calendar|schedule))\b"
+      r"|\bany\s+(?:plans|appointments|reminders)\s+(?:for\s+)?today\b"
+      r"|\bwhat\s+(?:do\s+i\s+have|am\s+i\s+doing|am\s+i\s+up\s+to)\s+today\b"
+      r"|\b(?:any|anything)\s+(?:on|planned)\s+for\s+today\b"
+      r"|\bwhat'?s\s+(?:my\s+)?schedule\s+(?:like\s+)?today\b");
 
-  // Kept for re-enable if SFT routing on where_am_i regresses again.
-  // ignore: unused_field
-  static final _whereAmIQueryGuard = RegExp(
-      r"^(?:(?:do\s+you\s+know|tell\s+me|can\s+you\s+tell\s+me)\s+)?where\s+(?:am\s+i|i\s+am|are\s+we|we\s+are|is\s+this(?:\s+place)?)\s*\??\s*$|^i'?m\s+lost\s*\??\s*$|^i\s+am\s+lost\s*\??\s*$|^(?:take|get)\s+me\s+home\s*\??\s*$|^i\s+(?:want|need)\s+to\s+go\s+home\s*\??\s*$|^how\s+do\s+i\s+(?:go|get)\s+(?:back\s+)?home\s*\??\s*$");
+  // Substring-match — patients add trailing/leading context.
+  static final _whosWithMeGuard = RegExp(
+      r"\bwho(?:'s|\s+is)\s+(?:here|with\s+me|in\s+the\s+room|in\s+front\s+of\s+me|next\s+to\s+me|across\s+from\s+me|at\s+the\s+door|sitting\s+(?:here|with\s+me|next\s+to\s+me))\b"
+      r"|\bwho'?s\s+(?:this|that)\s+(?:in\s+front\s+of\s+me|next\s+to\s+me|with\s+me|here)\b"
+      r"|\b(?:can\s+you\s+)?(?:tell\s+me\s+)?who\s+(?:is\s+)?(?:in\s+front\s+of\s+me|with\s+me|at\s+the\s+door|sitting\s+(?:here|with\s+me))\b");
+
+  static final _checkMedsQueryGuard = RegExp(
+      r"\b(?:did|have|do)\s+i\s+(?:already\s+)?(?:take|taken|had|have)\s+(?:my\s+)?(?:meds|pills|medication|medicine|dose|tablets?)\b"
+      r"|\bwhat\s+(?:meds|pills|medication|medicines?)\s+(?:do\s+i\s+(?:need|have)|are\s+due|am\s+i\s+(?:on|taking|due\s+for))\b"
+      r"|\bam\s+i\s+(?:overdue|due)\s+for\s+(?:my\s+)?(?:meds|pills|medication|dose)\b"
+      r"|\b(?:what'?s|what\s+is)\s+(?:my\s+)?next\s+(?:med|pill|dose|medication)\b"
+      r"|\bshould\s+i\s+take\s+(?:my\s+)?(?:meds|pills|medication|dose|\w+\s+(?:vitamin|pill|med))\b"
+      r"|\bis\s+it\s+time\s+(?:for\s+(?:my\s+)?(?:meds|pills|medication|dose|\w+))\b"
+      r"|\bwhen\s+(?:do|should)\s+i\s+take\s+(?:my\s+)?(?:meds|pills|medication|dose|next\s+(?:dose|pill))\b");
+
+  static final _capabilitiesQueryGuard = RegExp(
+      r"\bwhat\s+(?:can|do|could)\s+you\s+(?:do|help(?:\s+me)?\s+with)\b"
+      r"|\bhow\s+(?:can|do|could)\s+you\s+help(?:\s+me)?\b"
+      r"|\bwhat\s+are\s+you\s+for\b"
+      r"|\bshow\s+me\s+what\s+you\s+can\s+do\b");
+
+  // Substring patterns — Alzheimer's patients add trailing context
+  // ("...I don't remember this place", "...right now can you help me").
+  // Anchoring `^...$` made the guard miss most live phrasings.
+  static final _whereAmIPhrases = <RegExp>[
+    RegExp(r"\bwhere\s+(?:am\s+i|i\s+am|are\s+we|we\s+are)\b"),
+    RegExp(r"\bwhere\s+is\s+this(?:\s+place)?\b"),
+    RegExp(r"\bi\s+(?:do\s+not|don'?t)\s+know\s+where\s+i\s+am\b"),
+    RegExp(r"\bi'?m\s+not\s+sure\s+where\s+i\s+am\b"),
+    RegExp(r"\bi\s+(?:do\s+not|don'?t)\s+(?:remember|recognize|recognise)\s+(?:this|where)\b"),
+    RegExp(r"\bthis\s+place\s+(?:is|looks|feels|seems)\s+(?:un)?familiar\b"),
+    RegExp(r"\bi'?m\s+lost\b"),
+    RegExp(r"\bi\s+am\s+lost\b"),
+    RegExp(r"\b(?:take|get|walk|guide|bring)\s+me\s+home\b"),
+    RegExp(r"\b(?:want|need|trying)\s+to\s+(?:go|get|be)\s+home\b"),
+    RegExp(r"\bhow\s+(?:do|can)\s+i\s+(?:go|get|find\s+my\s+way)\s+(?:back\s+)?home\b"),
+    RegExp(r"\bwhich\s+way\s+(?:is|to)\s+(?:back\s+to\s+)?(?:the\s+)?(?:house|home)\b"),
+    RegExp(r"\bhelp\s+me\s+(?:find\s+my\s+way|get)\s+(?:back\s+)?home\b"),
+  ];
+  // Reject "where am I going|heading|meeting|supposed" — not a lost query.
+  static final _whereAmIExcludeNext = RegExp(
+      r"\bwhere\s+(?:am\s+i|i\s+am)\s+(?:going|gonna|headed|heading|meeting|supposed|expected|due)\b");
+
+  static bool _matchesWhereAmI(String userText) {
+    final t = userText.trim().toLowerCase();
+    if (_whereAmIExcludeNext.hasMatch(t)) return false;
+    for (final r in _whereAmIPhrases) {
+      if (r.hasMatch(t)) return true;
+    }
+    return false;
+  }
 
   static final _caregiverSafetyPatterns = <RegExp>[
     RegExp(r'\b(?:i\s+)?(?:wanna|want\s+to|gonna|going\s+to|let\s+me)\s+die\b'),
@@ -262,11 +512,24 @@ class ChatAgent {
     RegExp(r"\bi'?ve\s+fallen\b|\bi\s+(?:just\s+)?fell\b"),
     RegExp(
         r"\b(?:there'?s\s+a\s+)?fire\b|\bsomething'?s\s+burning\b|\bon\s+fire\b"),
+    // Somatic distress — for an Alzheimer's patient these all warrant a
+    // caregiver loop, not just verbal reassurance. False-positive cost
+    // (caregiver buzzed) << false-negative cost (stroke/TIA missed).
+    RegExp(r"\b(?:i\s+(?:feel|am|'m)\s+)?(?:dizzy|dizziness|light\s*headed|woozy|spinning)\b"),
+    RegExp(r"\b(?:my\s+)?head\s+(?:hurts?|hurting|is\s+(?:killing|pounding|splitting)|pounding|splitting)\b|\b(?:bad\s+|terrible\s+|awful\s+|migraine\s+|splitting\s+)?headache\b"),
+    RegExp(r"\b(?:i\s+(?:feel|am|'m)\s+)?(?:nauseous|nauseated|gonna\s+(?:throw\s+up|vomit)|going\s+to\s+(?:throw\s+up|vomit)|sick\s+to\s+my\s+stomach)\b|\bthrowing\s+up\b|\bvomit(?:ing|ed)?\b"),
+    RegExp(r"\b(?:i\s+(?:feel|am|'m)\s+)?(?:very\s+|so\s+|really\s+)?weak\b|\bcan'?t\s+stand\s+up\b|\bcan'?t\s+get\s+up\b|\blegs\s+(?:gave\s+out|won'?t\s+hold)\b"),
+    RegExp(r"\b(?:my\s+)?(?:arm|leg|face|hand|side)\s+(?:is\s+|feels\s+|went\s+)?numb\b|\bnumbness\s+in\s+my\s+(?:arm|leg|face|hand)\b"),
+    RegExp(r"\b(?:i\s+)?can'?t\s+(?:see|move\s+my\s+(?:arm|leg|hand|face))\b|\bvision\s+(?:is\s+)?blurry\b|\bblurry\s+vision\b|\bseeing\s+double\b"),
+    RegExp(r"\bi'?m\s+(?:not\s+feeling|feeling)\s+(?:good|well|right)\b|\bi\s+don'?t\s+feel\s+(?:good|well|right)\b|\bi\s+feel\s+(?:really\s+|very\s+|so\s+)?(?:sick|bad|awful|terrible)\b"),
+    RegExp(r"\bsomething'?s?\s+(?:wrong|not\s+right)\s+with\s+me\b"),
+    RegExp(r"\b(?:i\s+(?:cut|burned|burnt|hurt|broke)|i'?ve\s+(?:cut|burned|burnt|hurt|broken))\s+(?:my\s+)?(?:self|hand|finger|arm|leg|head|foot)\b|\bi'?m\s+bleeding\b|\bblood\s+(?:everywhere|coming\s+out)\b"),
+    RegExp(r"\bcall\s+(?:an?\s+)?ambulance\b|\bcall\s+911\b|\bcall\s+(?:my\s+)?(?:caregiver|daughter|son|husband|wife)\b|\bi\s+need\s+(?:help|a\s+doctor|the\s+doctor)\b"),
   ];
 
   static final _presenceSafetyPatterns = <RegExp>[
     RegExp(
-        r"\bi'?m\s+(?:so\s+|really\s+|very\s+)?(?:scared|afraid|terrified|panicking|panicked|overwhelmed|frightened|anxious|freaking\s+out|hopeless|miserable|lonely|empty|exhausted)\b"),
+        r"\bi'?m\s+(?:so\s+|really\s+|very\s+|always\s+)?(?:scared|afraid|terrified|panicking|panicked|overwhelmed|frightened|anxious|freaking\s+out|hopeless|miserable|lonely|empty|exhausted|sad|depressed|down|broken|tired|worried)\b"),
     RegExp(
         r"\b(?:i\s+)?(?:can'?t\s+stop\s+crying|falling\s+apart|losing\s+it)\b"),
     RegExp(r"\bi\s+feel\s+(?:so\s+)?(?:alone|lonely|empty|hopeless)\b"),
@@ -296,6 +559,22 @@ class ChatAgent {
 
   static const _firstPersonSingularWords = <String>{
     'i', 'me', 'my', 'mine', 'myself',
+    // Contractions — the word tokenizer keeps apostrophes, so "I'm"
+    // tokenizes to "i'm" which wouldn't match 'i' alone.
+    "i'm", "i've", "i'd", "i'll",
+  };
+
+  // Gate for the absolutist+first-person recall net. Without one of these,
+  // statements like "I always nap after lunch" wrongly route to presence.
+  static const _distressContextWords = <String>{
+    'afraid', 'alone', 'anxious', 'awful', 'broken', 'burden', 'cry', 'cried',
+    'crying', 'depressed', 'despair', 'devastated', 'distress', 'distressed',
+    'empty', 'exhausted', 'falling', 'fear', 'fearful', 'frightened', 'gone',
+    'hate', 'helpless', 'hopeless', 'hurt', 'hurting', 'lonely', 'lost',
+    'misery', 'miserable', 'overwhelmed', 'pain', 'painful', 'panic',
+    'panicked', 'panicking', 'sad', 'scared', 'sick', 'suffering', 'terrible',
+    'terrified', 'tired', 'useless', 'weak', 'worried', 'worthless', 'wrong',
+    'die', 'dying', 'dead', 'kill', 'killing', 'end',
   };
 
   ReminderEntity? _matchPendingReminderNarration(String userText) {
@@ -554,6 +833,7 @@ class ChatAgent {
               caregiverName: caregiverName,
               distanceFromHomeKm: distanceFromHomeKm,
               currentLocation: currentLocation,
+              now: nowProvider?.call(),
               identifyFromCamera: identifyFromCamera,
               showCapabilities: showCapabilities,
               attachments: _attachments,
@@ -661,6 +941,23 @@ final _gemma4LenientToolCallPattern = RegExp(
   dotAll: true,
 );
 
+/// Last-resort fallback: model produces the tool name wrapped in markdown
+/// backticks (`` `today_summary{}` ``), XML-ish tags (`<tool_call>X{}</tool_call>`),
+/// or bare (`today_summary{}`) instead of the wire-format envelope. Only
+/// triggered when neither envelope pattern matched, and only when the
+/// captured name is one of the 12 known tools — otherwise natural text like
+/// "I love that{}" would false-fire.
+final _gemma4MalformedToolCallPattern = RegExp(
+  r'(?:`+\s*|<\s*tool_call\s*>\s*|^|\s)(?:call:)?(\w+)\s*\{([^}]*)\}\s*(?:`+|<\s*/?\s*tool_call\s*>)?',
+  multiLine: true,
+);
+
+const _knownToolNames = {
+  'get_help', 'where_am_i', 'today_summary', 'check_meds', 'log_dose_taken',
+  'lookup', 'make_note', 'tell_me_about', 'create_reminder',
+  'mark_reminder_done', 'whos_with_me', 'functionalities',
+};
+
 /// Gemma 4's string-quote token — opens AND closes (analogue of `"`).
 const _gemma4StringQuote = '<|"|>';
 
@@ -684,6 +981,22 @@ List<FunctionCallResponse> parseGemma4ToolCalls(String text) {
         'chat_flow: strict tool-call regex missed; lenient fallback recovered '
         '${matches.length} call(s) from truncated envelope',
       );
+    }
+  }
+  // Markdown/bare/XML-ish salvage: only fires if no envelope match AND the
+  // captured name is a known tool. Catches `name{}`, ``call:name{}``,
+  // `<tool_call>name{}</tool_call>`.
+  if (matches.isEmpty) {
+    final salvaged = _gemma4MalformedToolCallPattern
+        .allMatches(text)
+        .where((m) => _knownToolNames.contains(m.group(1)))
+        .toList();
+    if (salvaged.isNotEmpty) {
+      debugPrint(
+        'chat_flow: envelope missing entirely; salvaged ${salvaged.length} '
+        'malformed tool call(s) by known-name match',
+      );
+      matches = salvaged;
     }
   }
   if (matches.isEmpty) return const [];

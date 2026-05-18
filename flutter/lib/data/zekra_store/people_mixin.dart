@@ -17,12 +17,67 @@ mixin PeopleMixin on _ZekraStoreBoxes {
 
   /// Default excludes the SELF row — patient shouldn't surface in agent
   /// fuzzy-match. Caregiver kinship flows pass [includeSelf]=true.
+  ///
+  /// Two-tier match: substring `contains` first (covers exact + prefix +
+  /// "Sara"→"Sarah"), then Levenshtein ≤ 2 fallback (catches sound-alike STT
+  /// mishears like "Born"→"Bjorn", "Dawn"→"Doan", "Khalid"→"Khaled",
+  /// "Mark"→"Marc"). Without the fuzzy tier the model says "could you tell me
+  /// more about that person" when the patient just mispronounced a seeded
+  /// family member's name.
   List<PersonEntity> findPeopleByName(String name, {bool includeSelf = false}) {
     final condition = includeSelf
         ? PersonEntity_.name.contains(name, caseSensitive: false)
         : PersonEntity_.name.contains(name, caseSensitive: false) &
             PersonEntity_.isSelf.equals(false);
-    return personBox.query(condition).build().find();
+    final substring = personBox.query(condition).build().find();
+    if (substring.isNotEmpty) return substring;
+
+    final query = name.trim().toLowerCase();
+    if (query.length < 3) return const [];
+    final candidates = personBox.getAll().where((p) {
+      if (!includeSelf && p.isSelf) return false;
+      return p.name.trim().isNotEmpty;
+    });
+    final maxDistance = query.length <= 3 ? 1 : 2;
+    final matches = <(int, PersonEntity)>[];
+    for (final p in candidates) {
+      // Match against the longest single token of the person's name — surname
+      // mishears shouldn't drown out first-name ones, and "John Smith" should
+      // be reachable from "Smyth" via the last token.
+      final tokens = p.name.toLowerCase().split(RegExp(r'\s+'));
+      var best = 1 << 30;
+      for (final t in tokens) {
+        if (t.length < 3) continue;
+        final d = _levenshtein(query, t);
+        if (d < best) best = d;
+      }
+      if (best <= maxDistance) matches.add((best, p));
+    }
+    matches.sort((a, b) => a.$1.compareTo(b.$1));
+    return matches.map((m) => m.$2).toList();
+  }
+
+  // Two-row dynamic-programming Levenshtein. O(|a|*|b|) but our names are
+  // 3-20 chars and the list is small, so this stays sub-millisecond.
+  static int _levenshtein(String a, String b) {
+    if (a == b) return 0;
+    if (a.isEmpty) return b.length;
+    if (b.isEmpty) return a.length;
+    var prev = List<int>.generate(b.length + 1, (i) => i);
+    var curr = List<int>.filled(b.length + 1, 0);
+    for (var i = 1; i <= a.length; i++) {
+      curr[0] = i;
+      for (var j = 1; j <= b.length; j++) {
+        final cost = a.codeUnitAt(i - 1) == b.codeUnitAt(j - 1) ? 0 : 1;
+        curr[j] = [
+          curr[j - 1] + 1,        // insertion
+          prev[j] + 1,            // deletion
+          prev[j - 1] + cost,     // substitution
+        ].reduce((x, y) => x < y ? x : y);
+      }
+      final tmp = prev; prev = curr; curr = tmp;
+    }
+    return prev[b.length];
   }
 
   PersonEntity? selfPerson() =>

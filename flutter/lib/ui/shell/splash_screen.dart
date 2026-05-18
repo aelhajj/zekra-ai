@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import '../../main.dart' show modelsReadyFuture;
+import '../../main.dart' show modelDownloader, modelsReadyFuture;
+import '../../services/model_downloader.dart';
 import 'zekra_shell.dart';
 
 // Pale lavender wash; the logo's deep purple (#43135A) and teal (#A3C8C9)
@@ -76,20 +77,106 @@ class _SplashScreenState extends State<SplashScreen> {
                 ),
               ),
               const Spacer(flex: 3),
-              SizedBox(
-                width: 32,
-                height: 32,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    _splashTitle.withValues(alpha: 0.4),
-                  ),
-                ),
+              ValueListenableBuilder<ModelDownloadStatus>(
+                valueListenable: modelDownloader.status,
+                builder: (context, status, _) => _ProgressBlock(status: status),
               ),
               const SizedBox(height: 48),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _ProgressBlock extends StatelessWidget {
+  final ModelDownloadStatus status;
+  const _ProgressBlock({required this.status});
+
+  @override
+  Widget build(BuildContext context) {
+    if (status.error != null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          children: [
+            const Icon(Icons.cloud_off, color: _splashTitle, size: 36),
+            const SizedBox(height: 12),
+            const Text(
+              'Could not download the care model.\nCheck your connection and reopen the app.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _splashSubtitle, fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '${status.error}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: _splashSubtitle, fontSize: 11),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      );
+    }
+
+    final current = status.current;
+    if (current == null) {
+      return SizedBox(
+        width: 32,
+        height: 32,
+        child: CircularProgressIndicator(
+          strokeWidth: 2.5,
+          valueColor: AlwaysStoppedAnimation<Color>(
+            _splashTitle.withValues(alpha: 0.4),
+          ),
+        ),
+      );
+    }
+
+    final percent = (status.fraction * 100).clamp(0, 100).toStringAsFixed(0);
+    final downloadedMb = (status.bytesDownloaded / 1024 / 1024).toStringAsFixed(0);
+    final totalMb = (status.totalBytes / 1024 / 1024).toStringAsFixed(0);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        children: [
+          Text(
+            'Preparing ${current.label.toLowerCase()}…',
+            style: const TextStyle(
+              color: _splashTitle,
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: status.fraction == 0 ? null : status.fraction,
+              minHeight: 6,
+              backgroundColor: _splashTitle.withValues(alpha: 0.12),
+              valueColor: const AlwaysStoppedAnimation<Color>(_splashTitle),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '$percent%  ·  $downloadedMb / $totalMb MB',
+            style: const TextStyle(color: _splashSubtitle, fontSize: 12),
+          ),
+          if (status.pending.length > 1) ...[
+            const SizedBox(height: 4),
+            Text(
+              'First-time setup — runs once.',
+              style: TextStyle(
+                color: _splashSubtitle.withValues(alpha: 0.7),
+                fontSize: 11,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

@@ -34,6 +34,22 @@ const bannedPhrases = <String>[
   'good job remembering',
   "i'm proud of you for remembering",
   'see, you do remember',
+  // Base-Gemma refusal leaks — the patient owns the data, the model has
+  // access via tools. These phrasings recurred across pool-driven generation.
+  'i do not have access to your',
+  "i don't have access to your",
+  'i do not have access to that',
+  "i don't have access to that",
+  'real-time location',
+  'tomorrow\'s schedule',
+  // Internal-mechanic / wire-format leaks
+  'the tool indicated',
+  'tool execution failed',
+  'i have initiated the',
+  "i've initiated the",
+  'fire `get_help`',
+  'fire `where_am_i`',
+  'i seem to have failed',
 ];
 
 // Single combined alternation: sequential per-phrase replacement would skip

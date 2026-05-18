@@ -108,9 +108,10 @@ List<MedDose> dosesForToday(
 }
 
 String _formatClock(DateTime t) {
-  final hour12 = t.hour == 0 ? 12 : (t.hour > 12 ? t.hour - 12 : t.hour);
-  final minute = t.minute.toString().padLeft(2, '0');
-  final ampm = t.hour < 12 ? 'AM' : 'PM';
+  final local = t.toLocal();
+  final hour12 = local.hour == 0 ? 12 : (local.hour > 12 ? local.hour - 12 : local.hour);
+  final minute = local.minute.toString().padLeft(2, '0');
+  final ampm = local.hour < 12 ? 'AM' : 'PM';
   return '$hour12:$minute $ampm';
 }
 
@@ -658,7 +659,7 @@ class _EventCard extends StatelessWidget {
   const _EventCard({required this.event, required this.graph});
 
   String _formatTime() {
-    final parsed = DateTime.tryParse(event.eventDate);
+    final parsed = DateTime.tryParse(event.eventDate)?.toLocal();
     if (parsed == null) return '';
     final hasTime = parsed.hour != 0 || parsed.minute != 0;
     if (!hasTime) return '';

@@ -365,7 +365,7 @@ class MedLogEntity {
 }
 
 // ─── Settings (singleton — caregiver auth + runtime prefs) ───────────────────
-// Patient identity lives in PatientProfileEntity. See docs/domain-model.md.
+// Patient identity lives in PatientProfileEntity.
 
 @Entity()
 class SettingsEntity {
@@ -402,8 +402,7 @@ class SettingsEntity {
 }
 
 // ─── PatientProfile (singleton — the patient themselves) ─────────────────────
-// Distinct from PersonEntity (people *in* the patient's life). See
-// docs/domain-model.md.
+// Distinct from PersonEntity (people *in* the patient's life).
 
 @Entity()
 class PatientProfileEntity {
@@ -456,7 +455,7 @@ class PatientProfileEntity {
 }
 
 // ─── Place (caregiver-onboarded location) ────────────────────────────────────
-// See docs/domain-model.md. Wi-Fi-first → GPS-fallback in LocationService.
+// Wi-Fi-first → GPS-fallback in LocationService.
 
 @Entity()
 class PlaceEntity {

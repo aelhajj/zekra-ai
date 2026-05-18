@@ -85,7 +85,7 @@ dart run build_runner build               # generate ObjectBox bindings
 flutter run -d <device_id>
 ```
 
-A first launch on a fresh device needs the LiteRT-LM bundle (`model.litertlm`) pushed to the app's documents folder. The full recipe — picking a bundle, side-loading via `adb push`, verifying engine init in `logcat` — is in [`docs/fine-tuned-gemma4-on-device.md`](docs/fine-tuned-gemma4-on-device.md).
+A first launch on a fresh device needs the LiteRT-LM bundle (`model.litertlm`) pushed to the app's documents folder via `adb push`, then a launch + `logcat` to verify engine init.
 
 ### macOS (development / probing)
 
@@ -112,7 +112,7 @@ Pass it on launch with `--dart-define-from-file=dart_defines.env`.
 The shipping `.litertlm` bundle is built from a Gemma 4 base, a care-dialogue LoRA (SFT + ORPO), and a tokenizer-splice step that preserves the base's `SP_Tokenizer` so prefill / decode stay aligned with the LiteRT-LM runtime.
 
 1. **Train the care-dialogue LoRA** — `notebooks/care_dialogue_sft_orpo_v7.ipynb` on Kaggle T4 / Colab A100. Inputs in `data/sft_v2/`, hyperparameters in the notebook header.
-2. **Merge + export** — `notebooks/merge_care_dialogue_lora_e2b.ipynb` produces the LiteRT-LM bundle. Recipe explained line-by-line in [`docs/litertlm-text-finetune-recipe.md`](docs/litertlm-text-finetune-recipe.md).
+2. **Merge + export** — `notebooks/merge_care_dialogue_lora_e2b.ipynb` produces the LiteRT-LM bundle (uses `--task image_text_to_text`, splices `SP_Tokenizer` from base, face-shell + care-wi8 shipping path).
 3. **Side-load + verify** — `adb push model.litertlm` to the device, then watch `logcat | grep "LLM backend\|engine"` to confirm GPU full-delegation.
 
 The face-verification adapter is trained separately in `notebooks/face_recognition_finetune.ipynb` (FG-NET + AgeDB cross-age pairs) and ships as a 42 MB int8 / 83 MB fp16 ONNX file at `flutter/assets/models/w600k_r50.onnx` (populated locally — too large for git).
@@ -123,8 +123,6 @@ The face-verification adapter is trained separately in `notebooks/face_recogniti
 - [`docs/decisions.md`](docs/decisions.md) — Architecture decision log with reasoning
 - [`docs/resources.md`](docs/resources.md) — All datasets, papers, tools, and citations
 - [`docs/research-literature-review.md`](docs/research-literature-review.md) — Dementia-care design research
-- [`docs/fine-tuned-gemma4-on-device.md`](docs/fine-tuned-gemma4-on-device.md) — On-device LiteRT-LM export
-- [`docs/domain-model.md`](docs/domain-model.md) — Data model: Memory vs Note vs Reminder vs Event
 - [`CLAUDE.md`](CLAUDE.md) — Coding conventions and project rules
 
 ## License

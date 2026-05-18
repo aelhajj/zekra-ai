@@ -84,6 +84,11 @@ Future<String> dispatchTool(
   // the cooldown tag is well-defined; ChatAgent passes a session-scoped one.
   final alerts = overdueAlerts ?? OverdueAlertRegistry();
   final stamp = now ?? DateTime.now();
+  // The SFT model invents arg keys ('text' instead of 'title', 'time'
+  // instead of 'trigger_at') and step values ('emergency_medical' instead
+  // of 'caregiver'). Normalize before the switch so a near-miss doesn't
+  // collapse to STEP=needs_title or default-to-presence.
+  args = _normalizeArgs(name, args);
   // Debug-only invariant: every switch arm below must be registered in
   // [_knownTools]. Add to both when introducing a new tool.
   assert(
@@ -210,6 +215,91 @@ List<EventEntity> _eventsNear(ZekraStore store, DateTime stamp) {
     return da.compareTo(db);
   });
   return matches;
+}
+
+/// Per-tool arg-key aliases. If the canonical key is absent and a known
+/// alias is present, copy the alias's value into the canonical key. Doesn't
+/// override real keys.
+const _toolArgAliases = <String, Map<String, String>>{
+  'create_reminder': {
+    'text': 'title', 'content': 'title', 'body': 'title', 'message': 'title',
+    'action': 'title', 'name': 'title', 'about': 'title',
+    'time': 'trigger_at', 'when': 'trigger_at', 'at': 'trigger_at',
+    'datetime': 'trigger_at', 'date': 'trigger_at', 'schedule': 'trigger_at',
+  },
+  'make_note': {
+    'text': 'content', 'body': 'content', 'message': 'content',
+    'info': 'content', 'note': 'content',
+    'subject': 'topic', 'name': 'topic', 'about': 'topic',
+  },
+  'lookup': {
+    'query': 'topic', 'item': 'topic', 'thing': 'topic',
+    'search': 'topic', 'about': 'topic', 'name': 'topic',
+  },
+  'tell_me_about': {
+    'name': 'query', 'person': 'query', 'who': 'query',
+    'topic': 'query', 'about': 'query', 'subject': 'query',
+  },
+  'log_dose_taken': {
+    'med': 'medication', 'drug': 'medication', 'dose': 'medication',
+    'name': 'medication', 'pill': 'medication', 'tablet': 'medication',
+  },
+  'mark_reminder_done': {
+    'text': 'title', 'action': 'title', 'name': 'title',
+    'task': 'title', 'about': 'title',
+  },
+  'get_help': {
+    'level': 'step', 'mode': 'step', 'type': 'step',
+    'severity': 'step', 'tier': 'step',
+  },
+};
+
+/// `get_help{step}` schema: presence | reflect | caregiver. Model invents
+/// alternatives like `emergency_medical`. Map them back.
+const _getHelpStepAliases = <String, String>{
+  'emergency': 'caregiver',
+  'emergency_medical': 'caregiver',
+  'medical': 'caregiver',
+  'medical_emergency': 'caregiver',
+  'urgent': 'caregiver',
+  'critical': 'caregiver',
+  'severe': 'caregiver',
+  'crisis': 'caregiver',
+  'help': 'caregiver',
+  'call': 'caregiver',
+  'scared': 'presence',
+  'worried': 'presence',
+  'distress': 'presence',
+  'distressed': 'presence',
+  'anxious': 'presence',
+  'panic': 'presence',
+  'panicked': 'presence',
+  'comfort': 'presence',
+  'calm': 'presence',
+  'companion': 'presence',
+  'listen': 'reflect',
+  'mirror': 'reflect',
+  'validate': 'reflect',
+};
+
+Map<String, dynamic> _normalizeArgs(String tool, Map<String, dynamic> args) {
+  final aliases = _toolArgAliases[tool];
+  final normalized = Map<String, dynamic>.from(args);
+  if (aliases != null) {
+    aliases.forEach((alias, canonical) {
+      if (normalized.containsKey(alias) && !normalized.containsKey(canonical)) {
+        normalized[canonical] = normalized[alias];
+      }
+    });
+  }
+  if (tool == 'get_help') {
+    final raw = normalized['step']?.toString().toLowerCase().trim();
+    if (raw != null && raw.isNotEmpty) {
+      final mapped = _getHelpStepAliases[raw];
+      if (mapped != null) normalized['step'] = mapped;
+    }
+  }
+  return normalized;
 }
 
 String _str(Map<String, dynamic> args, String key) {

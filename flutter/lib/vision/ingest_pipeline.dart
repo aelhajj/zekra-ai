@@ -256,15 +256,29 @@ Future<IngestResult> _runIngestPipelineInner(
 
   // Resolve all matches outside the txn (HNSW search opens its own queries);
   // then commit the auto-assigns in one batch.
+  //
+  // Co-occurrence penalty: when a (photoId, personId) pair is already claimed
+  // by an earlier auto-assign, a second face from the same photo matching
+  // the same person gets its score penalised. A person cannot appear twice in
+  // one photo, so the second hit is almost certainly a look-alike (sibling,
+  // twin) rather than the same individual. The penalty drops the effective
+  // score below autoAssignHigh, routing the face to the cluster review.
+  const coOccurrencePenalty = 0.15;
+  final autoAssignedByPhoto = <(String, String)>{};
   final autoAssignTargets = <(FaceDetectionEntity, PersonEntity)>[];
   for (final det in allDetections) {
     final candidates = searchByVector(store, det.embedding, topK: 3);
     if (candidates.isEmpty) continue;
     final best = candidates.first;
-    if (best.score < autoAssignHigh) continue;
+    final alreadyClaimed =
+        autoAssignedByPhoto.contains((det.photoId, best.personId));
+    final effectiveScore =
+        alreadyClaimed ? best.score - coOccurrencePenalty : best.score;
+    if (effectiveScore < autoAssignHigh) continue;
     final faceEntity = store.getFaceByUid(det.faceId);
     final person = store.getPersonByUid(best.personId);
     if (faceEntity == null || person == null) continue;
+    autoAssignedByPhoto.add((det.photoId, best.personId));
     autoAssignTargets.add((faceEntity, person));
     autoAssigned.add(det.faceId);
   }
@@ -289,9 +303,21 @@ Future<IngestResult> _runIngestPipelineInner(
     clusters = [];
   } else {
     clusters = dbscanWithCoOccurrence(unassigned, photoDates: photoDates);
+    // Repair transitive co-occurrence violations: DBSCAN can merge siblings
+    // through a cross-photo neighbor even though same-photo pairs are forced
+    // apart. Any cluster that still contains two faces from the same photo is
+    // split here before the caregiver sees anything.
+    clusters = repairCoOccurrenceViolations(clusters, unassigned,
+        photoDates: photoDates);
   }
 
-  debugPrint('Ingest: ${clusters.length} clusters formed');
+  debugPrint('Ingest: ${clusters.length} clusters after DBSCAN + repair');
+
+  // facePhotos is used in both the auto-merge block and proposeMerges (for
+  // the co-occurrence discount), so it's hoisted to this scope.
+  final facePhotos = <String, String>{
+    for (final d in unassigned) d.faceId: d.photoId,
+  };
 
   // Auto-merge very-high-similarity clusters (centroid cosine >= 0.98). DBSCAN
   // occasionally over-segments when a single person has slightly different
@@ -305,9 +331,6 @@ Future<IngestResult> _runIngestPipelineInner(
     };
     final faceThumbnails = <String, String>{
       for (final d in unassigned) d.faceId: d.thumbnailPath,
-    };
-    final facePhotos = <String, String>{
-      for (final d in unassigned) d.faceId: d.photoId,
     };
 
     const autoMergeThreshold = 0.98;
@@ -354,8 +377,8 @@ Future<IngestResult> _runIngestPipelineInner(
     }
   }
 
-  // Step 6: Propose merge hints
-  final mergeHints = proposeMerges(clusters);
+  // Step 6: Propose merge hints (co-occurrence discount applied inside)
+  final mergeHints = proposeMerges(clusters, facePhotos: facePhotos);
 
   return IngestResult(
     sessionId: sessionId,

@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
 import 'package:onnxruntime/onnxruntime.dart';
 import 'package:uuid/uuid.dart';
@@ -57,8 +56,6 @@ class DetectedFace {
   );
 }
 
-const arcfaceAssetPath = 'assets/models/arcface_zekra_r50_fp16.onnx';
-
 /// ML Kit detection + ArcFace ONNX embedding. Lazy session init.
 class FaceEmbedder {
   final ZekraFaceDetector _detector = ZekraFaceDetector();
@@ -103,7 +100,9 @@ class FaceEmbedder {
   }
 
   /// Idempotent — safe to call eagerly at startup and lazily from `_embedFace`.
-  Future<void> ensureInitialized() async {
+  /// `modelPath` points at the ONNX file on disk (fetched from HF on first
+  /// launch). Missing file → `_session` stays null and `embed()` returns null.
+  Future<void> ensureInitialized({required String modelPath}) async {
     if (_initialized) return;
 
     OrtEnv.instance.init();
@@ -111,16 +110,18 @@ class FaceEmbedder {
     final sessionOptions = _buildSessionOptions();
 
     try {
-      final rawAsset = await rootBundle.load(arcfaceAssetPath);
-      final bytes = rawAsset.buffer.asUint8List();
-      _session = OrtSession.fromBuffer(bytes, sessionOptions);
-      debugPrint('ArcFace ONNX model loaded from assets');
-      debugPrint('  Inputs: ${_session!.inputNames}');
-      debugPrint('  Outputs: ${_session!.outputNames}');
+      final file = File(modelPath);
+      if (!file.existsSync()) {
+        debugPrint('ArcFace ONNX missing at $modelPath');
+      } else {
+        final bytes = await file.readAsBytes();
+        _session = OrtSession.fromBuffer(bytes, sessionOptions);
+        debugPrint('ArcFace ONNX loaded from $modelPath');
+        debugPrint('  Inputs: ${_session!.inputNames}');
+        debugPrint('  Outputs: ${_session!.outputNames}');
+      }
     } catch (e) {
-      debugPrint('ArcFace model not found in assets: $e');
-      debugPrint('Bundle the model at $arcfaceAssetPath to enable face embedding.');
-      // Degrade gracefully — embed() returns null.
+      debugPrint('ArcFace init failed: $e');
     }
 
     _initialized = true;
@@ -180,7 +181,7 @@ class FaceEmbedder {
   }
 
   Future<List<double>?> _embedFace(Uint8List imageBytes, DetectedFaceResult face) async {
-    await ensureInitialized();
+    // Eager init from main.dart already ran; no lazy retry path needed.
     if (_session == null) return null;
 
     final rgbPixels = await _cropAndResize(imageBytes, face);

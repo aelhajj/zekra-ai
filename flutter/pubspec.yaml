@@ -117,15 +117,13 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
-  # ArcFace face-embedder ONNX bundled into the APK. Fine-tuned fp16 variant
-  # (~83MB, down from stock buffalo_l 166MB). Bundling vs adb-push: every
-  # `pm clear` or fresh install strands the file in /sdcard/Download with no
-  # in-app way to copy it back (release APK has no run-as access, no
-  # file_picker dep). Gemma's .litertlm is too large to bundle and stays on
-  # the run-as / debug-APK push path.
+  # Both models (ArcFace ONNX 83 MB + Gemma .litertlm 5.1 GB) are downloaded
+  # from the public HF repo amaniee/zekra-memory-assistant on first launch via
+  # lib/services/model_downloader.dart. Keeping them out of assets keeps the
+  # APK small (~10 MB) and means a `pm clear` doesn't strand the user — the
+  # in-app downloader just refetches.
   assets:
     - assets/icons/
-    - assets/models/arcface_zekra_r50_fp16.onnx
     - assets/prompts/
     - assets/tools/
 

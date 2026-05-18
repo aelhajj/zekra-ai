@@ -16,7 +16,7 @@ flutter run -d <device>          # macOS or an attached Android
 ```
 
 The Pixel target additionally needs a Gemma 4 `.litertlm` bundle pushed to
-the app's documents folder — see [`../docs/fine-tuned-gemma4-on-device.md`](../docs/fine-tuned-gemma4-on-device.md).
+the app's documents folder via `adb push`.
 
 ## Build-time configuration
 

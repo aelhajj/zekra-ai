@@ -27,6 +27,7 @@ import 'models/entities.dart'; // ignore: unused_import — re-exposed for DDS h
 import 'objectbox.g.dart';
 import 'services/gemma_service.dart';
 import 'services/llm_service.dart';
+import 'services/model_downloader.dart';
 import 'services/notification_service.dart';
 import 'ui/patient/dose_due_screen.dart';
 import 'ui/shared/theme.dart';
@@ -46,6 +47,8 @@ late final ChatAgent chatAgent;
 final HelpProtocolState testHelpState = HelpProtocolState();
 
 late final Future<void> modelsReadyFuture;
+
+late final ModelDownloader modelDownloader;
 
 late final String appDocumentsPath;
 
@@ -100,10 +103,23 @@ Future<void> main() async {
   // rows. Groups of 1 are no-ops, so safe to run on every boot.
   zekraStore.dedupePeopleByName();
 
+  // Remove face rows whose photo was deleted but whose ObjectBox row survived
+  // due to the unreliable @Backlink lazy-load in the old deletePhoto path.
+  zekraStore.purgeOrphanFaces();
+
   chatAgent = ChatAgent(
     store: zekraStore,
     gemma: gemmaService,
   );
+
+  // Seed chatAgent with caregiver fields at boot. Previously these were only
+  // set when chat_tab.dart mounted; pool driver bypasses that screen, so the
+  // empty-phone fallback would fire and leak internals to the patient.
+  final _bootProfile = PatientProfileRepository(zekraStore).get();
+  if (_bootProfile != null) {
+    chatAgent.caregiverPhone = _bootProfile.caregiverPhone;
+    chatAgent.caregiverName = _bootProfile.caregiverName;
+  }
 
   // flutter_local_notifications.zonedSchedule defaults to UTC, which skews
   // dose times by the local offset.
@@ -124,11 +140,10 @@ Future<void> main() async {
     );
   };
 
-  // Warm-up chains after modelsReadyFuture so the splash doesn't pay its cost.
-  modelsReadyFuture = Future.wait<void>([
-    _loadArcFace(),
-    _loadGemma(dir.path),
-  ]).then((_) {});
+  // First launch fetches both models from HF. Subsequent launches resolve
+  // instantly because the files survive `adb install -r`.
+  modelDownloader = ModelDownloader(docsPath: dir.path);
+  modelsReadyFuture = _ensureModelsAndLoad(dir.path);
   unawaited(modelsReadyFuture.then((_) => _warmUpGemma()));
   if (zekraSeedDemo) {
     unawaited(modelsReadyFuture.then((_) => _maybeSeedDemoFamily()));
@@ -163,9 +178,32 @@ Future<void> main() async {
   );
 }
 
-Future<void> _loadArcFace() async {
+Future<void> _ensureModelsAndLoad(String docsPath) async {
+  final skipGemma = Platform.environment['ZEKRA_NO_GEMMA'] == '1';
+  final overrideGemma = Platform.environment['ZEKRA_MODEL_PATH']?.trim();
+  final assetsToFetch = <ModelAsset>[arcfaceAsset];
+  if (!skipGemma && (overrideGemma == null || overrideGemma.isEmpty)) {
+    assetsToFetch.add(gemmaBundleAsset);
+  }
   try {
-    await faceEmbedder.ensureInitialized();
+    await modelDownloader.ensure(assetsToFetch);
+  } catch (e) {
+    debugPrint('ModelDownloader: $e');
+    // Surface to splash via status notifier; the splash retry button calls
+    // back into ensure(). Fall through so the app still boots even if a
+    // model is missing — face / chat features degrade gracefully.
+  }
+  await Future.wait<void>([
+    _loadArcFace(docsPath),
+    _loadGemma(docsPath),
+  ]);
+}
+
+Future<void> _loadArcFace(String docsPath) async {
+  try {
+    await faceEmbedder.ensureInitialized(
+      modelPath: '$docsPath/${arcfaceAsset.localFilename}',
+    );
   } catch (e) {
     debugPrint('ArcFace init failed (ignored): $e');
   }

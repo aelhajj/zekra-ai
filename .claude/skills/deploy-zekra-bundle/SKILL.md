@@ -212,7 +212,7 @@ E tflite: MUL: Expected 1 const input tensor(s), but node has 2 const input(s).
 I tflite: Replacing 785 out of 866 node(s) with delegate (LITERT_CL) node, yielding 2 partitions for subgraph 0.
 E LiteRtLmEngine: INTERNAL: ERROR: [llm_litert_compiled_model_executor.cc:1955]
 ```
-This is the documented `MUL(const, const)` issue — the bundle was exported with `--experimental_lightweight_conversion` (which suppresses MLIR canonical folding). Re-export without that flag. See `docs/fine-tuned-gemma4-on-device.md` finding #8.
+This is the documented `MUL(const, const)` issue — the bundle was exported with `--experimental_lightweight_conversion` (which suppresses MLIR canonical folding). Re-export without that flag.
 
 **❌ Missing model:**
 ```
@@ -228,7 +228,7 @@ Tell the user:
 - Any errors observed
 - File: `models/gemma4-e2b-faces/model.litertlm` size
 
-If GPU init fails, point at `docs/fine-tuned-gemma4-on-device.md` finding #8 for the diagnosis.
+If GPU init fails, the diagnosis is almost always the `MUL(const, const)` issue — see Common pitfalls below.
 
 ## Common pitfalls
 
@@ -257,6 +257,3 @@ If GPU init fails, point at `docs/fine-tuned-gemma4-on-device.md` finding #8 for
 - **Backend toggle**: `flutter/lib/services/gemma_service.dart` line ~45 (`PreferredBackend.gpu` / `.cpu`)
 - **Bundle inspector (host)**: `python notebooks/inspect_litertlm.py <path>` — dumps section sizes; use to confirm a bundle is fine-tuned (sections 2/3/7/8/10 differ from base) vs base (matches official byte-for-byte)
 
-## Reference: full recipe doc
-
-For the export pipeline that produces the bundle and the MLIR-folding gotcha, see [`docs/fine-tuned-gemma4-on-device.md`](../../../docs/fine-tuned-gemma4-on-device.md).

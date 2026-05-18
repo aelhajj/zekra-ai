@@ -29,10 +29,7 @@ String makeNote(
   return 'STEP=saved\n'
       'topic: $topic\n'
       'content: $content\n'
-      "hint: Note saved. Acknowledge briefly and warmly, one short sentence, "
-      "natural English. Restate the value so the patient knows it's caught "
-      "(e.g. 'Got it, $content.' or 'OK, I have $topic: $content.'). "
-      "Avoid the words 'noted', 'logged', 'saved' alone.";
+      "hint: Got it, $content. One warm sentence restating the value. Avoid 'noted'/'logged'/'saved' alone.";
 }
 
 String lookup(ZekraStore store, String topic) {
@@ -59,20 +56,11 @@ String lookup(ZekraStore store, String topic) {
           "query: $topic\n"
           "match: fuzzy\n"
           "related:\n${lines.join('\n')}\n"
-          "hint: No exact match, but related notes turned up. Offer the "
-          "closest related topic by NAME (use the actual topic value from "
-          "the related list above; don't print a placeholder). Hedge gently: "
-          "'I don't have a note for $topic, but I have one for <related_topic> "
-          ", would that help?'";
+          "hint: No exact match, related found. Offer the closest by actual NAME, hedge gently.";
     }
     return "STEP=no_match\n"
         "query: $topic\n"
-        "hint: Nothing saved for '$topic'. Be honest, 'I don't have a "
-        "note about that' / 'I haven't written anything down about $topic.' "
-        "Don't invent a location or value. Stay with the patient: ask where "
-        "they usually keep it, or what they last did with it. Do NOT redirect "
-        "to a caregiver, that's their job to track lost objects, not yours "
-        "to delegate.";
+        "hint: Nothing saved for '$topic'. Be honest. Don't invent. Ask where they usually keep it. Don't punt to caregiver.";
   }
 
   final counts = <String, int>{};
@@ -125,9 +113,5 @@ String lookup(ZekraStore store, String topic) {
       "topic: $topic\n"
       "match: exact\n"
       "observations:\n${lines.join('\n')}\n"
-      "hint: Reply with the CURRENT value (the one tagged CURRENT, that's "
-      "the most recently observed). Don't recite alternatives unless asked. "
-      "Phrase naturally: 'Your $topic are on the kitchen counter.' If kind "
-      "is `routine`/`preference`/`fact`, you can be assertive. If kind is "
-      "`object`, phrase it as a known location.";
+      "hint: Use the CURRENT value. Phrase naturally as a known location/fact. Don't recite alternatives unless asked.";
 }

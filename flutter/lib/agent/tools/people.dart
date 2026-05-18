@@ -22,10 +22,7 @@ String tellMeAbout(
     // Recoverable failure, chat_flow.dart picks up `needs_query` from
     // _recoverableFailureSteps and forces a clarifying-question retry.
     return 'STEP=needs_query\n'
-        "hint: The patient didn't name anyone or anything to look up. Ask "
-        "warmly, 'Who or what would you like to remember about?' / "
-        "'Tell me a name and I'll see what I have.' Don't pretend you "
-        "searched. Don't pick a name yourself.";
+        "hint: No name was given. Ask warmly who they meant. Don't pick a name yourself.";
   }
 
   // Self-query: chat_flow's pre-router maps "who am I" / "what's my name"
@@ -43,10 +40,7 @@ String tellMeAbout(
       if (name.isNotEmpty) lines.add('name: $name');
       if (description.isNotEmpty) lines.add('description: $description');
       lines.add(
-        "hint: The patient is asking about themselves. Reply warmly using "
-        "their actual name and (if present) description from above — e.g. "
-        "\"You're $name.\" or \"You're $name — $description\" Keep it one "
-        "short sentence. Don't add unrelated facts.",
+        "hint: Asking about themselves. Reply warmly with their name from above.",
       );
       return lines.join('\n');
     }
@@ -75,12 +69,7 @@ String tellMeAbout(
       return _renderPeopleStep(store, query, byRelation, attachments);
     }
     return 'STEP=none\n'
-        "hint: Nothing in the family graph or memories matches that query. "
-        "Use the actual query word in your reply (e.g. 'I don't have "
-        "anything about Patricia', replace Patricia with whatever the "
-        "query was). Be honest, don't invent a relationship or a story. If "
-        "it sounds like a real person, suggest the caregiver could add them "
-        "so you remember next time.";
+        "hint: No KG match. Be honest with the actual query word, don't invent. If a real person, suggest the caregiver add them.";
   }
 
   // Title first (high precision), then description fallback.

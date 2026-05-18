@@ -1,6 +1,6 @@
 ---
 name: dart-review
-description: Pragmatic Dart/Flutter code review for Zekra — checks conventions from docs/dart-conventions.md, clinical safety, and code quality
+description: Pragmatic Dart/Flutter code review for Zekra — checks project conventions, clinical safety, and code quality
 user-invocable: true
 context: fork
 agent: Explore
@@ -15,7 +15,6 @@ Review all Dart/Flutter code changed since the last review. If `$ARGUMENTS` is p
 
 Run `git diff --name-only HEAD~5` (or the range in `$ARGUMENTS`) and filter to `.dart` files. Read each changed file fully.
 
-Also read `docs/dart-conventions.md` for the full conventions reference.
 
 ## Step 2: Pragmatism check
 
@@ -29,7 +28,7 @@ The #1 priority. Flag any:
 - **Barrel files** — re-exporting everything from a directory index. Import directly.
 - **Over-engineering** — dependency injection containers, service locators, abstract factories for an app with 5 screens
 
-## Step 3: Dart conventions (docs/dart-conventions.md)
+## Step 3: Dart conventions
 
 - **Naming** — `lowerCamelCase` functions/vars, `UpperCamelCase` classes, `lowercase_with_underscores` files. Explicit names: `detectionScore` not `detScore`.
 - **Null safety** — no `!` null assertions to silence the analyzer. Handle the null case properly. `late` only when lifecycle is clear.

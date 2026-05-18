@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import 'face_embedder.dart';
@@ -8,6 +9,10 @@ const defaultMinSamples = 2;
 const defaultMergeMinCosine = 0.45;
 const defaultTemporalBonus = 0.15;
 const temporalGapYears = 2;
+// Per shared photo, how much to subtract from the merge score. Two faces
+// co-occurring in a photo are definitionally different people, so each shared
+// photo is evidence against the clusters being the same individual.
+const defaultCoOccurrencePenalty = 0.20;
 
 class Cluster {
   final String clusterId;
@@ -263,13 +268,30 @@ Cluster _buildCluster({
 }
 
 /// Suggest cluster pairs that might represent the same person across ages.
+///
+/// [facePhotos] maps faceId → photoId. When two clusters share one or more
+/// photos, their faces co-occurred in the same shot — they are definitionally
+/// different people. Each shared photo subtracts [coOccurrencePenalty] from
+/// the merge score; if the penalised score falls below [minCosine] the hint
+/// is suppressed entirely.
 List<MergeHint> proposeMerges(
   List<Cluster> clusters, {
   double minCosine = defaultMergeMinCosine,
   double temporalBonus = defaultTemporalBonus,
+  double coOccurrencePenalty = defaultCoOccurrencePenalty,
+  Map<String, String> facePhotos = const {},
   int topN = 10,
 }) {
   if (clusters.length < 2) return [];
+
+  // Pre-compute photo sets per cluster once — O(total faces) not O(n²·faces).
+  final clusterPhotoSets = {
+    for (final c in clusters)
+      c.clusterId: c.faceIds
+          .map((f) => facePhotos[f])
+          .whereType<String>()
+          .toSet(),
+  };
 
   final hints = <MergeHint>[];
 
@@ -281,9 +303,20 @@ List<MergeHint> proposeMerges(
       var score = similarity;
       var reason = 'centroid_similarity';
 
+      // Co-occurrence discount: each shared photo is evidence these are
+      // different people (siblings, parent/child) not the same person.
+      final sharedPhotoCount = clusterPhotoSets[clusters[i].clusterId]!
+          .intersection(clusterPhotoSets[clusters[j].clusterId]!)
+          .length;
+      if (sharedPhotoCount > 0) {
+        score -= coOccurrencePenalty * sharedPhotoCount;
+        reason = 'centroid_similarity-co_occurrence($sharedPhotoCount)';
+        if (score < minCosine) continue;
+      }
+
       if (_hasTemporalGap(clusters[i].dateRange, clusters[j].dateRange)) {
         score += temporalBonus;
-        reason = 'centroid_similarity+temporal_gap';
+        reason = '$reason+temporal_gap';
       }
 
       hints.add(MergeHint(
@@ -457,6 +490,225 @@ List<Cluster> applyMerges(
   }
 
   return clusterMap.values.toList();
+}
+
+/// Post-DBSCAN repair: scan every cluster for co-occurrence violations — two
+/// faces from the same photo in the same cluster. When found, split the cluster
+/// using greedy graph-coloring so no sub-cluster contains two same-photo faces.
+///
+/// For the common sibling case (2 people, N shared photos), this always produces
+/// exactly 2 sub-clusters regardless of how DBSCAN's transitive expansion merged
+/// them.
+List<Cluster> repairCoOccurrenceViolations(
+  List<Cluster> clusters,
+  List<DetectedFace> detections, {
+  Map<String, String?> photoDates = const {},
+  int representativeCount = 3,
+}) {
+  final faceById = {for (final d in detections) d.faceId: d};
+  final result = <Cluster>[];
+  for (final cluster in clusters) {
+    result.addAll(
+      _splitOnCoOccurrence(cluster, faceById,
+          photoDates: photoDates, representativeCount: representativeCount),
+    );
+  }
+  return result;
+}
+
+/// Greedy graph-coloring split: assign each face to the first bin that does not
+/// already contain a face from the same photo. Faces without a known photoId
+/// go into bin 0. Returns the original cluster unchanged if no violation exists.
+List<Cluster> _splitOnCoOccurrence(
+  Cluster cluster,
+  Map<String, DetectedFace> faceById, {
+  required Map<String, String?> photoDates,
+  required int representativeCount,
+}) {
+  // Build photoId → [faceIds] within this cluster.
+  final photoFaces = <String, List<String>>{};
+  for (final fid in cluster.faceIds) {
+    final face = faceById[fid];
+    if (face == null) continue;
+    photoFaces.putIfAbsent(face.photoId, () => []).add(fid);
+  }
+
+  final maxPerPhoto =
+      photoFaces.values.fold(0, (m, v) => v.length > m ? v.length : m);
+  if (maxPerPhoto <= 1) return [cluster]; // no violation — nothing to do
+
+  // Greedy coloring: for each face, assign to the first bin with no
+  // same-photo conflict. Bins grow dynamically.
+  final bins = <List<String>>[];
+  final facebin = <String, int>{};
+
+  for (final fid in cluster.faceIds) {
+    final face = faceById[fid];
+    final photoId = face?.photoId;
+    // Find the first bin that has no face from this photo.
+    var placed = false;
+    for (var b = 0; b < bins.length; b++) {
+      final conflict = photoId != null &&
+          bins[b].any((f) => faceById[f]?.photoId == photoId);
+      if (!conflict) {
+        bins[b].add(fid);
+        facebin[fid] = b;
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      facebin[fid] = bins.length;
+      bins.add([fid]);
+    }
+  }
+
+  if (bins.length == 1) return [cluster];
+
+  debugPrint(
+    'repairCoOccurrenceViolations: split cluster ${cluster.clusterId} '
+    'into ${bins.length} sub-clusters (${cluster.faceIds.length} faces, '
+    'max $maxPerPhoto faces/photo)',
+  );
+
+  const uuid = Uuid();
+  return bins.map((binFaceIds) {
+    final members =
+        binFaceIds.map((f) => faceById[f]).whereType<DetectedFace>().toList();
+    final normalized = members.map((d) => vec.l2Normalize(d.embedding)).toList();
+
+    final dim = normalized.isNotEmpty ? normalized.first.length : 0;
+    final mean = List.filled(dim, 0.0);
+    for (final n in normalized) {
+      for (var d = 0; d < dim; d++) {
+        mean[d] += n[d];
+      }
+    }
+    if (normalized.isNotEmpty) {
+      for (var d = 0; d < dim; d++) {
+        mean[d] /= normalized.length;
+      }
+    }
+    final centroid = dim > 0 ? vec.l2Normalize(mean) : mean;
+
+    final distances =
+        normalized.map((n) => 1.0 - vec.dot(n, centroid)).toList();
+    final sortedIdx = List.generate(members.length, (i) => i)
+      ..sort((a, b) => distances[a].compareTo(distances[b]));
+    final representatives = sortedIdx
+        .take(representativeCount)
+        .map((i) => members[i].thumbnailPath)
+        .toList();
+
+    final memberDates = <String>[];
+    for (final d in members) {
+      final date = photoDates[d.photoId];
+      if (date != null) memberDates.add(date);
+    }
+    memberDates.sort();
+
+    return Cluster(
+      clusterId: 'cl_${uuid.v4().substring(0, 12)}',
+      faceIds: binFaceIds,
+      centroid: centroid,
+      representativeThumbnails: representatives,
+      dateRange: memberDates.isNotEmpty
+          ? (memberDates.first, memberDates.last)
+          : null,
+    );
+  }).toList();
+}
+
+/// Caregiver-driven split: peel [faceIdsToSplit] off [cluster] into a new
+/// cluster, recomputing both centroids from [faceEmbeddings].
+///
+/// Returns `(trimmed, newCluster)`. Throws if either side would be empty or
+/// if [faceIdsToSplit] contains IDs not in [cluster].
+(Cluster, Cluster) splitCluster(
+  Cluster cluster,
+  Set<String> faceIdsToSplit, {
+  required Map<String, List<double>> faceEmbeddings,
+  required Map<String, String> faceThumbnails,
+  Map<String, String> facePhotos = const {},
+  Map<String, String?> photoDates = const {},
+  int representativeCount = 3,
+}) {
+  final unknown = faceIdsToSplit.difference(cluster.faceIds.toSet());
+  if (unknown.isNotEmpty) {
+    throw ArgumentError('splitCluster: face IDs not in cluster: $unknown');
+  }
+  final remainingIds =
+      cluster.faceIds.where((f) => !faceIdsToSplit.contains(f)).toList();
+  final splitIds = cluster.faceIds.where(faceIdsToSplit.contains).toList();
+  if (remainingIds.isEmpty || splitIds.isEmpty) {
+    throw ArgumentError(
+        'splitCluster: split must leave at least one face on each side');
+  }
+  return (_buildHalf(remainingIds, faceEmbeddings, faceThumbnails, facePhotos,
+      photoDates, representativeCount, cluster.clusterId), _buildHalf(splitIds, faceEmbeddings, faceThumbnails, facePhotos,
+      photoDates, representativeCount, null));
+}
+
+Cluster _buildHalf(
+  List<String> faceIds,
+  Map<String, List<double>> faceEmbeddings,
+  Map<String, String> faceThumbnails,
+  Map<String, String> facePhotos,
+  Map<String, String?> photoDates,
+  int representativeCount,
+  String? reuseClusterId,
+) {
+  const uuid = Uuid();
+  final embeddings = faceIds
+      .where(faceEmbeddings.containsKey)
+      .map((f) => vec.l2Normalize(faceEmbeddings[f]!))
+      .toList();
+
+  final dim = embeddings.isNotEmpty ? embeddings.first.length : 0;
+  final mean = List.filled(dim, 0.0);
+  for (final e in embeddings) {
+    for (var d = 0; d < dim; d++) {
+      mean[d] += e[d];
+    }
+  }
+  if (embeddings.isNotEmpty) {
+    for (var d = 0; d < dim; d++) {
+      mean[d] /= embeddings.length;
+    }
+  }
+  final centroid = dim > 0 ? vec.l2Normalize(mean) : mean;
+
+  final faceIdsWithEmb =
+      faceIds.where(faceEmbeddings.containsKey).toList();
+  final distances = faceIdsWithEmb
+      .map((f) => 1.0 - vec.dot(vec.l2Normalize(faceEmbeddings[f]!), centroid))
+      .toList();
+  final sortedIndices = List.generate(faceIdsWithEmb.length, (i) => i)
+    ..sort((a, b) => distances[a].compareTo(distances[b]));
+  final representatives = sortedIndices
+      .take(representativeCount)
+      .map((i) => faceThumbnails[faceIdsWithEmb[i]] ?? '')
+      .where((t) => t.isNotEmpty)
+      .toList();
+
+  final memberDates = <String>[];
+  for (final fid in faceIds) {
+    final photoId = facePhotos[fid];
+    if (photoId != null) {
+      final date = photoDates[photoId];
+      if (date != null) memberDates.add(date);
+    }
+  }
+  memberDates.sort();
+
+  return Cluster(
+    clusterId: reuseClusterId ?? 'cl_${uuid.v4().substring(0, 12)}',
+    faceIds: faceIds,
+    centroid: centroid,
+    representativeThumbnails: representatives,
+    dateRange:
+        memberDates.isNotEmpty ? (memberDates.first, memberDates.last) : null,
+  );
 }
 
 bool _hasTemporalGap(

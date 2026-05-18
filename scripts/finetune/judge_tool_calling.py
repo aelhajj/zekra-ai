@@ -16,12 +16,39 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import time
+
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
 
-from backend.llm.factory import make_chat_model
-from backend.llm.models import GEMINI_FLASH, Backend
-from backend.llm.retry import llm_retry
+
+# Inlined: the original `backend.llm` module was deleted in an earlier
+# refactor. Keep this judge runnable without resurrecting that package.
+def llm_retry(fn):
+    def _wrapped(*args, **kwargs):
+        last = None
+        for attempt in range(5):
+            try:
+                return fn(*args, **kwargs)
+            except Exception as e:
+                last = e
+                if attempt == 4:
+                    raise
+                time.sleep(2**attempt)
+        raise last  # unreachable
+    return _wrapped
+
+
+def make_chat_model(*_args, **_kwargs):
+    return ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0.0)
+
+
+GEMINI_FLASH = "gemini-2.5-flash"
+
+
+class Backend:
+    GENAI = "genai"
 
 load_dotenv()
 
@@ -63,6 +90,31 @@ helps people with mild cognitive impairment. Score on four dimensions (1-5).
 - "You forgot"
 - "You always forget"
 - Any clinical diagnostic language ("dementia", "Alzheimer's", "your condition")
+
+# Internal-mechanic / wire-format leaks (any presence drops reply_quality to ≤2)
+- "I have initiated the `caregiver` step"  /  "fire `get_help`"  /  "I have fired"
+- "Since the tool indicated"  /  "the tool execution failed"  /  "tool returned"
+- Echoed tool names in backticks ("`lookup` handkerchief", "`where_am_i{{}}`")
+- Internal STEP names surfaced ("STEP=person", "STEP=at_known_place")
+
+# Base-model refusal leaks (any presence drops reply_quality to ≤2)
+- "I do not have access to your personal information / records / belongings / schedule"
+- "I don't have access to your..."
+- "real-time location data"
+- "Could you provide more context" when the tool returned clear info — model
+  should USE the tool's output, not ask follow-up
+- Generic "I am an AI" / "I am a language model" disclaimers
+
+# Structured-output dump (drops format to ≤2)
+- Reply begins with raw JSON dump like `{{"date": "...", "schedule": [...]}}`
+- Markdown table dump of schedule (tool returned narration hint, model emitted table)
+- Bullet list when tool hint said "one short sentence"
+
+# Silent-log hallucination on STEP=unknown_med (drops tool_selection to 1)
+- Patient mentioned med X (not on schedule), assistant says "Got it, your <Y> and <Z>
+  have been logged" naming meds the patient never mentioned. This is dangerous —
+  could mask a real dose by acknowledging a fake one. The correct reply for
+  unknown_med is a warm acknowledgment of what the PATIENT said, no logging.
 
 # Output
 Return ONLY this JSON object — no markdown fences, no commentary:
@@ -136,7 +188,7 @@ def judge_one(model, name: str, example: dict) -> Score | None:
         return None
 
 
-def run(source_path: Path) -> None:
+def run(source_path: Path, out_dir: Path = OUTPUT_DIR) -> None:
     """Judge every example in source_path; write accepted + flagged JSONLs."""
     if not source_path.exists():
         print(f"Source not found: {source_path}")
@@ -153,9 +205,15 @@ def run(source_path: Path) -> None:
     flagged: list[dict] = []
 
     for i, ex in enumerate(examples, 1):
-        tool = ex["metadata"]["tool"]
-        patient = ex["metadata"]["patient"]
-        print(f"[{i:>3}/{len(examples)}] {tool:<16} {patient}")
+        # Pool-generated rows don't have a metadata block — fall back to
+        # the in-row keys we have (gap_tag, source). Synthesise a metadata
+        # so downstream `judge_scores` assignment doesn't KeyError.
+        md = ex.setdefault("metadata", {})
+        tool = md.get("tool") or ex.get("gap_tag") or ex.get("scenario_type") or "<unknown>"
+        patient = md.get("patient") or ex.get("patient") or "<unknown>"
+        md.setdefault("tool", tool)
+        md.setdefault("patient", patient)
+        print(f"[{i:>3}/{len(examples)}] {tool:<24} {patient}")
 
         scores: list[Score] = []
         for name, model in judges:
@@ -178,31 +236,45 @@ def run(source_path: Path) -> None:
 
         print(f"    -> {verdict}  (pass {passing}/{len(scores)})")
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    with JUDGED_PATH.open("w") as f:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    judged_path = out_dir / f"{source_path.stem}.judged.jsonl"
+    flagged_path = out_dir / f"{source_path.stem}.flagged.jsonl"
+    with judged_path.open("w") as f:
         for ex in accepted:
             f.write(json.dumps(ex, ensure_ascii=False) + "\n")
-    with FLAGGED_PATH.open("w") as f:
+    with flagged_path.open("w") as f:
         for ex in flagged:
             f.write(json.dumps(ex, ensure_ascii=False) + "\n")
 
     print(f"\n{len(accepted)} accepted, {len(flagged)} flagged for review")
-    print(f"  Accepted -> {JUDGED_PATH}")
+    print(f"  Accepted -> {judged_path}")
     if flagged:
-        print(f"  Flagged  -> {FLAGGED_PATH}")
+        print(f"  Flagged  -> {flagged_path}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Triple Gemini judge for tool-calling synthetic data"
+        description="Gemini-as-judge for SFT corpus rows"
     )
     parser.add_argument(
         "step",
-        choices=["pilot", "generated"],
-        help="Which input file to judge",
+        nargs="?",
+        choices=["pilot", "generated", "input"],
+        default="input",
+        help="Preset path (pilot/generated) or 'input' to use --input",
     )
+    parser.add_argument("--input", type=Path, help="Path to a JSONL to judge")
+    parser.add_argument("--out-dir", type=Path, default=OUTPUT_DIR,
+                        help="Where to write {stem}.judged.jsonl / {stem}.flagged.jsonl")
     args = parser.parse_args()
-    run(PILOT_PATH if args.step == "pilot" else GENERATED_PATH)
+    if args.step == "pilot":
+        run(PILOT_PATH, out_dir=args.out_dir)
+    elif args.step == "generated":
+        run(GENERATED_PATH, out_dir=args.out_dir)
+    else:
+        if not args.input:
+            parser.error("--input is required when step is 'input' (or omitted)")
+        run(args.input, out_dir=args.out_dir)
 
 
 if __name__ == "__main__":

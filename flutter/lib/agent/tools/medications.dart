@@ -43,13 +43,7 @@ String checkMeds(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
 
   return "STEP=meds\n"
       "today:\n${lines.join('\n')}\n"
-      "hint: For each line, decode the status into natural English using "
-      "the ACTUAL med name and time from the line above (don't print the "
-      "literal words 'med' or 'time'). TAKEN → 'you've already taken your "
-      "donepezil this morning'. PENDING → 'your donepezil's next dose is "
-      "at 8 PM'. OVERDUE NOT YET TAKEN → gentle reminder. OVERDUE ALREADY "
-      "MENTIONED → very brief, no nag. Use natural time (8 AM, not 08:00). "
-      "Don't use the words PENDING / TAKEN / OVERDUE in your reply.";
+      "hint: Decode each line into natural English with the actual med name + time (8 AM, not 08:00). OVERDUE already-mentioned → brief, no nag. Never say PENDING/TAKEN/OVERDUE.";
 }
 
 String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now) {
@@ -111,7 +105,19 @@ String todaySummary(ZekraStore store, OverdueAlertRegistry alerts, DateTime now)
     final missingTimes = unclaimedPastDueTimes(pastDue, logs, now);
     final outstanding = missingTimes.length;
 
-    final upcomingTimes = sched.times.where((t) => !pastDue.contains(t)).toList();
+    // A dose taken EARLY (e.g. 7:30 for the 8am slot) gets a log with
+    // takenAt = scheduled 8am, but 8am isn't past `now` yet, so it would
+    // still appear in "Upcoming meds" without this filter. Build the set
+    // of HH:MM slots that already have a log and exclude them too.
+    final loggedSlots = <String>{
+      for (final l in logs)
+        if (DateTime.tryParse(l.takenAt) case final dt? when true)
+          '${dt.toLocal().hour.toString().padLeft(2, '0')}:'
+              '${dt.toLocal().minute.toString().padLeft(2, '0')}',
+    };
+    final upcomingTimes = sched.times
+        .where((t) => !pastDue.contains(t) && !loggedSlots.contains(t))
+        .toList();
     if (upcomingTimes.isNotEmpty) {
       upcomingToday.add(
         '  - ${sched.medication} ${sched.dosage} '
@@ -196,18 +202,10 @@ Future<String> logDoseTaken(
       return needleTokens.any((t) => medTokens.contains(t));
     }).toList();
     if (targets.isEmpty) {
-      final active =
-          allActive.map((s) => '- ${s.medication} ${s.dosage}').join('\n');
-      final activeLine =
-          active.isEmpty ? '(no active medications)' : '\n$active';
+      // Don't emit the active-meds list — model would silently log them back.
       return 'STEP=unknown_med\nmedication: $medicationFilter\n'
-          'active:$activeLine\n'
-          "hint: The medication name the patient mentioned doesn't match "
-          "any active prescription. Do NOT log it, there's no schedule to "
-          "log against. Gently ask if they meant one of the active "
-          "medications above, OR if it sounds non-medication ('I took a "
-          "walk', 'I had my coffee'), acknowledge warmly without trying to "
-          "log anything. Never say 'noted' or 'logged'.";
+          "hint: Not on schedule. Say 'I see you took your $medicationFilter, "
+          "I don't have that one tracked.' and stop. Never name other meds.";
     }
   }
 
@@ -234,14 +232,7 @@ Future<String> logDoseTaken(
 
   if (logged.isEmpty) {
     return 'STEP=nothing_due\n'
-        "hint: The medication exists but no dose was due in the claim "
-        "window. NEVER silently confirm a second dose. NEVER quiz the "
-        "patient ('did you just take another?', 'are you sure?'); quizzing "
-        "is a doctrine violation. Instead: state the conflict factually "
-        "and offer to loop in the caregiver. Example: 'Your donepezil is "
-        "already logged for today. Want me to check in with [caregiver "
-        "name] to be sure?' If it's upcoming, say the actual next dose "
-        "time using the medication name from the claim.";
+        "hint: No dose was due. Don't confirm a second dose, don't quiz. State factually that it's already logged, offer to loop in the caregiver.";
   }
   return 'STEP=logged\n'
       'medications: ${logged.join('; ')}\n'

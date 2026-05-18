@@ -8,65 +8,67 @@
 
 ## Why we built this
 
-My sister and I built Zekra for our grandmother. We watched her go through Alzheimer's, and we carry the quiet worry that one day we might too. That fear sits behind every design choice in this app: we are not building for a stranger. We are building for someone we loved and, eventually, possibly, for ourselves.
+We have seen firsthand the damage Alzheimer's causes to a person, and how poorly equipped and unprepared we were when our grandmother went through it. We didn't know how to talk to her without making her feel tested. We didn't know how to keep her connected to us when names and faces kept slipping away. My sister and I built Zekra because of that, an app to accompany people through it in a way we wish we'd had.
 
-We are far from alone.
+We are far from alone. 57 million people live with dementia worldwide ([WHO, 2023](https://www.who.int/news-room/fact-sheets/detail/dementia)). For Alzheimer's specifically, recognition fails before recall: a grandmother sees her grandson's face and feels something familiar but the name and the story are just gone. The instinct is to ask "do you remember him?" and every dementia-care authority will tell you that's exactly the wrong thing to do. The DAWN Method puts it bluntly: it is "the same as asking someone who is deaf to hear" ([DAWN](https://thedawnmethod.com/dementia-and-not-recognizing-spouse-or-family/)). Tom Kitwood called it "malignant social psychology" in *Dementia Reconsidered* (1997), because you are setting someone up to fail and feel ashamed of it.
 
-## The problem
-
-55 million people live with dementia worldwide. The number doubles every twenty years. For Alzheimer's specifically, **recognition fails before recall**: a grandmother sees her grandson's face and feels something familiar, but the name and the story are out of reach. The standard impulse — "do you remember him?" — is exactly wrong. Every dementia-care authority warns against it. The DAWN Method puts it bluntly: asking someone with dementia to recognize you through memory is "the same as asking someone who is deaf to hear" ([DAWN](https://thedawnmethod.com/dementia-and-not-recognizing-spouse-or-family/)). Tom Kitwood's *Dementia Reconsidered* (1997) called this pattern "malignant social psychology" — a setup that creates failure, guilt, and fear.
-
-Zekra is built on the opposite principle: **never quiz, just tell.**
+Zekra does the opposite: **never quiz, just tell.**
 
 ## What Zekra does
 
-A caregiver — usually a son, daughter, or partner — sits down with the patient and slowly builds a picture of the family on the phone: who everyone is, how they are related, the photos that matter, the stories worth telling. Then they hand the phone back.
-
-The patient lifts the phone. They point the camera at someone in front of them. Zekra warmly tells the story:
+A caregiver builds up a picture of the family on the phone: who everyone is, how they're related, the photos that matter, the stories worth keeping. The patient lifts the phone, points the camera at whoever's in front of them, and Zekra just tells them:
 
 > *"This is your grandson Ahmad. Last summer you took him to the park and he laughed at the ducks."*
 
-No "do you remember." No quiz. Just sharing.
+That's the heart of the app. You point the camera at someone and instead of being asked if you remember them, you're just told about them, not just their name but a moment, something that still feels familiar. The recognition doesn't have to come from a test.
 
-The app has two modes. **Patient mode** is the one that's always visible — large fonts, warm colours, only two tabs (Today and Stories), with chat one tap away. We deliberately collapsed the navigation down: AbilityNet's *Designing for Dementia* warns that extra tiles dilute single-task focus and every destination is a recall burden, so a third "Chat" tab was removed in favour of one fat talk button on Today. There are no settings, no menus, nothing to break. **Caregiver mode** is hidden behind a long press on the patient header and a short PIN. The mode-switch is the most-tested piece of UX in the app: hidden enough that a confused patient can't stumble into it, recoverable enough that a tired caregiver can. Idle for a few minutes and the phone slides back to patient mode on its own. The patient never sees anything they shouldn't.
+Everything runs on the phone, no backend, no cloud, no account. When the patient points the camera at a face, ArcFace turns it into a 512-dimensional fingerprint and matches it against the family graph with vector search. If there's a confident match, Gemma 4 puts together a warm sentence the patient hears out loud. The relationship label, "your grandson", "your daughter-in-law", isn't stored anywhere — the graph keeps only atomic edges: parent, spouse, sibling, and everything else is derived at the moment it's needed, so blended families, second marriages, and adoptions just work.
 
-## How it works
+**Patient mode** is always visible: large fonts, warm colours, two tabs, one big talk button. **Caregiver mode** lives behind a long press and a PIN. Leave it alone for a few minutes and the phone quietly slides back to patient mode.
 
-Zekra is a Flutter app. Everything lives on the phone. There is no backend, no cloud, no account. The family graph is stored in a small embedded database; photos sit in the app's private folder; nothing is uploaded.
+Everything Zekra says is spoken out loud, and the patient can speak back instead of type. The main features:
 
-When the patient points the camera at a face, three things happen in sequence. A face detector finds the face in the frame. A face-recognition model (ArcFace) turns it into a 512-dimensional fingerprint. That fingerprint is matched against the family graph using fast vector search. The closest match — if there is a confident one — is handed to Gemma 4, which assembles the relationship and the story into a warm sentence the patient hears out loud.
+- **Who's with me?** — point the camera at someone, hear who they are and a shared memory
+- **Today** — medications due, reminders, and upcoming appointments at a glance
+- **Stories** — a browsable family album of photos and moments the caregiver has added
+- **Reminders** — set and tracked by voice ("remind me to call Nadia at 5")
+- **Medications** — dose logging and overdue alerts
+- **Notes** — "the keys are on the counter, remember that"
+- **Orientation** — helps when the patient feels lost or unsure where they are
+- **Help** — escalates to the caregiver when distress is detected
 
-The relationship in that sentence — *"your grandson"*, *"your daughter-in-law"*, *"your great-niece"* — is **derived, not stored as a label**. The graph only stores atomic edges: parent of, spouse of, sibling of. A short walk through those edges reconstructs every kinship phrase at speech time. Rename a person and the labels follow. Add a stepmother and the in-law chains rewrite themselves. The whole thing survives second marriages, divorces, and adopted children gracefully — because relationships are a graph, not a string.
+## Fine-Tuning the Face Embedder
 
-## How Gemma 4 is used
+We built on top of ArcFace but needed it to handle things the base model struggled with: relatives who look similar, photos spanning decades, a lot of side-face shots. We trained on 68,000 images across 8,651 identities from six datasets: [FG-NET](http://yanweifu.github.io/FG_NET_data/) (cross-age), [Families in the Wild](https://web.northeastern.edu/smilelab/fiw/) (kinship hard-negatives), [CFP-FP](http://www.cfpw.io/) and [CPLFW](http://www.whdeng.cn/CPLFW/index.html) (frontal-vs-profile), and [RMFRD](https://github.com/X-zhangyang/Real-World-Masked-Face-Dataset) and [MLFW](http://whdeng.cn/MLFW/index.html) (masked faces). After a few failed runs with contrastive loss, switching to CosFace classification loss fixed it: 95.5% verification accuracy at cos≥0.40 versus 75.1% for the stock model, 2.8× separation, and the model itself down to 83 MB fp16 from ~166 MB fp32. It still confuses very similar-looking family members in older photos, my sister and I noticed this ourselves, and to be fair so does Google Photos and Apple's. In practice we expect caregivers to upload enough photos across different ages to minimize the risk.
 
-Gemma 4 E2B runs on-device through LiteRT, GPU-accelerated on the Pixel 9 Pro's Tensor G4 chip. The bundle is around 2.84 GB on disk. The smaller variant wasn't a default — we tried E4B first and lost both ways: at any precision high enough to preserve the model's persona and instruction-following, the bundle ran out of memory loading the GPU delegate; at the smaller quantization recipes that fit, the model degraded to the point that an int8 E2B was better on every metric we cared about. Mobile inference today rewards the variant that survives quantization, not the one with more parameters, and shipping a model the user can actually trust mattered more than shipping the bigger number.
+The same embeddings make photo uploads easier too. When a caregiver imports a batch of family photos, Zekra runs DBSCAN to group faces it thinks are the same person across different shots. Two faces from the same photo get forced apart so siblings standing next to each other never end up in the same cluster. Clusters from photos taken years apart get a small boost since they might be the same person at different ages, and each shared photo subtracts from the score. The caregiver confirms or corrects the groupings before assigning names.
 
-The model isn't doing the face matching — embeddings handle that better and cheaper. What Gemma 4 does uniquely well is **structured tool use**: it decides whether to identify the person in front of the patient, recall a memory, log a medication dose, set a reminder, summarize the day, fetch where they are or who's with them, or just answer the question. Twelve tools are exposed across identification, recall, scheduling, medication, orientation, note-taking, and help; the model picks one and the app executes it deterministically. We chose this *router* pattern over a single end-to-end agent loop because small models are reliable when decisions are decomposed, not when you ask them to reason and act in one shot — a finding NVIDIA's recent SLM-agent paper made formal.
+## Fine-Tuning with Unsloth
 
-A practical note: Gemma 4 emits its own native tool-call wire format, but the Flutter library we use doesn't parse it yet, so we intercept the stream and parse it ourselves. It's a small bridge but it unlocks the whole agent.
+For Gemma 4, we used E2B with twelve tools: identify a face, look someone up, check medication, set a reminder, orient the patient, answer a question. A router rather than a free agent loop, because the model is much more trustworthy when you're not asking it to reason freely.
 
-One lesson learned the slow way: when Gemma 4's chat output started "drifting" after several turns, the fix was to trim the KV cache, not enlarge the context window. The cache, not the window, was the constraint.
+The Gemma fine-tune took most of our time and we wanted to give up more than once. We weren't willing to ship something that might quiz someone or say something cold, and on top of that the model was unreliable on the two tool calls that can never go wrong: recognizing distress and knowing who's in front of you. So we added pre-routers for both that run before the model sees anything. The distress signal is from [Al-Mosaiwi & Johnstone](https://doi.org/10.1177/2167702617747074) (Clinical Psychological Science, 2018): absolutist words ("always", "never", "nothing") co-occurring with negation and first-person pronouns are a clinical marker for anxiety and distress. If that fires, `get_help` runs. If the patient is pointing the camera at someone, it goes straight to face recognition. The model only picks tools for everything else.
 
-## The hardest part: getting Gemma 4 onto a phone properly
+For training data, templates were out, the model just learns the template. So we ran nine or ten Flutter instances in parallel on an M4 MacBook, Claude playing the patient and Gemma playing the companion. A macOS bug in flutter_gemma nearly blocked the whole thing until 0.15.1 landed a few days before the deadline. We ended up with 3,198 turns across nineteen waves, LLM-judged on every batch. We also tried ORPO post-training to fix the remaining tone issues but didn't get good results in time, so that's still next.
 
-The single biggest engineering effort in this project was getting a fine-tuned Gemma 4 running on a Pixel through LiteRT. Google ships a working bundle for the base model, but the public tooling for *your own* fine-tuned bundle — vision tower, sentinels, metadata, GPU delegation — wasn't quite ready. We filled in the gaps.
+## Getting it fully offline with Google AI Edge
 
-The journey, told briefly: a first attempt produced a bundle that ran on the phone's CPU at fourteen-second response latency. Pushing it to the GPU failed in a way that took days to diagnose: the LoRA fine-tuning had left dozens of leftover multiplication operations that the GPU delegate refused. Hours of post-export "folding" attempts hit version-skew bugs in TensorFlow's bundled schema and wiped the model weights. The actual fix was a single export flag, inherited from a tutorial without ever being tested off — turn it off, and the compiler folds the residuals at export time. The bundle dropped from 3.2 GB to 2.84 GB and loaded with **every node fully delegated on the GPU**, single partition, no CPU fallback. Full write-up — every dead end and the working recipe — is in [`docs/fine-tuned-gemma4-on-device.md`](https://github.com/aelhajj/zekra-ai/blob/master/docs/fine-tuned-gemma4-on-device.md).
+LiteRT and flutter_gemma ran on the Pixel 9 Pro for inference, and on an M4 MacBook for the corpus generation, the same stack on both.
 
-## Why this approach is safe
+Getting a fine-tuned bundle onto the device is harder than it looks, there's no supported path, the vision tower, sentinels, metadata, and GPU delegation all need to be put together by hand. We spent weeks on dead ends, and wi8 was the quantization that kept quality while actually loading on the GPU. The full story is on [our blog](https://zekra.live/#blog), and the working export notebook is on Kaggle: [Fine-Tuned Gemma 4 on Mobile — LiteRT Solution](https://www.kaggle.com/code/aelhajj/fine-tuned-gemma-4-on-mobile-lite-rt-solution/notebook).
 
-Zekra sits in a well-evidenced therapeutic category. The Cochrane review ([Woods et al., 2018](https://www.cochranelibrary.com/cdsr/doi/10.1002/14651858.CD001120.pub3/full)), 22 randomized controlled trials and 1,972 participants, found reminiscence therapy delivers small but significant benefits to cognition, communication, and mood — with **no adverse effects reported across any of the 22 trials**. The 2025 [DEMENTIA-PLAN](https://arxiv.org/html/2503.20950v1) paper showed that adding a memory-focused knowledge graph to a language model raises empathy scores in care interactions from 7.56 to 8.40 on a 10-point scale.
+## Why this is safe
 
-Accessibility follows AbilityNet's [Designing for Dementia](https://abilitynet.org.uk/factsheets/designing-dementia) guidance: sans-serif typography, large touch targets, persistent input labels, biometric or PIN authentication instead of passwords, single-task focus per screen, no auto-advancing carousels. Patient mode is voice-friendly: the phone reads Zekra's replies aloud, and the patient can hold a button and speak instead of typing. Photos never leave the device, which makes the privacy posture the simplest possible: there is nothing to leak because there is nowhere to leak it to.
+Sharing memories rather than quizzing is one of the better-evidenced non-pharmacological approaches for dementia. A Cochrane review ([Woods et al., 2018](https://www.cochranelibrary.com/cdsr/doi/10.1002/14651858.CD001120.pub3/full)) across 22 randomized controlled trials found consistent small benefits to cognition, communication, and mood, with no adverse effects. A 2025 paper ([DEMENTIA-PLAN](https://arxiv.org/html/2503.20950v1)) found that pairing a knowledge graph with a language model raised empathy scores in care interactions from 7.56 to 8.40 out of 10.
+
+We followed AbilityNet's guidance for dementia design closely. Large text and large tap targets throughout. No settings page on the patient side, no menus to navigate, no carousels or auto-advancing content — every extra destination is a recall burden. There is nothing on the patient side that can be accidentally broken. The caregiver PIN is only reachable via a long press, invisible to a confused patient. If left alone, the phone returns to patient mode on its own. The patient side has no authentication at all. Every reply is read aloud, and the patient can speak instead of type at every step. Photos never leave the device.
 
 ## What's next
 
-- **Finishing the fine-tune we built.** The LoRA loads and generates on the phone, but quality validation is still in progress, so the demo ships the base Gemma 4 E4B model. The dialogue fine-tune is hand-seeded with 36 prompts, 34 of which a separate language-model judge accepted as appropriately warm. Closing the validation gap is next.
-- **Voice-first interaction across every screen**, not just chat.
-- **Calendar sync** so a caregiver's reminders appear on the patient's home.
-- **Cross-age face recognition** — the hardest open problem in face recognition for older faces, which is recognizing a grandparent from a photo of them at twenty years old.
+- More training data and properly finishing the ORPO post-training we started but ran out of time on.
+- Voice interaction on every screen, not just chat.
+- Calendar sync so caregiver-set reminders show up in patient view.
 
 ## Dedication
 
-*Zekra means **memento** in Arabic. For our grandmother — and, one day, perhaps for ourselves.*
+*Zekra means **memento** in Arabic. For our grandmother, and one day perhaps for ourselves.*

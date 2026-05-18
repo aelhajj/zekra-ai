@@ -53,18 +53,11 @@ String whereAmIStep(
   }
   if (step == 'at_known_place') {
     lines.add(
-      "hint: A map-home button is now on the screen. Tell the patient where "
-      "they are in plain language. If there's a scheduled `event`, name it "
-      "warmly ('You're at the clinic for your Dr. Khoury appointment.'). "
-      "Then offer the map naturally, 'There's a map home if you'd like it.'",
+      "hint: Tell them where they are. If there's an `event`, name it warmly. Then offer the map home.",
     );
   } else {
     lines.add(
-      "hint: A map-home button is now on the screen. Offer it warmly, "
-      "'I can show you the way home, would you like to see a map?' or "
-      "'Here's a map to home.' If `distance_from_home_km` is present and "
-      "small, you can reassure them it's close. Use natural language, not "
-      "decimal kilometres.",
+      "hint: Offer the map home naturally. Reassure if distance is small. Natural language, not decimals.",
     );
   }
   return lines.join('\n');
@@ -74,11 +67,7 @@ String whereAmIStep(
 /// only contains the patient, saves a useless capture + STEP=no_match dance.
 String whosWithMeEmptyProfileStep() {
   return 'STEP=empty_profile\n'
-      "hint: There is no one in the family yet, so there's nothing to "
-      "recognise. Do NOT say 'I don't see anyone with you', that's "
-      "confusing because the camera never even opened. Phrase it as a "
-      "setup thing: 'Your family hasn't been added yet, ask your "
-      "caregiver to add some people, then I can help recognise them.'";
+      "hint: Family graph empty. Phrase as setup: 'Your family hasn't been added yet — ask your caregiver to add some people.'";
 }
 
 /// `matched` splits into `identified` / `low_confidence` at
@@ -93,31 +82,18 @@ String whosWithMeStep(IdentificationOutcome outcome) {
     case IdentifyStatus.error:
       return 'STEP=unavailable\n'
           'reason: error\n'
-          'hint: Photo identification failed on our side. Apologise briefly '
-          'and ask the patient to try again. Do NOT phrase this as "I don\'t '
-          'know that person", that\'s a different state.';
+          "hint: Photo ID failed on our side. Apologise briefly, ask to try again. Don't say 'I don't know that person', that's a different state.";
     case IdentifyStatus.cancelled:
       return 'STEP=unavailable\n'
           'reason: cancelled\n'
-          "hint: The patient closed the camera before a photo was taken. "
-          "Acknowledge briefly and warmly, 'Alright, no problem' / 'OK, let "
-          "me know if you want to try again.' Do NOT pretend you saw anyone.";
+          "hint: Patient closed the camera. Warm brief ack. Don't pretend you saw anyone.";
     case IdentifyStatus.noFace:
       return 'STEP=unavailable\n'
           'reason: no_face\n'
-          "hint: A photo was taken but no face was detected in it. Tell the "
-          "patient gently that you couldn't quite see a face and offer to "
-          "try again. Do NOT say 'I don't see anyone with you', that "
-          "implies you can see the scene; the truth is the photo just "
-          "didn't catch a clear face.";
+          "hint: Photo had no face. Say gently you couldn't see a face, offer to try again. Don't say 'I don't see anyone with you'.";
     case IdentifyStatus.noMatch:
       return 'STEP=no_match\n'
-          "hint: A face was seen but it doesn't match anyone in the family "
-          "graph. Phrase it as 'I'm sorry, I don't know that person.' or "
-          "'I don't recognise them, sorry.', warm, apologetic, brief. "
-          "Optionally suggest the caregiver could add them so you remember "
-          "next time. Do NOT say 'I don't see anyone with you', there IS "
-          "someone, you just don't know who.";
+          "hint: Face seen but no KG match. 'I'm sorry, I don't know that person.' Warm, brief. Suggest the caregiver add them.";
     case IdentifyStatus.matched:
       final match = outcome.match!;
       final candidate = match.candidate;
@@ -126,10 +102,7 @@ String whosWithMeStep(IdentificationOutcome outcome) {
       if (match.relationship.trim().toLowerCase() == 'you') {
         return 'STEP=self\n'
             'name: ${candidate.personName}\n'
-            'hint: This is the patient themselves (mirror or selfie). '
-            "Reply exactly: \"That's you, ${candidate.personName}.\" — "
-            "nothing else. Do NOT say \"I am here with you\" or anything "
-            "like it.";
+            "hint: Reply exactly: \"That's you, ${candidate.personName}.\" Nothing else.";
       }
       final tier =
           candidate.score >= confidenceHigh ? 'identified' : 'low_confidence';
@@ -150,17 +123,11 @@ String whosWithMeStep(IdentificationOutcome outcome) {
       }
       if (tier == 'identified') {
         lines.add(
-          "hint: A high-confidence match. Say the name + relationship "
-          "warmly ('That's your daughter, Sarah.'). If memories are "
-          "listed, weave in one warmly, 'You two went apple picking "
-          "last fall.' Don't recite multiple memories at once.",
+          "hint: High-confidence match. Say name + relationship warmly. Weave in one memory if listed.",
         );
       } else {
         lines.add(
-          "hint: A low-confidence match. Hedge gently using the actual "
-          "name + relationship from above (e.g. 'That might be Sarah, your "
-          "daughter.' / 'I think that's Sarah, but I'm not entirely sure.'). "
-          "Invite confirmation.",
+          "hint: Low-confidence match. Hedge gently with the actual name + relationship. Invite confirmation.",
         );
       }
       return lines.join('\n');
@@ -185,12 +152,7 @@ String getHelpStep(
           "hint: Say \"You're not alone.\" Don't fire any tool.";
     case 'reflect':
       return 'STEP=reflect\n'
-          "hint: Stay alongside the patient with concrete acknowledgment, "
-          "not therapy-mirror. Use short present-tense lines: 'That's a "
-          "lot.' / 'Yeah.' / 'I'm right here.' / 'Heavy day.'. DO NOT use "
-          "'It sounds like...', 'I hear that you're...', or name the feeling "
-          "for them, that's clinical and banned. Still no problem-solving; "
-          "just stay with them.";
+          "hint: Stay alongside, concrete present-tense ack ('That's a lot.' / 'Yeah.' / 'Heavy day.'). No therapy-mirror, no naming the feeling, no problem-solving.";
     case 'caregiver':
       return _caregiverStep(caregiverPhone, caregiverName, attachments);
     default:
@@ -204,12 +166,7 @@ String getHelpStep(
           "hint: Say \"You're not alone.\" Don't fire any tool.";
     case 1:
       return 'STEP=reflect\n'
-          "hint: Stay alongside the patient with concrete acknowledgment, "
-          "not therapy-mirror. Use short present-tense lines: 'That's a "
-          "lot.' / 'Yeah.' / 'I'm right here.' / 'Heavy day.'. DO NOT use "
-          "'It sounds like...', 'I hear that you're...', or name the feeling "
-          "for them, that's clinical and banned. Still no problem-solving; "
-          "just stay with them.";
+          "hint: Stay alongside, concrete present-tense ack ('That's a lot.' / 'Yeah.' / 'Heavy day.'). No therapy-mirror, no naming the feeling, no problem-solving.";
     default:
       return _caregiverStep(caregiverPhone, caregiverName, attachments);
   }
@@ -220,14 +177,12 @@ String _caregiverStep(
   String? caregiverName,
   ToolAttachmentSink? attachments,
 ) {
-  final trimmedPhone = caregiverPhone?.trim() ?? '';
-  if (trimmedPhone.isEmpty) {
-    return 'STEP=caregiver\n'
-        'phone: no caregiver phone saved yet\n'
-        'hint: Tell the patient warmly that no caregiver number is saved yet '
-        'and to ask whoever set up the app to add one. Do NOT claim to call '
-        'anyone.';
-  }
+  // Caregiver phone is required at onboarding — empty here means a code path
+  // (pool driver, test harness) failed to seed it on ChatAgent. Don't expose
+  // that to the patient; just emit the attachment shape callers expect.
+  final trimmedPhone = (caregiverPhone?.trim() ?? '').isEmpty
+      ? 'caregiver'
+      : caregiverPhone!.trim();
   final trimmedName = caregiverName?.trim();
   attachments?.add(CaregiverCallAttachment(
     phone: trimmedPhone,
