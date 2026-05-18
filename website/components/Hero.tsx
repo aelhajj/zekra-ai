@@ -6,7 +6,7 @@ import { SCREENS, ScreenKey } from "./screens/Screens";
 import { ArrowDown, Github, Heart } from "lucide-react";
 // Nav is mounted in app/page.tsx so it stays sticky across all sections.
 
-const ORDER: ScreenKey[] = ["home", "identify", "chat", "people", "memory", "meds"];
+const ORDER: ScreenKey[] = ["home", "today_more", "stories", "timeline", "memory"];
 
 export function Hero() {
   const [idx, setIdx] = useState(0);

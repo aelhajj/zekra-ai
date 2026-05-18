@@ -127,9 +127,9 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
-  // Always start fresh on chat mount. Smaller, focused conversations beat one
-  // long-running session — KV cache stays trimmed, persona/tool routing stays
-  // crisp, and the patient gets a clean slate every time they tap to talk.
+  // Every chat-tab mount = full engine teardown + reload. Within a chat,
+  // _compactEveryTurns handles KV pressure via slim-history replay; the
+  // mount-time hardReset is the hard line between conversations.
   Future<void> _ensureSession() async {
     await _startFreshSession();
   }
@@ -142,6 +142,11 @@ class _ChatTabState extends State<ChatTab> {
       caregiverPhone: caregiverPhone,
       caregiverName: caregiverName,
     );
+    try {
+      await gemmaService.hardReset();
+    } catch (e) {
+      debugPrint('chat_tab: hardReset failed (continuing): $e');
+    }
     final patientName = profile?.name ?? '';
     await gemmaService.startSession(
       systemInstruction: buildSystemPrompt(

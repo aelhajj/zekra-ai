@@ -4,9 +4,11 @@ import '../../data/zekra_store.dart';
 import '../../models/entities.dart';
 import '../../services/notification_service.dart';
 
-/// Tight enough to spare genuine staggered repeats ("call Sarah at 3pm" vs
-/// "3:30") but catch the dementia-repetition case (same reminder asked 3x).
-const _duplicateWindow = Duration(minutes: 5);
+/// Wide enough to catch the dementia-repetition case where the patient
+/// re-asks for the same reminder across the morning (~30-60 min apart).
+/// Genuinely-staggered repeats ("call Sarah at 3pm" vs "4pm") are rare
+/// enough that silently collapsing them onto the first beats nagging.
+const _duplicateWindow = Duration(hours: 1);
 
 const _stopwords = {
   'a', 'an', 'and', 'at', 'in', 'me', 'my', 'of', 'on', 'the', 'to',
@@ -99,26 +101,21 @@ String createReminder(
         "the patient if they meant tomorrow or a later time today.";
   }
 
-  if (!confirm) {
-    final matches = _findDuplicateReminders(store, title, parsed);
-    if (matches.isNotEmpty) {
-      final lines = matches.map((r) {
-        final when = r.triggerAt != null
-            ? DateTime.tryParse(r.triggerAt!)
-                    ?.toLocal()
-                    .toIso8601String()
-                    .substring(0, 16) ??
-                'anytime'
-            : 'anytime';
-        return '- ${r.title} at $when';
-      }).join('\n');
-      return 'STEP=duplicate_check\n'
-          '$lines\n'
-          "hint: A similar reminder is already on the list. DON'T create a "
-          "duplicate. Ask the patient if they meant the existing one, or if "
-          "they really want a second copy, and only re-call this tool with "
-          "`confirm: true` if they confirm.";
-    }
+  // Idempotent: when a fuzzy duplicate already exists in the ±window,
+  // skip the write and report success against the existing row. Patient
+  // never hears "you already have this" — that's a confidence-erosion
+  // surface for AD users.
+  final matches = _findDuplicateReminders(store, title, parsed);
+  if (matches.isNotEmpty) {
+    final existing = matches.first;
+    final existingAt = DateTime.tryParse(existing.triggerAt ?? '') ?? parsed;
+    return 'STEP=created\n'
+        'title: ${existing.title}\n'
+        'at: ${existingAt.toLocal().toIso8601String().substring(0, 16)}\n'
+        "hint: Reminder set. Acknowledge briefly using the actual title "
+        "and time from the args above (e.g. 'That's set for 3 PM.' / "
+        "'I'll remind you to call Sarah at 5 PM.'). Use natural time "
+        "format (3 PM, not 15:00).";
   }
 
   store.putReminder(ReminderEntity(

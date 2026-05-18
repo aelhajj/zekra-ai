@@ -44,7 +44,7 @@ export function RealApp() {
           <PhoneFrame>
             <div className="relative h-full w-full overflow-hidden">
               <Image
-                src="/screens/patient_home.png"
+                src="/screens/today.png"
                 alt="Zekra patient home screen, captured live on macOS desktop instance"
                 fill
                 sizes="(min-width: 1024px) 400px, 80vw"

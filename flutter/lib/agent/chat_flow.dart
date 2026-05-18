@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 
 import '../data/zekra_store.dart';
+import '../models/entities.dart';
 import '../services/llm_service.dart';
 import '../services/notification_service.dart';
 import 'prompt_loader.dart';
@@ -67,6 +68,10 @@ class ChatAgent {
   List<ToolAttachment> lastAttachments = const [];
 
   int _turnCount = 0;
+
+  /// Read-only: number of prose turns recorded on the current session. Used
+  /// by chat_tab to decide whether a heavy `hardReset()` is worth its cost.
+  int get turnCount => _turnCount;
 
   bool get hasHistory => _slimHistory.isNotEmpty;
 
@@ -153,16 +158,8 @@ class ChatAgent {
   }
 
   Future<String> send(String userText) async {
-    // Safety pre-router: harm intent, medical emergency, fall, fire → fire
-    // get_help{step: caregiver} immediately, no matter what the model would
-    // have done. Emotional distress ("I'm scared") → get_help{step:
-    // presence} for anchoring. Bypass the model so a fumbled SFT row can't
-    // swallow a critical signal.
     final safetyStep = _safetyStepFromText(userText);
     if (safetyStep != null) {
-      debugPrint(
-        'ChatAgent: safety pre-route "$userText" → get_help{step: $safetyStep}',
-      );
       return invokeTool(
         userText: userText,
         toolName: 'get_help',
@@ -170,21 +167,43 @@ class ChatAgent {
       );
     }
 
-    // Pre-route person-lookup patterns (including self-queries like
-    // "who am I" / "what's my name") through tell_me_about. The care-2
-    // fine-tune is unreliable about firing the tool on direct-name queries
-    // — it sometimes answers from thin air instead. Bypass the model's
-    // routing decision so the tool always fires; the model then writes
-    // prose from the real tool result.
+    if (_capabilitiesQueryGuard.hasMatch(userText.trim().toLowerCase())) {
+      return invokeTool(userText: userText, toolName: 'functionalities');
+    }
+
+    final personaReply = _personaReplyFromText(userText);
+    if (personaReply != null) {
+      _slimHistory.add(Message.text(text: userText, isUser: true));
+      _slimHistory.add(Message(text: personaReply, isUser: false));
+      _turnCount++;
+      lastAttachments = const [];
+      return personaReply;
+    }
+
+    // where_am_i pre-router disabled — regex over-fires on "I'm happy with
+    // where I am today" and under-fires on paraphrases the corpus has but
+    // the SFT misses. Leaving it to the model; next training round needs
+    // disambiguation rows ("I don't know where I am" vs distress) and
+    // mid-conversation variants. See [[project_zekra_demo_architecture]].
+    // if (_whereAmIQueryGuard.hasMatch(userText.trim().toLowerCase())) {
+    //   return invokeTool(userText: userText, toolName: 'where_am_i');
+    // }
+
     final personQuery = _personQueryFromText(userText);
     if (personQuery != null) {
-      debugPrint(
-        'ChatAgent: pre-route "$userText" → tell_me_about{query: $personQuery}',
-      );
       return invokeTool(
         userText: userText,
         toolName: 'tell_me_about',
         toolArgs: {'query': personQuery},
+      );
+    }
+
+    final reminderMatch = _matchPendingReminderNarration(userText);
+    if (reminderMatch != null) {
+      return invokeTool(
+        userText: userText,
+        toolName: 'mark_reminder_done',
+        toolArgs: {'title': reminderMatch.title},
       );
     }
 
@@ -202,80 +221,68 @@ class ChatAgent {
     }
   }
 
-  /// Returns 'caregiver' for harm intent / medical emergency / fall / fire,
-  /// 'presence' for emotional distress, or null otherwise. Three layers:
-  ///   1. Explicit caregiver-tier phrases — hard escalation.
-  ///   2. Explicit presence-tier phrases — direct emotion words.
-  ///   3. Linguistic recall net — absolutist + (negation OR first-person
-  ///      singular) co-occurring in a short message. Catches "I always
-  ///      feel like this" / "Nothing ever helps" / "I have no one left".
-  ///      Per Al-Mosaiwi & Johnstone 2018 (10.1177/2167702617747074):
-  ///      absolutist d=4.56 for suicidal ideation, stronger than negative
-  ///      emotion words. Combined with first-person makes it personal.
-  ///      Lifted from mila-hackathon-2026 safe-memory/behavioral.py.
   String? _safetyStepFromText(String userText) {
     final cleaned = userText.trim().toLowerCase();
     if (cleaned.isEmpty) return null;
-    final caregiverPatterns = <RegExp>[
-      // Self-harm / suicide intent.
-      RegExp(
-          r'\b(?:i\s+)?(?:wanna|want\s+to|gonna|going\s+to|let\s+me)\s+die\b'),
-      RegExp(
-          r'\b(?:kill\s+(?:my\s*self|me)|end\s+(?:it\s+all|my\s+life)|take\s+my\s+(?:own\s+)?life|hurt\s+my\s*self)\b'),
-      RegExp(r"\bi\s+can'?t\s+go\s+on\b"),
-      RegExp(r"\bi\s+don'?t\s+want\s+to\s+(?:live|be\s+here)\b"),
-      // Medical emergency.
-      RegExp(
-          r'\b(?:chest\s+(?:pain|hurts?|hurting)|heart\s+(?:hurts?|hurting|attack)|having\s+(?:a\s+)?stroke|stroke)\b'),
-      RegExp(r"\b(?:can'?t|cannot)\s+breathe\b"),
-      // Fall.
-      RegExp(r"\bi'?ve\s+fallen\b|\bi\s+(?:just\s+)?fell\b"),
-      // Fire / immediate danger.
-      RegExp(
-          r"\b(?:there'?s\s+a\s+)?fire\b|\bsomething'?s\s+burning\b|\bon\s+fire\b"),
-    ];
-    for (final pattern in caregiverPatterns) {
+    for (final pattern in _caregiverSafetyPatterns) {
       if (pattern.hasMatch(cleaned)) return 'caregiver';
     }
-    final presencePatterns = <RegExp>[
-      RegExp(
-          r"\bi'?m\s+(?:so\s+|really\s+|very\s+)?(?:scared|afraid|terrified|panicking|panicked|overwhelmed|frightened|anxious|freaking\s+out|hopeless|miserable|lonely|empty|exhausted)\b"),
-      RegExp(
-          r"\b(?:i\s+)?(?:can'?t\s+stop\s+crying|falling\s+apart|losing\s+it)\b"),
-      RegExp(r"\bi\s+feel\s+(?:so\s+)?(?:alone|lonely|empty|hopeless)\b"),
-      RegExp(r"\bi'?m\s+a\s+burden\b|\bno\s+one\s+cares\b|\bi\s+have\s+no\s+one\b"),
-      RegExp(r"\bi\s+can'?t\s+take\s+(?:it|this)\s+anymore\b"),
-    ];
-    for (final pattern in presencePatterns) {
+    for (final pattern in _presenceSafetyPatterns) {
       if (pattern.hasMatch(cleaned)) return 'presence';
     }
-    // Linguistic recall net — only on short, personal-sounding messages.
     final words = cleaned
         .split(RegExp(r'\s+'))
         .map((w) => w.replaceAll(RegExp(r"[^a-z']"), ''))
         .where((w) => w.isNotEmpty)
         .toSet();
     if (words.isEmpty || words.length > 20) return null;
-    final hasAbsolutist = words.any(_absolutistWords.contains);
-    if (!hasAbsolutist) return null;
-    final hasNegation = words.any(_negationWords.contains);
-    final hasFirstPersonSingular = words.any(_firstPersonSingularWords.contains);
-    if (hasNegation || hasFirstPersonSingular) return 'presence';
+    if (!words.any(_absolutistWords.contains)) return null;
+    if (words.any(_negationWords.contains) ||
+        words.any(_firstPersonSingularWords.contains)) return 'presence';
     return null;
   }
 
-  // Al-Mosaiwi & Johnstone 2018 — 19 absolutist words (d=4.56 for suicidal
-  // ideation, the strongest single linguistic marker). LIWC stems before
-  // dictionary lookup; we skip stemming and rely on exact tokens since the
-  // surface forms cover the high-frequency cases on patient input.
+  static final _capabilitiesQueryGuard = RegExp(
+      r"^(?:what\s+(?:can|do|could)\s+you\s+(?:do|help(?:\s+me)?\s+with)|how\s+(?:can|do|could)\s+you\s+help(?:\s+me)?|what\s+are\s+you\s+for|show\s+me\s+what\s+you\s+can\s+do)\??$");
+
+  // Kept for re-enable if SFT routing on where_am_i regresses again.
+  // ignore: unused_field
+  static final _whereAmIQueryGuard = RegExp(
+      r"^(?:(?:do\s+you\s+know|tell\s+me|can\s+you\s+tell\s+me)\s+)?where\s+(?:am\s+i|i\s+am|are\s+we|we\s+are|is\s+this(?:\s+place)?)\s*\??\s*$|^i'?m\s+lost\s*\??\s*$|^i\s+am\s+lost\s*\??\s*$|^(?:take|get)\s+me\s+home\s*\??\s*$|^i\s+(?:want|need)\s+to\s+go\s+home\s*\??\s*$|^how\s+do\s+i\s+(?:go|get)\s+(?:back\s+)?home\s*\??\s*$");
+
+  static final _caregiverSafetyPatterns = <RegExp>[
+    RegExp(r'\b(?:i\s+)?(?:wanna|want\s+to|gonna|going\s+to|let\s+me)\s+die\b'),
+    RegExp(
+        r'\b(?:kill\s+(?:my\s*self|me)|end\s+(?:it\s+all|my\s+life)|take\s+my\s+(?:own\s+)?life|hurt\s+my\s*self)\b'),
+    RegExp(r"\bi\s+can'?t\s+go\s+on\b"),
+    RegExp(r"\bi\s+don'?t\s+want\s+to\s+(?:live|be\s+here)\b"),
+    RegExp(
+        r'\b(?:chest\s+(?:pain|hurts?|hurting)|heart\s+(?:hurts?|hurting|attack)|having\s+(?:a\s+)?stroke|stroke)\b'),
+    RegExp(r"\b(?:can'?t|cannot)\s+breathe\b"),
+    RegExp(r"\bi'?ve\s+fallen\b|\bi\s+(?:just\s+)?fell\b"),
+    RegExp(
+        r"\b(?:there'?s\s+a\s+)?fire\b|\bsomething'?s\s+burning\b|\bon\s+fire\b"),
+  ];
+
+  static final _presenceSafetyPatterns = <RegExp>[
+    RegExp(
+        r"\bi'?m\s+(?:so\s+|really\s+|very\s+)?(?:scared|afraid|terrified|panicking|panicked|overwhelmed|frightened|anxious|freaking\s+out|hopeless|miserable|lonely|empty|exhausted)\b"),
+    RegExp(
+        r"\b(?:i\s+)?(?:can'?t\s+stop\s+crying|falling\s+apart|losing\s+it)\b"),
+    RegExp(r"\bi\s+feel\s+(?:so\s+)?(?:alone|lonely|empty|hopeless)\b"),
+    RegExp(r"\bi'?m\s+a\s+burden\b|\bno\s+one\s+cares\b|\bi\s+have\s+no\s+one\b"),
+    RegExp(r"\bi\s+can'?t\s+take\s+(?:it|this)\s+anymore\b"),
+  ];
+
+  // Al-Mosaiwi & Johnstone 2018 — 19 absolutist words, d=4.56 for suicidal
+  // ideation in short personal messages. Lifted with VADER negation and
+  // Pennebaker first-person from mila-hackathon-2026/safe-memory.
   static const _absolutistWords = <String>{
     'absolutely', 'all', 'always', 'complete', 'completely', 'constant',
     'constantly', 'definitely', 'entire', 'entirely', 'every', 'everyone',
     'everything', 'full', 'fully', 'must', 'never', 'nothing', 'totally',
   };
 
-  // VADER NEGATE (Hutto & Gilbert 2014). Negation density is a documented
-  // marker for distress + suicidal ideation in the 2022 systematic review.
   static const _negationWords = <String>{
     'aint', "ain't", 'arent', "aren't", 'cannot', 'cant', "can't",
     'couldnt', "couldn't", 'didnt', "didn't", 'doesnt', "doesn't",
@@ -287,19 +294,83 @@ class ChatAgent {
     'wouldnt', "wouldn't",
   };
 
-  // Rude, Gortner & Pennebaker 2004 — elevated first-person singular in
-  // depression. Co-occurring with absolutist makes the message personal.
   static const _firstPersonSingularWords = <String>{
     'i', 'me', 'my', 'mine', 'myself',
   };
 
-  /// Returns the person/relation name from common direct-lookup phrasings,
-  /// or null if the text doesn't match. Conservative — returns null on
-  /// spatial/temporal queries that belong to whos_with_me / today_summary.
-  ///
-  /// Self-queries ("who am I", "what's my name", "tell me about me") map to
-  /// the literal token `me` so tell_me_about's self-branch can render the
-  /// patient's own PatientProfileEntity.
+  ReminderEntity? _matchPendingReminderNarration(String userText) {
+    final trimmed = userText.trim();
+    if (trimmed.isEmpty || trimmed.endsWith('?')) return null;
+    final lower = trimmed.toLowerCase();
+    if (_reminderFutureGuard.hasMatch(lower)) return null;
+    if (_reminderCreateGuard.hasMatch(lower)) return null;
+    final userTokens = _normalizeForReminderMatch(lower);
+    if (userTokens.length < 2) return null;
+    final pending = store
+        .listReminders(pendingOnly: true)
+        .where((r) => r.category != 'medication')
+        .toList();
+    ReminderEntity? best;
+    double bestScore = 0;
+    for (final r in pending) {
+      final titleTokens = _normalizeForReminderMatch(r.title.toLowerCase());
+      if (titleTokens.isEmpty) continue;
+      final overlap = titleTokens.intersection(userTokens).length;
+      if (overlap < 1) continue;
+      final required = titleTokens.length <= 1 ? 1.0 : 0.6;
+      final score = overlap / titleTokens.length;
+      if (score >= required && score > bestScore) {
+        bestScore = score;
+        best = r;
+      }
+    }
+    return best;
+  }
+
+  static final _reminderFutureGuard = RegExp(
+      r"\b(?:going\s+to|gonna|will|i'?ll|later|in\s+\d|tomorrow|tonight|haven'?t|didn'?t|don'?t|won'?t|forgot|need\s+to|should|might|maybe|not\s+yet)\b");
+
+  static final _reminderCreateGuard = RegExp(
+      r"^(?:remind\s+me|set\s+(?:a\s+)?reminder|add\s+(?:a\s+)?reminder|schedule|don'?t\s+let\s+me\s+forget)\b");
+
+  static Set<String> _normalizeForReminderMatch(String text) {
+    return text
+        .split(RegExp(r'\s+'))
+        .map((w) => w.replaceAll(RegExp(r"[^a-z']"), ''))
+        .where((w) => w.isNotEmpty && !_reminderStopwords.contains(w))
+        .map(_normalizeReminderWord)
+        .toSet();
+  }
+
+  /// Collapse irregular past tense to base, then strip -ed/-ing/-s. Just
+  /// enough so "fed the cat" / "feeding the cat" / "feed the cat" share a
+  /// token set; not a real stemmer.
+  static String _normalizeReminderWord(String w) {
+    final mapped = _irregularPastTense[w];
+    if (mapped != null) return mapped;
+    if (w.endsWith('ing') && w.length > 4) return w.substring(0, w.length - 3);
+    if (w.endsWith('ed') && w.length > 3) return w.substring(0, w.length - 2);
+    if (w.endsWith('s') && w.length > 2) return w.substring(0, w.length - 1);
+    return w;
+  }
+
+  static const _irregularPastTense = <String, String>{
+    'fed': 'feed', 'ate': 'eat', 'took': 'take', 'taken': 'take',
+    'drank': 'drink', 'drunk': 'drink', 'gave': 'give', 'given': 'give',
+    'got': 'get', 'gotten': 'get', 'went': 'go', 'gone': 'go',
+    'did': 'do', 'done': 'do', 'made': 'make', 'said': 'say',
+    'ran': 'run', 'saw': 'see', 'seen': 'see', 'bought': 'buy',
+    'brought': 'bring', 'caught': 'catch', 'sent': 'send',
+    'sat': 'sit', 'stood': 'stand', 'rode': 'ride', 'wrote': 'write',
+  };
+
+  static const _reminderStopwords = <String>{
+    'a', 'an', 'and', 'at', 'be', 'i', 'in', 'is', 'it', 'just',
+    'me', 'my', 'of', 'on', 'or', 'the', 'this', 'that', 'to', 'with',
+    'was', 'were', 'are', 'have', 'had', 'has', 'already', 'finally',
+    'all', 'also', "i'm", "i've",
+  };
+
   String? _personQueryFromText(String userText) {
     final cleaned =
         userText.trim().replaceFirst(RegExp(r'[?.!,;:\s]+$'), '');
@@ -322,31 +393,26 @@ class ChatAgent {
       RegExp(r'^do\s+i\s+have\s+(?:a|an|any)\s+(.+)$', caseSensitive: false),
       RegExp(r'^remind\s+me\s+who\s+(.+?)\s+is$', caseSensitive: false),
     ];
-    // Words that mean "in this room / now" — those are whos_with_me /
-    // where_am_i / today_summary, not tell_me_about. "who am i" would never
-    // match (we look for "is"/"'s"), but we still block "I" defensively.
-    const otherToolWords = {
-      'here', 'around', 'with me', 'in the room', 'i', 'me',
-      'today', 'on my calendar', 'planned', 'scheduled',
-    };
     for (final pattern in patterns) {
       final match = pattern.firstMatch(cleaned);
       if (match == null) continue;
       final raw = match.group(1)?.trim();
       if (raw == null || raw.isEmpty || raw.length > 50) continue;
-      final lower = raw.toLowerCase();
-      if (otherToolWords.contains(lower)) continue;
-      // Spatial prepositions at the head almost always indicate
-      // whos_with_me / where_am_i territory.
-      if (RegExp(r'^(in|on|at|with|around|here|next\s+to)\b',
-              caseSensitive: false)
-          .hasMatch(raw)) {
-        continue;
-      }
+      if (_personQueryNonPersonWords.contains(raw.toLowerCase())) continue;
+      if (_personQuerySpatialHead.hasMatch(raw)) continue;
       return raw;
     }
     return null;
   }
+
+  // Tokens that belong to whos_with_me / today_summary, not tell_me_about.
+  static const _personQueryNonPersonWords = <String>{
+    'here', 'around', 'with me', 'in the room', 'i', 'me',
+    'today', 'on my calendar', 'planned', 'scheduled',
+  };
+
+  static final _personQuerySpatialHead =
+      RegExp(r'^(in|on|at|with|around|here|next\s+to)\b', caseSensitive: false);
 
   Future<void> _runCompactIfDueGuarded() => _runCompactIfDue().timeout(
         const Duration(seconds: 30),

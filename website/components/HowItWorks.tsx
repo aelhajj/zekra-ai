@@ -1,31 +1,31 @@
 "use client";
 import { motion } from "framer-motion";
 import { PhoneFrame } from "./PhoneFrame";
-import { IdentifyMockup, PatientHomeMockup, ChatMockup } from "./screens/Screens";
+import { PatientHomeScreen, StoriesScreen, MemoryDetailScreen } from "./screens/Screens";
 
 const steps = [
   {
     n: "01",
-    title: "Someone is at the door",
+    title: "Today, at a glance",
     body:
-      "Maybe it's your daughter. Maybe it's a neighbor. When the face doesn't quite click, you don't have to guess, and you don't have to ask.",
-    screen: <IdentifyMockup />,
+      "A simple greeting, a tap-to-talk button, today's medications, and who's coming by — everything Rosa needs to orient herself, surfaced gently on one screen.",
+    screen: <PatientHomeScreen />,
     accent: "from-rose-400 to-zekra-500",
   },
   {
     n: "02",
-    title: "Snap a photo",
+    title: "A lifetime of stories, one tap away",
     body:
-      "One tap. Gemma 4 looks at the photo on the phone, not in the cloud, and matches the face against the people the family has added.",
-    screen: <PatientHomeMockup />,
+      "The Stories tab gathers the family's shared memories — birthdays, weddings, the day someone moved to a new country — sorted by year and ready to revisit.",
+    screen: <StoriesScreen />,
     accent: "from-amber-300 to-rose-400",
   },
   {
     n: "03",
-    title: "Their story comes back",
+    title: "The whole memory, returned",
     body:
-      "\"This is Sarah, your daughter. She brings her kids on Sundays. You danced at her wedding.\" The shared memory, surfaced gently, in the right moment.",
-    screen: <ChatMockup />,
+      "Open a memory and the moment comes back in full: the photo, the date, who was there, and the small details that made it matter.",
+    screen: <MemoryDetailScreen />,
     accent: "from-zekra-300 to-emerald-300",
   },
 ];
