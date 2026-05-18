@@ -57,24 +57,19 @@ final navigatorKey = GlobalKey<NavigatorState>();
 const gemmaModelFilename = 'model.litertlm';
 
 /// Debug builds only — set `--dart-define=ZEKRA_SEED_DEMO=true` to auto-load
-/// the Canadian sample family on first launch (no-op if any non-SELF Person
-/// already exists). Use for probing builds where the device starts empty.
+/// the sample family on first launch (no-op if any non-SELF Person exists).
 const bool zekraSeedDemo =
     bool.fromEnvironment('ZEKRA_SEED_DEMO', defaultValue: false);
 
 /// Debug builds only — set `--dart-define=ZEKRA_SEED_POOL=<name>` to wipe the
 /// people graph + meds + reminders + events_today and re-seed from the named
-/// entry in `assets/seed_pool.json` on every launch. Used by the variant-
-/// rotation probe sweep to give each batch a different patient profile
-/// (Elias, Margaret, Aisha, Akira) without rebuilding by hand.
+/// entry in `assets/seed_pool.json` on every launch.
 const String zekraSeedPool =
     String.fromEnvironment('ZEKRA_SEED_POOL', defaultValue: '');
 
 /// Debug builds only — set `--dart-define=ZEKRA_BOOT_TO_CHAT=1` to push the
-/// ChatTab on top of the patient home immediately after first frame, so
-/// adb-driven probing doesn't bounce through tile taps. Mic does NOT
-/// auto-engage in this mode — the harness types via `adb input text` and
-/// the mic would swallow it.
+/// ChatTab on top of the patient home immediately after first frame. The mic
+/// does not auto-engage in this mode.
 const bool zekraBootToChat =
     bool.fromEnvironment('ZEKRA_BOOT_TO_CHAT', defaultValue: false);
 
@@ -83,9 +78,8 @@ Future<void> main() async {
 
   await PromptLoader.instance.warmUp();
 
-  // ZEKRA_OBJECTBOX_DIR lets the harness pool run multiple Flutter instances
-  // side-by-side with their own store dirs; otherwise they corrupt each
-  // other's lock files. ZEKRA_NO_GEMMA=1 skips Gemma load for non-LLM probes.
+  // ZEKRA_OBJECTBOX_DIR lets parallel instances use isolated store dirs to
+  // avoid lock-file contention. ZEKRA_NO_GEMMA=1 skips Gemma init.
   final dir = await getApplicationDocumentsDirectory();
   appDocumentsPath = dir.path;
   final objectboxDirOverride = Platform.environment['ZEKRA_OBJECTBOX_DIR'];
@@ -95,16 +89,9 @@ Future<void> main() async {
 
   zekraStore = ZekraStore(objectboxStore);
 
-  // Idempotent backfill for sibling rows written before eager closure landed.
+  // Idempotent boot-time maintenance: safe to run every launch.
   zekraStore.backfillSiblingClosure();
-
-  // Idempotent merge of duplicate PersonEntity rows. Three Person-creator call
-  // sites lack a name-lookup guard, so the same human can end up as multiple
-  // rows. Groups of 1 are no-ops, so safe to run on every boot.
   zekraStore.dedupePeopleByName();
-
-  // Remove face rows whose photo was deleted but whose ObjectBox row survived
-  // due to the unreliable @Backlink lazy-load in the old deletePhoto path.
   zekraStore.purgeOrphanFaces();
 
   chatAgent = ChatAgent(
@@ -112,9 +99,8 @@ Future<void> main() async {
     gemma: gemmaService,
   );
 
-  // Seed chatAgent with caregiver fields at boot. Previously these were only
-  // set when chat_tab.dart mounted; pool driver bypasses that screen, so the
-  // empty-phone fallback would fire and leak internals to the patient.
+  // Seed chatAgent with caregiver fields at boot so non-chat entry points
+  // (e.g. pool/seed flows) still have them populated.
   final _bootProfile = PatientProfileRepository(zekraStore).get();
   if (_bootProfile != null) {
     chatAgent.caregiverPhone = _bootProfile.caregiverPhone;
@@ -140,29 +126,21 @@ Future<void> main() async {
     );
   };
 
-  // First launch fetches both models from HF. Subsequent launches resolve
-  // instantly because the files survive `adb install -r`.
+  // First launch fetches both models from HF; subsequent launches are no-ops.
   modelDownloader = ModelDownloader(docsPath: dir.path);
   modelsReadyFuture = _ensureModelsAndLoad(dir.path);
   unawaited(modelsReadyFuture.then((_) => _warmUpGemma()));
   if (zekraSeedDemo) {
     unawaited(modelsReadyFuture.then((_) => _maybeSeedDemoFamily()));
   }
-  // File-based seed lets the probe sweep rotate 100+ profiles without
-  // rebuilding the APK. Harness writes the profile name to /sdcard/...txt
-  // (which lives in shared storage and is readable from the app's sandbox
-  // via MediaStore as of Android 11 — but we use Environment.externalStorage
-  // path which still works for debug APKs).
+  // File-based seed lets a harness rotate profiles without rebuilding the APK.
   final profileFromFile = _readSeedProfileFile();
   final profileName = profileFromFile.isNotEmpty
       ? profileFromFile
       : zekraSeedPool;
   if (profileName.isNotEmpty) {
-    // Seed BEFORE Gemma init so the home screen routes to the patient
-    // shell (not onboarding) the moment the first frame paints, and so a
-    // hung Gemma load doesn't leave the device on Step-1-of-6 onboarding.
-    // The seed only touches ObjectBox + the bundled assets/seed_pool.json
-    // — neither depends on the LLM.
+    // Seed BEFORE Gemma init so the first frame routes to the patient shell
+    // (not onboarding) even while the LLM is still loading.
     await _seedFromPool(profileName);
   }
 
@@ -189,9 +167,8 @@ Future<void> _ensureModelsAndLoad(String docsPath) async {
     await modelDownloader.ensure(assetsToFetch);
   } catch (e) {
     debugPrint('ModelDownloader: $e');
-    // Surface to splash via status notifier; the splash retry button calls
-    // back into ensure(). Fall through so the app still boots even if a
-    // model is missing — face / chat features degrade gracefully.
+    // Fall through so the app still boots if a model is missing — face / chat
+    // features degrade gracefully and the splash retry button re-runs ensure().
   }
   await Future.wait<void>([
     _loadArcFace(docsPath),
@@ -209,21 +186,14 @@ Future<void> _loadArcFace(String docsPath) async {
   }
 }
 
-/// Reads the profile name written by the probe harness between rotations,
-/// so we don't rebuild the APK 100 times. Resolution order:
-///   1. `ZEKRA_SEED_POOL` runtime env var — pool-runner sets this per
-///      instance at `flutter run` spawn time, so each macOS pool member can
-///      seed a different profile despite sharing `$appDocumentsPath`.
-///   2. `<ZEKRA_OBJECTBOX_DIR>/../zekra-pool-profile.txt` — per-instance
-///      file inside the pool's isolated dir, written by the runner before
-///      each scenario for rotation without a respawn.
-///   3. `<app_docs>/zekra-pool-profile.txt` — single-instance / Android path.
-///   4. `/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt`
-///      — Android external-files fallback for adb-driven rotations.
+/// Resolves a seed-profile name without rebuilding the APK. Resolution order:
+///   1. `ZEKRA_SEED_POOL` runtime env var.
+///   2. `<ZEKRA_OBJECTBOX_DIR>/../zekra-pool-profile.txt`.
+///   3. `<app_docs>/zekra-pool-profile.txt`.
+///   4. `/sdcard/Android/data/com.zekra.zekra/files/zekra-pool-profile.txt`.
 /// Returns '' if no source has a non-empty value.
 String _readSeedProfileFile() {
-  // Runtime env wins: this is how the macOS FlutterPool rotates profiles
-  // per instance (compile-time `String.fromEnvironment` is fixed at build).
+  // Runtime env wins (compile-time `String.fromEnvironment` is fixed at build).
   final envProfile = Platform.environment['ZEKRA_SEED_POOL']?.trim() ?? '';
   if (envProfile.isNotEmpty) {
     debugPrint('Seed profile from env ZEKRA_SEED_POOL → $envProfile');
@@ -258,10 +228,9 @@ String _readSeedProfileFile() {
 Future<void> _seedFromPool(String name) async {
   try {
     final summary = await seedFromPoolAsset(store: zekraStore, name: name);
-    // AppMode treats `settings.pinHash.isEmpty` as first-launch and routes
-    // to onboarding even when the patient profile exists. For seeded probe
-    // builds we need to bypass that — set a placeholder PIN so the home
-    // screen lands on the patient shell on the very first frame.
+    // AppMode treats an empty `pinHash` as first-launch and routes to
+    // onboarding. Seeded launches need to bypass that — set a placeholder PIN
+    // so the home screen lands on the patient shell immediately.
     final settings = SettingsRepository(zekraStore);
     if (settings.get() == null || settings.get()!.pinHash.isEmpty) {
       settings.setPin('0000');
@@ -301,9 +270,8 @@ Future<void> _loadGemma(String docsPath) async {
     return;
   }
   try {
-    // ZEKRA_MODEL_PATH overrides the default ~/Documents/model.litertlm —
-    // lets each pool instance load a different bundle for parallel export
-    // testing without symlink conflicts.
+    // ZEKRA_MODEL_PATH overrides the default ~/Documents/model.litertlm so
+    // parallel instances can load different bundles.
     final overridePath = Platform.environment['ZEKRA_MODEL_PATH']?.trim();
     final gemmaPath = (overridePath != null && overridePath.isNotEmpty)
         ? overridePath

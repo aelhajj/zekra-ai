@@ -80,9 +80,8 @@ class RelationGraphSnapshot {
 }
 
 /// Derived single-word label for how [personUid] relates to SELF. Looks up
-/// pre-built adjacency maps on [g] — O(degree) per query rather than the prior
-/// O(|relationships|) scan. Returns `'family'` for in-graph but unmatched,
-/// `'unknown'` if [personUid] or SELF is absent.
+/// pre-built adjacency maps on [g] — O(degree) per query. Returns `'family'`
+/// for in-graph but unmatched, `'unknown'` if [personUid] or SELF is absent.
 String describeRelationToSelf(String personUid, RelationGraphSnapshot g) {
   final selfUid = g.selfUid;
   if (selfUid == null) return 'unknown';
@@ -129,8 +128,8 @@ String describeRelationToSelf(String personUid, RelationGraphSnapshot g) {
           neutral: 'grandparent');
     }
     if (spouses(mid).contains(personUid)) {
-      // MVP: spouse-of-parent collapses to parent unless already a direct
-      // parent of SELF (no step-parent distinction yet).
+      // Spouse-of-parent collapses to parent unless already a direct parent
+      // of SELF (no step-parent distinction).
       if (!parents(selfUid).contains(personUid)) {
         return _byGender(gender,
             female: 'mother', male: 'father', neutral: 'parent');

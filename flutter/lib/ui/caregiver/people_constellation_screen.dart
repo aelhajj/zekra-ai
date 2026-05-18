@@ -355,8 +355,7 @@ class _ConstellationState extends State<_Constellation>
         maxScale: 2.5,
         // Tight boundary — the field already fits the canvas by construction
         // via _ringWeights * canvas-half-extent. Letting the user pan into
-        // empty space made the field look "broken on the sides" on narrow
-        // phones (user feedback 2026-05-15).
+        // empty space makes the field look clipped on narrow phones.
         boundaryMargin: const EdgeInsets.all(40),
         child: LayoutBuilder(
           builder: (context, constraints) {

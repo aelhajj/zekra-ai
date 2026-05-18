@@ -18,7 +18,7 @@ const _inactivityTimeout = Duration(minutes: 5);
 // (reminders + events + meds), People (graph + photos + memories), Activity.
 // AppBar carries the current tab's title, an overflow menu for Profile +
 // Places, and a primary "Done" action that hands back to the patient.
-// Auto-hands-back after 5 minutes idle (per docs/decisions.md 2026-04-26).
+// Auto-hands-back after 5 minutes idle.
 
 class CaregiverShell extends ConsumerStatefulWidget {
   const CaregiverShell({super.key});

@@ -35,22 +35,15 @@ import 'zekra_store.dart';
 /// changes. The controller is broadcast so Riverpod can subscribe/
 /// unsubscribe without dropping events.
 ///
-/// **Why not `box.query().watch(triggerImmediately: true)` and why not
-/// `async*` over `entityChanges`**: the first is a single-subscriber stream
-/// whose subscription pauses with the consumer, and the second uses
-/// `await for` which also pauses when the async generator's consumer
-/// pauses — broadcast streams drop events to paused subscribers. Either
-/// way, writes that happen while today_tab is offscreen (e.g. agent's
-/// chat-driven `box.put` while the user is in the chat tab) get dropped
-/// on the floor and never reach the home tab until app restart.
-/// Verified 2026-05-13 with a probe that logged `OBX: entityChanges
-/// fired for types=ReminderEntity` but `pendingRemindersProvider emit`
-/// never ran for the same write.
+/// **Why not `box.query().watch(triggerImmediately: true)` or `async*` over
+/// `entityChanges`**: both pause when their consumer pauses, and broadcast
+/// streams drop events to paused subscribers. Writes from offscreen tabs get
+/// dropped and never reach the foreground tab until app restart.
 ///
 /// Using `listen` + an explicit broadcast `StreamController` keeps a
-/// permanent active subscription to `entityChanges` for the life of the
-/// provider, snapshots into the controller on every relevant change, and
-/// hands Riverpod a true broadcast stream that survives pause/resume.
+/// permanent active subscription for the life of the provider, snapshots
+/// into the controller on every relevant change, and hands Riverpod a true
+/// broadcast stream that survives pause/resume.
 Stream<T> _watchEntities<T>(
   ZekraStore store,
   Set<Type> watchedTypes,
@@ -194,8 +187,7 @@ final allMedLogsProvider =
 
 /// Snapshot of the People graph that re-emits whenever any Person or
 /// Relationship row changes. Lets `PeopleGraphScreen` and `PersonSheet`
-/// rebuild automatically after add/edit/delete, instead of relying on
-/// post-pop `setState` hacks.
+/// rebuild automatically after add/edit/delete.
 final relationGraphSnapshotProvider =
     StreamProvider<RelationGraphSnapshot>((ref) {
   final store = ref.watch(zekraStoreProvider);

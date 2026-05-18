@@ -322,8 +322,7 @@ class _FieldGroupHeader extends StatelessWidget {
 }
 
 /// Card-like grouping with a soft surface so related fields read as one
-/// block. Soft drop-shadow + larger radius give it a "card on a desk" feel
-/// instead of the flat outlined box it was before.
+/// block. Soft drop-shadow + larger radius give it a "card on a desk" feel.
 class _FieldGroup extends StatelessWidget {
   final List<Widget> children;
   const _FieldGroup({required this.children});
@@ -335,8 +334,8 @@ class _FieldGroup extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     return Container(
       decoration: BoxDecoration(
-        // White-on-dark was a flashbang; pick a deep card tone instead so
-        // the card sits in the canvas rather than glaring out of it.
+        // Deep card tone in dark mode so the card sits in the canvas instead
+        // of glaring out of it.
         color: isDark ? const Color(0xFF3A3442) : Colors.white,
         borderRadius: BorderRadius.circular(22),
         boxShadow: [

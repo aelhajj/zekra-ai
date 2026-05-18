@@ -123,7 +123,7 @@ mixin PeopleMixin on _ZekraStoreBoxes {
     });
   }
 
-  // Atomic-edge model. See docs/decisions.md 2026-04-27.
+  // Atomic-edge model:
   //   parent / non-kin: one row, inverse derived at query time.
   //   spouse / sibling: symmetric, both directions written.
 
@@ -235,8 +235,8 @@ mixin PeopleMixin on _ZekraStoreBoxes {
       }
 
       // Sibling is an equivalence relation — eagerly close the group so
-      // describeRelationToSelf doesn't fall through to 'family' and the
-      // parent set unions across siblings (MVP no half/step).
+      // describeRelationToSelf doesn't fall through to 'family' and parent
+      // sets union across siblings (no half/step distinction).
       if (type == RelationType.sibling) {
         _closeSiblingGroup(fromPerson, toPerson);
       }
@@ -247,8 +247,8 @@ mixin PeopleMixin on _ZekraStoreBoxes {
         _propagateParentToSiblings(fromPerson, toPerson);
       }
 
-      // MVP invariant: at most one spouse. Debug-only — release tolerates
-      // rather than crash the caregiver mid-edit.
+      // Invariant: at most one spouse per person. Debug-only — release builds
+      // tolerate rather than crash the caregiver mid-edit.
       assert(() {
         if (type != RelationType.spouse) return true;
         for (final personObxId in [fromPerson.obxId, toPerson.obxId]) {
@@ -260,7 +260,7 @@ mixin PeopleMixin on _ZekraStoreBoxes {
           if (spouseRows.length > 1) {
             throw StateError(
               'Person $personObxId now has ${spouseRows.length} spouse rows — '
-              'multi-spouse is out of scope for MVP',
+              'multi-spouse is not supported',
             );
           }
         }
@@ -271,8 +271,7 @@ mixin PeopleMixin on _ZekraStoreBoxes {
     });
   }
 
-  /// Idempotent migration for legacy sibling rows written before eager
-  /// closure was added. Safe to call every app start.
+  /// Idempotent sibling-group closure. Safe to call every app start.
   void backfillSiblingClosure() {
     store.runInTransaction(TxMode.write, () {
       final rows = relationshipBox
@@ -321,10 +320,9 @@ mixin PeopleMixin on _ZekraStoreBoxes {
       }
     }
 
-    // Union parent sets across the group — MVP treats every sibling as a
+    // Union parent sets across the group — every sibling is treated as a
     // full sibling (no half/step). Without this, adding a sibling through a
-    // child's card leaves the new sibling unparented and
-    // describeRelationToSelf falls through to 'family' instead of 'child'.
+    // child's card leaves the new sibling unparented.
     final allParents = <int, PersonEntity>{};
     for (final m in members) {
       final parentRows = relationshipBox

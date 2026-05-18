@@ -43,8 +43,8 @@ class _PlacesScreenState extends ConsumerState<PlacesScreen> {
   @override
   void dispose() {
     _labelController.dispose();
-    // TODO(dispose): LocationService leaks — needs a dispose method to
-    // release any platform handles (GPS subscriptions, Wi-Fi scanners).
+    // TODO: LocationService should expose a dispose() to release platform
+    // handles (GPS subscriptions, Wi-Fi scanners).
     super.dispose();
   }
 

@@ -31,9 +31,9 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
 
   @override
   void dispose() {
-    // TODO(dispose): GoogleCalendarService needs a dispose method to close its
-    // underlying http.Client; for now we just drop the reference so the GC
-    // can reclaim it once outstanding requests finish.
+    // TODO: GoogleCalendarService should expose a dispose() to close its
+    // http.Client. Dropping the reference lets GC reclaim it once outstanding
+    // requests finish.
     _calendarService = null;
     super.dispose();
   }

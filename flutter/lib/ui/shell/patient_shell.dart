@@ -18,8 +18,7 @@ import 'pin_pad.dart';
 
 const _hiddenLongPressDuration = Duration(seconds: 2);
 
-// Patient-facing root. Phase 5 wires the shell skeleton — Phase 6 will polish
-// the orientation home. No back-navigation, no settings menu, no gear icon.
+// Patient-facing root. No back-navigation, no settings menu, no gear icon.
 // The greeting header doubles as the hidden caregiver-entry zone (2s press).
 
 class PatientShell extends ConsumerStatefulWidget {
@@ -37,8 +36,7 @@ class _PatientShellState extends ConsumerState<PatientShell> {
   void initState() {
     super.initState();
     // ZEKRA_BOOT_TO_CHAT mode: push ChatTab once after first frame so
-    // adb-driven probing lands directly in chat with the input field ready.
-    // Mic stays OFF (the harness types via `adb input text`).
+    // probing lands directly in chat. Mic stays off in this mode.
     if (zekraBootToChat) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_autoPushedChat) {

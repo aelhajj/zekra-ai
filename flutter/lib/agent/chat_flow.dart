@@ -428,10 +428,8 @@ class ChatAgent {
         .toSet();
     if (words.isEmpty || words.length > 20) return null;
     if (!words.any(_absolutistWords.contains)) return null;
-    // Al-Mosaiwi was about distressed personal messages — absolutist + first-
-    // person alone fires on benign routines like "I always nap after lunch"
-    // (caught in real pool-driven runs). Require an actual distress signal
-    // before routing to presence.
+    // Absolutist + first-person alone fires on benign routines like "I always
+    // nap after lunch". Require an actual distress signal before routing.
     if (!words.any(_distressContextWords.contains)) return null;
     if (words.any(_negationWords.contains) ||
         words.any(_firstPersonSingularWords.contains)) return 'presence';
@@ -538,8 +536,8 @@ class ChatAgent {
   ];
 
   // Al-Mosaiwi & Johnstone 2018 — 19 absolutist words, d=4.56 for suicidal
-  // ideation in short personal messages. Lifted with VADER negation and
-  // Pennebaker first-person from mila-hackathon-2026/safe-memory.
+  // ideation in short personal messages. Paired with VADER negation and
+  // Pennebaker first-person counts.
   static const _absolutistWords = <String>{
     'absolutely', 'all', 'always', 'complete', 'completely', 'constant',
     'constantly', 'definitely', 'entire', 'entirely', 'every', 'everyone',
@@ -1045,7 +1043,7 @@ Map<String, dynamic> _gemma4ArgsToMap(String raw) {
   // Walk segments split by `<|"|>` so key-quoting only runs OUTSIDE string
   // literals. Naively swapping `<|"|>` for `"` first lets the key-quoting
   // regex match inner colons (e.g. `Grocery list: milk` → quotes `list:` as
-  // a key and breaks the JSON). Verified on-device 2026-05-15.
+  // a key and breaks the JSON).
   final segments = raw.split(_gemma4StringQuote);
   final buffer = StringBuffer();
   for (var i = 0; i < segments.length; i++) {

@@ -4,10 +4,9 @@ import 'package:flutter_gemma/flutter_gemma.dart';
 import 'llm_service.dart';
 
 /// flutter_gemma expects one `InferenceChat` per conversation, reused across
-/// turns — the native KV cache owns history, we feed messages via
-/// `addQueryChunk`. Recreating the chat per turn triggers the
-/// `_createCompleter` caching bug where createSession re-serves the prior
-/// session with its original systemInstruction.
+/// turns — the native KV cache owns history and we feed messages via
+/// `addQueryChunk`. Recreating the chat per turn re-serves the prior session
+/// with its original systemInstruction.
 ///
 /// `maxTokens` must match the export's `cache_length`.
 class GemmaService implements LlmService {
@@ -71,20 +70,25 @@ class GemmaService implements LlmService {
 
     await _closeChat();
 
-    // Tools intentionally empty; on-device Gemma 4 uses native
-    // `<|tool_call>` envelope, not OpenAI tool schemas.
+    // Canonical Gemma 4 contract: pass tool schemas + enable native function
+    // calling. flutter_gemma 0.15 routes tools= through LiteRT-LM's minja
+    // chat-template, which renders `<|tool>declaration:NAME{...}<tool|>` blocks
+    // in the system context — the same shape the SFT corpus must train on
+    // (notebook passes `tools=LEAN_TOOLS` to `apply_chat_template`). Train
+    // and inference now see identical token shape; SDK emits
+    // `FunctionCallResponse` when the model produces a `<|tool_call>` envelope.
     _chat = await model.createChat(
       temperature: 0.5,
       topK: 40,
       systemInstruction: systemInstruction,
       modelType: ModelType.gemma4,
       isThinking: false,
-      tools: const [],
-      supportsFunctionCalls: false,
+      tools: tools,
+      supportsFunctionCalls: true,
       toolChoice: ToolChoice.auto,
       tokenBuffer: 1024,
     );
-    debugPrint('GemmaService: session started (effectiveTools=0)');
+    debugPrint('GemmaService: session started (effectiveTools=${tools.length})');
   }
 
   /// Uses generateChatResponseAsync — the only flutter_gemma entry point
@@ -98,8 +102,9 @@ class GemmaService implements LlmService {
     return _drainAsync(chat.generateChatResponseAsync());
   }
 
-  /// flutter_gemma's parser doesn't recognize Gemma 4's `<|tool_call>...`
-  /// envelope, so for our model the stream is always TextResponse.
+  /// With `supportsFunctionCalls: true` + `tools=`, flutter_gemma 0.15 parses
+  /// `<|tool_call>...` envelopes and emits `FunctionCallResponse`. We keep the
+  /// text-collection branch as a safety net for prose-only turns.
   Future<ModelResponse> _drainAsync(Stream<ModelResponse> stream) async {
     final text = StringBuffer();
     final calls = <FunctionCallResponse>[];
@@ -126,9 +131,8 @@ class GemmaService implements LlmService {
   }) async {
     // Inject user → synthetic assistant tool_call → tool_response, then ask
     // the model for prose only. Without the synthetic tool_call message the
-    // model sees an orphan tool_response in cache and acts like the data is
-    // unrelated to the prior user turn (verified on base E2B 2026-05-16:
-    // "I don't have X" after a clean force-fired where_am_i).
+    // model sees an orphan tool_response in cache and acts as if the data is
+    // unrelated to the prior user turn.
     final chat = _requireChat();
     final argsParts = toolArgs.entries
         .map((e) => '${e.key}:<|"|>${e.value}<|"|>')

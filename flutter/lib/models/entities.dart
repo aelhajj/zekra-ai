@@ -424,7 +424,7 @@ class PatientProfileEntity {
   /// Home address. Used by patient orientation home and wandering recovery.
   String homeAddress;
 
-  /// Emergency contact — split fields for tap-to-call surface (Phase 7).
+  /// Emergency contact — split fields for the tap-to-call surface.
   String emergencyContactName;
   String emergencyContactPhone;
   String emergencyContactRelationship;

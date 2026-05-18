@@ -308,7 +308,7 @@ class _FilterChipsRow extends StatelessWidget {
 }
 
 /// Single-row person tile — gradient avatar + name + relation/photo count
-/// + chevron. Replaces the earlier 2-column GridView card layout.
+/// + chevron.
 class _PersonRow extends StatelessWidget {
   final PersonEntity person;
   final RelationGraphSnapshot? snapshot;

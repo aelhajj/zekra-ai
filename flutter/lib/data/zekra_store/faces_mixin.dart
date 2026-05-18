@@ -44,9 +44,8 @@ mixin FacesMixin on _ZekraStoreBoxes {
   void deleteFace(int obxId) => faceBox.remove(obxId);
 
   /// Remove face rows whose linked photo no longer exists in the store.
-  /// These are left behind when a prior bug caused deletePhoto to miss faces
-  /// via the unreliable @Backlink lazy-load. Safe to call at any time —
-  /// clears primaryFaceUid on affected persons and returns the count removed.
+  /// Safe to call at any time — clears primaryFaceUid on affected persons
+  /// and returns the count removed.
   int purgeOrphanFaces() {
     final existingPhotoIds =
         photoBox.getAll().map((p) => p.obxId).toSet();

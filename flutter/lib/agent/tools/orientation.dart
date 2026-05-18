@@ -177,9 +177,9 @@ String _caregiverStep(
   String? caregiverName,
   ToolAttachmentSink? attachments,
 ) {
-  // Caregiver phone is required at onboarding — empty here means a code path
-  // (pool driver, test harness) failed to seed it on ChatAgent. Don't expose
-  // that to the patient; just emit the attachment shape callers expect.
+  // Caregiver phone is required at onboarding — empty here means it failed
+  // to seed on ChatAgent. Don't expose that to the patient; just emit the
+  // attachment shape callers expect.
   final trimmedPhone = (caregiverPhone?.trim() ?? '').isEmpty
       ? 'caregiver'
       : caregiverPhone!.trim();

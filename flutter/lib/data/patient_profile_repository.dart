@@ -11,7 +11,7 @@ import 'zekra_store.dart';
 //
 // `save` writes the profile and synchronises the SELF [PersonEntity] in a
 // single transaction so the People graph's SELF node never drifts from
-// `PatientProfileEntity`. See docs/decisions.md § 2026-04-27.
+// `PatientProfileEntity`.
 
 class PatientProfileRepository {
   final ZekraStore store;
