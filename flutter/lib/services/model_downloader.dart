@@ -117,32 +117,74 @@ class ModelDownloader {
   Future<void> _downloadOne(ModelAsset asset) async {
     final finalPath = '$docsPath/${asset.localFilename}';
     final partialPath = '$finalPath.partial';
-    final partialFile = File(partialPath);
-    if (partialFile.existsSync()) {
-      partialFile.deleteSync();
-    }
 
-    debugPrint('ModelDownloader: GET ${asset.url}');
+    // Retry loop with resume — xethub's CDN regularly drops the TLS connection
+    // partway through a 5 GB GET. Without resume, every drop wipes the partial
+    // and restarts from byte 0; over a real mobile radio that never finishes.
+    const maxAttempts = 8;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await _attemptDownload(asset, partialPath);
+        await File(partialPath).rename(finalPath);
+        return;
+      } catch (e) {
+        final partialSize = await _safeSize(partialPath);
+        debugPrint(
+          'ModelDownloader: attempt $attempt/$maxAttempts failed at '
+          '${(partialSize / 1024 / 1024).toStringAsFixed(1)} MB — $e',
+        );
+        if (attempt == maxAttempts) rethrow;
+        // Exponential-ish backoff, capped at 15s.
+        final delaySeconds = (attempt * 2).clamp(2, 15);
+        await Future<void>.delayed(Duration(seconds: delaySeconds));
+      }
+    }
+  }
+
+  Future<void> _attemptDownload(ModelAsset asset, String partialPath) async {
+    final partialFile = File(partialPath);
+    final existing = partialFile.existsSync() ? partialFile.lengthSync() : 0;
+
+    debugPrint(
+      'ModelDownloader: GET ${asset.url} '
+      '(resume from ${(existing / 1024 / 1024).toStringAsFixed(1)} MB)',
+    );
     final request = http.Request('GET', Uri.parse(asset.url));
+    if (existing > 0) {
+      request.headers['Range'] = 'bytes=$existing-';
+    }
     final response = await _client.send(request);
 
-    if (response.statusCode != 200) {
+    // 200 = server ignored Range (e.g. redirect to a new signed URL that
+    // doesn't honor it) — start over. 206 = partial content, append.
+    final ok = response.statusCode == 200 || response.statusCode == 206;
+    if (!ok) {
       throw HttpException(
         'HF returned ${response.statusCode} for ${asset.remoteFilename}',
         uri: Uri.parse(asset.url),
       );
     }
 
-    final total = response.contentLength ?? asset.approxBytes;
-    var downloaded = 0;
+    var downloaded = existing;
+    var total = existing + (response.contentLength ?? asset.approxBytes);
+    if (response.statusCode == 200 && existing > 0) {
+      // Server didn't honor the range — discard the partial and restart.
+      debugPrint('ModelDownloader: server returned 200 to ranged GET — restarting');
+      partialFile.deleteSync();
+      downloaded = 0;
+      total = response.contentLength ?? asset.approxBytes;
+    }
+
     status.value = ModelDownloadStatus(
       pending: status.value.pending,
       current: asset,
-      bytesDownloaded: 0,
+      bytesDownloaded: downloaded,
       totalBytes: total,
     );
 
-    final sink = partialFile.openWrite();
+    final sink = partialFile.openWrite(
+      mode: response.statusCode == 206 ? FileMode.append : FileMode.write,
+    );
     try {
       await for (final chunk in response.stream) {
         sink.add(chunk);
@@ -159,11 +201,19 @@ class ModelDownloader {
       await sink.close();
     }
 
-    await partialFile.rename(finalPath);
     debugPrint(
-      'ModelDownloader: saved ${asset.localFilename} '
-      '(${(downloaded / 1024 / 1024).toStringAsFixed(1)} MB)',
+      'ModelDownloader: streamed ${asset.localFilename} → '
+      '${(downloaded / 1024 / 1024).toStringAsFixed(1)} MB total',
     );
+  }
+
+  Future<int> _safeSize(String path) async {
+    try {
+      final f = File(path);
+      return await f.exists() ? await f.length() : 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   void dispose() {
