@@ -1406,3 +1406,33 @@ The two sibling scripts that already worked (`scripts/rebuild_care_bundle.py`, `
 
 Byte-level measurements, on-device verification logs, and the separate quant-recipe gap analysis (base uses INT2/INT4/INT8 mixed; our exports are uniform-bit-width and ~3× larger — partially recipe, partially structural) surfaced during the same investigation.
 
+
+
+## 2026-05-19: Per-license HF repo split for post-hackathon publication
+
+### Decision
+
+Post-hackathon model artifacts publish to **two separate HuggingFace repos** instead of one. The original Kaggle submission repo (`amaniee/zekra-memory-assistant`) is left untouched as the submission record.
+
+- `amaniee/zekra-care-companion-model` — the Gemma 4 LoRA-merged `.litertlm` bundle. License: **Gemma Terms of Use**.
+- `amaniee/zekra-face-embedder` — the ArcFace ONNX face-embedder. License: **CC BY-NC 4.0** (non-commercial research only).
+
+The Flutter `ModelDownloader` is updated to take a per-asset `repoBase` so each artifact downloads from its own repo at first launch.
+
+### Context
+
+The two artifacts derive from upstream models with materially different licenses:
+
+- The Gemma 4 base is licensed under the Gemma Terms of Use — commercial use permitted with conditions.
+- The face embedder is a fine-tune of InsightFace `buffalo_l`, whose pretrained weights are released for **non-commercial research purposes only**. The fine-tune is a derivative work and inherits that restriction.
+
+Colocating them in a single HF repo with a single `license:` header in the model card implicitly mis-licenses one of the two. The deadline rush at hackathon submission time meant both files landed in `amaniee/zekra-memory-assistant` without separate license headers. Post-hackathon, the per-license split makes the licensing explicit and independently verifiable per artifact.
+
+Splitting also helps independent cadence: the face embedder rarely updates (83 MB, stable), the language bundle re-publishes every training iteration (GB-scale, frequent). Separate repos mean republishing the language model doesn't bump the embedder's revision.
+
+### What this commits us to
+
+- The submission artifact at `amaniee/zekra-memory-assistant` is **never modified** — the v0.1.0-hackathon APK references that URL, and altering the bundle would alter the submission record.
+- New Zekra releases (v0.2.0 onward) point at the per-license repos.
+- Each new HF repo carries a `README.md` with proper license metadata, upstream attribution, and intended-use scope (drafted at `colab-upload/hf-readmes/`).
+- Commercial deployment of Zekra requires either licensing the face embedder from InsightFace or training a replacement embedder from a commercially-permitted base.
