@@ -4,36 +4,49 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-/// Public HF repo holding both shipping artifacts. Anonymous reads — no token.
-const _hfRepoBase =
-    'https://huggingface.co/amaniee/zekra-memory-assistant/resolve/main';
+/// Post-hackathon split (2026-05-19): the gemma bundle and the face embedder
+/// now live in separate HF repos. The original v0.1.0-hackathon bundle
+/// (`amaniee/zekra-memory-assistant`) is left untouched as the submission
+/// artifact; new training runs publish to the dedicated repos below.
+///
+/// Why split: the gemma bundle updates per training run (GB-scale, frequent
+/// revs); the face embedder updates rarely (83 MB, stable across runs).
+/// Separate repos = independent cadence + independent README/versioning.
+const _hfGemmaBase =
+    'https://huggingface.co/amaniee/zekra-care-companion-model/resolve/main';
+const _hfFaceBase =
+    'https://huggingface.co/amaniee/zekra-face-embedder/resolve/main';
 
 /// Files the app fetches on first launch when the local copy is missing.
 class ModelAsset {
   final String label;
+  final String repoBase;
   final String remoteFilename;
   final String localFilename;
   final int approxBytes;
 
   const ModelAsset({
     required this.label,
+    required this.repoBase,
     required this.remoteFilename,
     required this.localFilename,
     required this.approxBytes,
   });
 
-  String get url => '$_hfRepoBase/$remoteFilename';
+  String get url => '$repoBase/$remoteFilename';
 }
 
 const gemmaBundleAsset = ModelAsset(
   label: 'Care companion',
-  remoteFilename: 'model-dyn-wi8-afp32.litertlm',
+  repoBase: _hfGemmaBase,
+  remoteFilename: 'model.litertlm',
   localFilename: 'model.litertlm',
   approxBytes: 5443417752,
 );
 
 const arcfaceAsset = ModelAsset(
   label: 'Face recognizer',
+  repoBase: _hfFaceBase,
   remoteFilename: 'arcface_zekra_r50_fp16.onnx',
   localFilename: 'arcface_zekra_r50_fp16.onnx',
   approxBytes: 87224320,

@@ -166,8 +166,7 @@ Future<String> dispatchTool(
       );
     case 'functionalities':
       showCapabilities?.call();
-      return 'STEP=shown\n'
-          "hint: A capability card is now on screen — do NOT re-list the "
+      return "hint: A capability card is now on screen — do NOT re-list the "
           "tools in prose. Say something short and warm like 'Here are some "
           "things I can help with.' / 'I'm here to help you with whatever "
           "you need.' Let the card carry the detail.";
